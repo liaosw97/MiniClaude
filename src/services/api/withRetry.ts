@@ -12,6 +12,7 @@ import { logForDebugging } from 'src/utils/debug.js'
 import { logError } from 'src/utils/log.js'
 import { createSystemAPIErrorMessage } from 'src/utils/messages.js'
 import { getAPIProviderForStatsig } from 'src/utils/model/providers.js'
+import { ProtocolError } from './protocol/errors.js'
 import {
   clearApiKeyHelperCache,
   getClaudeAIOAuthTokens,
@@ -546,6 +547,9 @@ export function parseMaxTokensContextOverflowError(error: APIError):
       contextLimit: number
     }
   | undefined {
+  if (error instanceof ProtocolError) {
+    return undefined
+  }
   if (error.status !== 400 || !error.message) {
     return undefined
   }
@@ -600,6 +604,10 @@ function isFastModeNotEnabledError(error: unknown): boolean {
 }
 
 export function is529Error(error: unknown): boolean {
+  if (error instanceof ProtocolError) {
+    return error.statusCode === 529
+  }
+
   if (!(error instanceof APIError)) {
     return false
   }
@@ -620,7 +628,16 @@ function isOAuthTokenRevokedError(error: unknown): boolean {
   )
 }
 
-function shouldRetry(error: APIError): boolean {
+function shouldRetry(error: unknown): boolean {
+  // ProtocolError 处理
+  if (error instanceof ProtocolError) {
+    return error.shouldRetry
+  }
+
+  if (!(error instanceof APIError)) {
+    return false
+  }
+
   // Never retry mock errors - they're from /mock-limits command for testing
   if (isMockRateLimitError(error)) {
     return false

@@ -25,6 +25,7 @@ import { has1mContext } from './context.js'
 import { isEnvDefinedFalsy, isEnvTruthy } from './envUtils.js'
 import { getCanonicalName } from './model/model.js'
 import { get3PModelCapabilityOverride } from './model/modelSupportOverrides.js'
+import { getCurrentAdapter } from 'src/services/api/protocol/registry.js'
 
 import { getInitialSettings } from './settings/settings.js'
 
@@ -85,6 +86,13 @@ export function filterAllowedSdkBetas(
 }
 
 export function modelSupportsISP(model: string): boolean {
+  // 非 Anthropic 路径通过 adapter 判断
+  try {
+    const adapter = getCurrentAdapter()
+    if (adapter.protocolType !== 'anthropic') {
+      return adapter.supports('thinking', model)
+    }
+  } catch {}
   const supported3P = get3PModelCapabilityOverride(
     model,
     'interleaved_thinking',

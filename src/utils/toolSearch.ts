@@ -38,6 +38,7 @@ import {
   getAPIProvider,
   isFirstPartyAnthropicBaseUrl,
 } from './model/providers.js'
+import { getCurrentAdapter } from 'src/services/api/protocol/registry.js'
 import { jsonStringify } from './slowOperations.js'
 import { zodToJsonSchema } from './zodToJsonSchema.js'
 
@@ -298,7 +299,7 @@ export function isToolSearchEnabledOptimistic(): boolean {
   // with getToolSearchMode(), which also treats "" as unset.
   if (
     !process.env.ENABLE_TOOL_SEARCH &&
-    getAPIProvider() === 'firstParty' &&
+    getCurrentAdapter().protocolType === 'anthropic' &&
     !isFirstPartyAnthropicBaseUrl()
   ) {
     if (!loggedOptimistic) {

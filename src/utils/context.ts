@@ -5,6 +5,7 @@ import { getGlobalConfig } from './config.js'
 import { isEnvTruthy } from './envUtils.js'
 import { getCanonicalName } from './model/model.js'
 import { getModelCapability } from './model/modelCapabilities.js'
+import { getCurrentAdapter } from 'src/services/api/protocol/registry.js'
 
 // Model context window size (200k tokens for all models right now)
 export const MODEL_CONTEXT_WINDOW_DEFAULT = 200_000
@@ -92,6 +93,13 @@ export function getContextWindowForModel(
       return antModel.contextWindow
     }
   }
+  // 非 Anthropic 路径回退到 adapter 默认能力
+  try {
+    const adapter = getCurrentAdapter()
+    if (adapter.protocolType !== 'anthropic') {
+      return adapter.getDefaultCapabilities().contextWindow
+    }
+  } catch {}
   return MODEL_CONTEXT_WINDOW_DEFAULT
 }
 
@@ -236,6 +244,16 @@ export function getModelMaxOutputTokens(model: string): {
     defaultTokens = MAX_OUTPUT_TOKENS_DEFAULT
     upperLimit = MAX_OUTPUT_TOKENS_UPPER_LIMIT
   }
+
+  // 非 Anthropic 路径回退到 adapter 默认能力
+  try {
+    const adapter = getCurrentAdapter()
+    if (adapter.protocolType !== 'anthropic') {
+      const adapterDefaults = adapter.getDefaultCapabilities()
+      defaultTokens = adapterDefaults.maxOutputTokens
+      upperLimit = adapterDefaults.maxOutputTokens
+    }
+  } catch {}
 
   const cap = getModelCapability(model)
   if (cap?.max_tokens && cap.max_tokens >= 4_096) {

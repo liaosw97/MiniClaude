@@ -3,8 +3,8 @@
 ```
 ███╗   ███╗██╗███╗   ██╗██╗     ██████╗██╗      █████╗ ██╗   ██╗██████╗ ███████╗
 ████╗ ████║██║████╗  ██║██║    ██╔════╝██║     ██╔══██╗██║   ██║██╔══██╗██╔════╝
-██╔████╔██║██║██╔██╗ ██║██║    ██║     ██║     ███████║██║   ██║██║  ██║█████╗  
-██║╚██╔╝██║██║██║╚██╗██║██║    ██║     ██║     ██╔══██║██║   ██║██║  ██║██╔══╝  
+██╔████╔██║██║██╔██╗ ██║██║    ██║     ██║     ███████║██║   ██║██║  ██║█████╗
+██║╚██╔╝██║██║██║╚██╗██║██║    ██║     ██║     ██╔══██║██║   ██║██║  ██║██╔══╝
 ██║ ╚═╝ ██║██║██║ ╚████║██║    ╚██████╗███████╗██║  ██║╚██████╔╝██████╔╝███████╗
 ╚═╝     ╚═╝╚═╝╚═╝  ╚═══╝╚═╝     ╚═════╝╚══════╝╚═╝  ╚═╝ ╚═════╝ ╚═════╝ ╚══════╝
 ```
@@ -94,10 +94,10 @@ node dist/miniclaude-node.js --version
 
 MiniClaude 完全兼容 Claude Code 的配置体系，主推在 `~/.claude/settings.json` 中集中管理。
 
-| 配置方式 | 路径 | 适用场景 |
-|----------|------|----------|
+| 配置方式                  | 路径                      | 适用场景                     |
+| ------------------------- | ------------------------- | ---------------------------- |
 | **settings.json（推荐）** | `~/.claude/settings.json` | 全局配置，多 Provider 热切换 |
-| **.env** | 项目根目录 `.env` | 开发调试，临时覆盖 |
+| **.env**                  | 项目根目录 `.env`         | 开发调试，临时覆盖           |
 
 **推荐：settings.json**
 
@@ -113,12 +113,12 @@ cp settings.example.json ~/.claude/settings.json
 
 ```json
 {
-  "env": {
-    "ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic",
-    "ANTHROPIC_AUTH_TOKEN": "sk-your-api-key-here",
-    "ANTHROPIC_MODEL": "deepseek-v4-pro[1m]"
-  },
-  "model": "deepseek-v4-pro[1m]"
+    "env": {
+        "ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic",
+        "ANTHROPIC_AUTH_TOKEN": "sk-your-api-key-here",
+        "ANTHROPIC_MODEL": "deepseek-v4-pro[1m]"
+    },
+    "model": "deepseek-v4-pro[1m]"
 }
 ```
 
@@ -135,6 +135,64 @@ bun run dev
 
 Windows 用户也可双击 `start.bat` 直接启动开发模式。
 
+---
+
+## 断点调试（VSCode / VSCodium）
+
+项目已内置完整的调试配置（`.vscode/launch.json`），可直接在编辑器中打断点调试。
+
+### 准备工作（只需一次）
+
+1. **安装 Bun 调试扩展**（推荐方式）
+    - 打开扩展面板搜索 **Bun**（`oven.bun-vscode`）并安装
+    - 或在命令面板（`Ctrl+Shift+P`）执行 **Extensions: Install Recommended Extensions** 一键安装所有推荐扩展
+2. 确认环境已安装 [Bun](https://bun.sh) >= 1.3.11（`bun --version`）
+
+### 终端启动即调试：`bun run dev:debug`
+
+不想用 F5 启动调试器的话，可直接在终端运行 `bun run dev:debug`，程序会以 `--inspect-brk` 模式启动并**停在第一行代码等调试器连接**：
+
+1. 先在源码中设置**断点**
+2. 终端运行 `bun run dev:debug`，看到 `Bun Inspector` 监听输出即表示已进入调试模式
+3. 按 `Ctrl+Shift+D` 打开运行和调试面板，选择 **Bun: 附加到 dev:debug 进程**
+4. 按 `F5` 附加，即可断点调试、单步执行、查看变量
+
+> `dev` 仍保持纯净直接运行；`dev:debug` 唯一差异是加上了 `--inspect-brk=ws://localhost:6499/` 参数，如需传 CLI 参数（如 `bun run dev:debug -- --print "你好"`）在后面追加即可。端口可在 `package.json` 的 `dev:debug` 脚本中修改。
+
+### 推荐方式：Bun 直接调试 TS 源码
+
+1. 在 `src/` 任意 `.ts` / `.tsx` 文件中点击行号左侧设置**断点**
+2. 打开 **运行和调试** 面板（`Ctrl+Shift+D`）
+3. 顶部下拉框选择 **Bun: 调试 MiniClaude (dev)**
+4. 按 `F5` 启动调试
+
+该方式直接运行 `src/entrypoints/cli.tsx`，断点命中源码行，支持变量监视、调用栈、单步执行。若需传入 CLI 参数（如 `--model`），在 `launch.json` 的 `args` 数组中配置。修改代码后 `watch: true` 会自动重启。
+
+### 备选方式一：Node.js 调试（带 sourcemap）
+
+适用于希望使用 Node.js 调试器（如 IntelliJ 调试模型、`--inspect` 协议）的场景：
+
+1. 选择 **Node: 调试构建后 JS** 配置
+2. 按 `F5`，会自动先执行 `bun run build:node:dev` 生成带 sourcemap 的 `dist/miniclaude-node.js`，再将断点映射回 TS 源码
+
+> ⚠ 注意：此方式依赖 preLaunchTask 构建，首次启动稍慢；修改源码后需重启调试以重新构建。
+
+### 备选方式二：附加到运行中进程
+
+1. 先在终端手动运行：`bun run dev`
+2. 选择 **Node: 附加到运行中进程** 配置
+3. 按 `F5`，在进程列表中选中对应进程即可附加调试
+
+### 调试单测
+
+在 `tests/` 下打开某个测试文件，选择 **Bun: 调试测试文件** 配置并按 `F5`，即可断点调试单个测试文件；也可在终端执行 `bun test` 运行全部测试。
+
+### 常见问题
+
+- **找不到 `bun` 命令**：确认 Bun 已安装并加入 PATH，重启 VSCode/VSCodium
+- **断点不命中**：确认选择的是 "Bun" 类型配置（而非 Node），且 `launch.json` 的 `program` 指向 `src/entrypoints/cli.tsx`
+- **提示未安装扩展**：安装 `oven.bun-vscode` 扩展后重启编辑器
+
 ### 多 Provider 热切换
 
 ```bash
@@ -149,25 +207,25 @@ Provider 配置也写在 `settings.json` 的 `providers` 块中，切换无需�
 
 ## 核心功能
 
-| 类别 | 功能 |
-|---|---|
-| AI 能力 | 智能对话 · 代码生成 · 项目理解 · 多模型 · 多 Provider 热切换 |
-| 文件工具 | Read / Write / Edit / Glob / Grep / HTML 报告 |
-| 开发集成 | Shell (Bash/PowerShell) · Git · LSP |
-| 扩展生态 | MCP 协议 · 插件系统 · 技能系统 · Chrome 扩展 |
-| 安全 | **hard_deny** 无条件禁止规则 · 权限控制 · Hooks |
+| 类别     | 功能                                                         |
+| -------- | ------------------------------------------------------------ |
+| AI 能力  | 智能对话 · 代码生成 · 项目理解 · 多模型 · 多 Provider 热切换 |
+| 文件工具 | Read / Write / Edit / Glob / Grep / HTML 报告                |
+| 开发集成 | Shell (Bash/PowerShell) · Git · LSP                          |
+| 扩展生态 | MCP 协议 · 插件系统 · 技能系统 · Chrome 扩展                 |
+| 安全     | **hard_deny** 无条件禁止规则 · 权限控制 · Hooks              |
 
 ---
 
 ## 与 Claude Code 的差异
 
-| | Claude Code | MiniClaude |
-|---|---|---|
-| 核心开发功能 | ✓ | ✓ |
-| 云服务集成 | ✓ | **已移除** |
-| 遥测上报 | ✓ | **已移除** |
-| 团队协作 | ✓ | **已移除** |
-| 代码量 | ~100% | **~20%**（删除 92,000 行） |
+|              | Claude Code | MiniClaude                 |
+| ------------ | ----------- | -------------------------- |
+| 核心开发功能 | ✓           | ✓                          |
+| 云服务集成   | ✓           | **已移除**                 |
+| 遥测上报     | ✓           | **已移除**                 |
+| 团队协作     | ✓           | **已移除**                 |
+| 代码量       | ~100%       | **~20%**（删除 92,000 行） |
 
 <details>
 <summary>已移除模块详情（点击展开）</summary>
@@ -186,11 +244,11 @@ Provider 配置也写在 `settings.json` 的 `providers` 块中，切换无需�
 
 完整使用指南请访问 [官网文档](https://txl16095.github.io/MiniClaude/#/guide/quick-start)：
 
-| 分类 | 内容 |
-|---|---|
-| 快速开始 | 安装启动、环境变量、第三方模型、全局使用、FAQ |
+| 分类     | 内容                                                             |
+| -------- | ---------------------------------------------------------------- |
+| 快速开始 | 安装启动、环境变量、第三方模型、全局使用、FAQ                    |
 | 功能指南 | 命令大全、工具详解、hard_deny 安全规则、HTML 输出、技能系统、MCP |
-| 参考 | 项目结构、与原版差异 |
+| 参考     | 项目结构、与原版差异                                             |
 
 ---
 

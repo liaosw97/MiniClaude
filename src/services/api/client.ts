@@ -19,6 +19,7 @@ import {
   getAPIProvider,
   isFirstPartyAnthropicBaseUrl,
 } from 'src/utils/model/providers.js'
+import { getCurrentAdapter } from './protocol/registry.js'
 import { getProxyFetchOptions } from 'src/utils/proxy.js'
 import {
   getIsNonInteractiveSession,
@@ -117,7 +118,8 @@ export async function getAnthropicClient({
     }),
   }
   // ── Codex (OpenAI) provider via fetch adapter ─────────────────────
-  if (isCodexSubscriber()) {
+  // 仅 Anthropic first-party 路径使用 Codex fetch adapter
+  if (isCodexSubscriber() && getCurrentAdapter().protocolType === 'anthropic') {
     const codexTokens = getCodexOAuthTokens()
     if (codexTokens?.accessToken) {
       const codexFetch = createCodexFetch(codexTokens.accessToken)
@@ -197,7 +199,7 @@ function buildFetch(
   const inner = fetchOverride ?? globalThis.fetch
   // Only send to the first-party API — unknown headers risk rejection by strict proxies.
   const injectClientRequestId =
-    getAPIProvider() === 'firstParty' && isFirstPartyAnthropicBaseUrl()
+    getCurrentAdapter().protocolType === 'anthropic' && isFirstPartyAnthropicBaseUrl()
   return async (input, init) => {
     // eslint-disable-next-line eslint-plugin-n/no-unsupported-features/node-builtins
     const headers = new Headers(init?.headers)

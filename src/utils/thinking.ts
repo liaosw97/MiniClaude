@@ -4,6 +4,7 @@ import { feature } from 'bun:bundle'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growthbook.js'
 import { getCanonicalName } from './model/model.js'
 import { get3PModelCapabilityOverride } from './model/modelSupportOverrides.js'
+import { getCurrentAdapter } from 'src/services/api/protocol/registry.js'
 import { getSettingsWithErrors } from './settings/settings.js'
 
 export type ThinkingConfig =
@@ -87,6 +88,13 @@ export function getRainbowColor(
 // TODO(inigo): add support for probing unknown models via API error detection
 // Provider-aware thinking support detection (aligns with modelSupportsISP in betas.ts)
 export function modelSupportsThinking(model: string): boolean {
+  // 非 Anthropic 路径通过 adapter 判断
+  try {
+    const adapter = getCurrentAdapter()
+    if (adapter.protocolType !== 'anthropic') {
+      return adapter.supports('thinking', model)
+    }
+  } catch {}
   const supported3P = get3PModelCapabilityOverride(model, 'thinking')
   if (supported3P !== undefined) {
     return supported3P
@@ -104,6 +112,13 @@ export function modelSupportsThinking(model: string): boolean {
 
 // @[MODEL LAUNCH]: Add the new model to the allowlist if it supports adaptive thinking.
 export function modelSupportsAdaptiveThinking(model: string): boolean {
+  // 非 Anthropic 路径通过 adapter 判断
+  try {
+    const adapter = getCurrentAdapter()
+    if (adapter.protocolType !== 'anthropic') {
+      return adapter.supports('adaptive_thinking', model)
+    }
+  } catch {}
   const supported3P = get3PModelCapabilityOverride(model, 'adaptive_thinking')
   if (supported3P !== undefined) {
     return supported3P

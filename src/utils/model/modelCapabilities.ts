@@ -14,6 +14,7 @@ import { lazySchema } from '../lazySchema.js'
 import { isEssentialTrafficOnly } from '../privacyLevel.js'
 import { jsonStringify } from '../slowOperations.js'
 import { getAPIProvider, isFirstPartyAnthropicBaseUrl } from './providers.js'
+import { getCurrentAdapter } from 'src/services/api/protocol/registry.js'
 
 // .strip() — don't persist internal-only fields (mycro_deployments etc.) to disk
 const ModelCapabilitySchema = lazySchema(() =>
@@ -45,7 +46,7 @@ function getCachePath(): string {
 
 function isModelCapabilitiesEligible(): boolean {
   if (process.env.USER_TYPE !== 'ant') return false
-  if (getAPIProvider() !== 'firstParty') return false
+  if (getCurrentAdapter().protocolType !== 'anthropic') return false
   if (!isFirstPartyAnthropicBaseUrl()) return false
   return true
 }

@@ -3,6 +3,7 @@ import { z } from 'zod/v4'
 import { SandboxSettingsSchema } from '../../entrypoints/sandboxTypes.js'
 import { isEnvTruthy } from '../envUtils.js'
 import { lazySchema } from '../lazySchema.js'
+import type { APIProvider } from '../model/providers.js'
 import {
   EXTERNAL_PERMISSION_MODES,
   PERMISSION_MODES,
@@ -1151,4 +1152,18 @@ export type PluginConfig = {
   mcpServers?: {
     [serverName: string]: UserConfigValues
   }
+}
+
+/**
+ * Provider configuration for multi-vendor support
+ * Supports Anthropic first-party, OpenAI-compatible, Gemini, and Bedrock providers.
+ */
+export interface ProviderConfig {
+  type?: APIProvider | 'auto'
+  env: Record<string, string>
+  model?: string
+  defaultModels?: { sonnet?: string; haiku?: string; opus?: string }
+  description?: string
+  adapterConfig?: { modelMapping?: Record<string, string>; [key: string]: unknown }
+  suppressProviderWarnings?: boolean
 }

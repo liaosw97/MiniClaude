@@ -24,6 +24,7 @@ import {
   getAPIProvider,
   isFirstPartyAnthropicBaseUrl,
 } from 'src/utils/model/providers.js'
+import { getCurrentAdapter } from './protocol/registry.js'
 import {
   getAttributionHeader,
   getCLISyspromptPrefix,
@@ -1049,6 +1050,10 @@ async function* queryModel(
 
   const resolvedModel = options.model
 
+  // 获取当前适配器，用于 provider-aware 条件化
+  const adapter = getCurrentAdapter()
+  const isAnthropic = adapter.protocolType === 'anthropic'
+
   queryCheckpoint('query_tool_schema_build_start')
   const isAgenticQuery =
     options.querySource.startsWith('repl_main_thread') ||
@@ -1056,7 +1061,9 @@ async function* queryModel(
     options.querySource === 'sdk' ||
     options.querySource === 'hook_agent' ||
     options.querySource === 'verification_agent'
-  const betas = getMergedBetas(options.model, { isAgenticQuery })
+  const betas = adapter.supports('beta_headers')
+    ? getMergedBetas(options.model, { isAgenticQuery })
+    : []
 
   // Always send the advisor beta header when advisor is enabled, so
   // non-agentic queries (compact, side_question, extract_memories, etc.)
@@ -1105,7 +1112,8 @@ async function* queryModel(
 
   // Check if tool search is enabled (checks mode, model support, and threshold for auto mode)
   // This is async because it may need to calculate MCP tool description sizes for TstAuto mode
-  let useToolSearch = await isToolSearchEnabled(
+  // 非 Anthropic 路径不支持 tool_search
+  let useToolSearch = adapter.supports('tool_search') && await isToolSearchEnabled(
     options.model,
     tools,
     options.getToolPermissionContext,
@@ -1394,9 +1402,10 @@ async function* queryModel(
   // Latches are cleared on /clear and /compact via clearBetaHeaderLatches().
   // Per-call gates (isAgenticQuery, querySource===repl_main_thread) stay
   // per-call so non-agentic queries keep their own stable header set.
+  // 非 Anthropic 路径跳过所有 sticky latch 逻辑
 
-  let afkHeaderLatched = getAfkModeHeaderLatched() === true
-  if (feature('TRANSCRIPT_CLASSIFIER')) {
+  let afkHeaderLatched = isAnthropic ? getAfkModeHeaderLatched() === true : false
+  if (isAnthropic && feature('TRANSCRIPT_CLASSIFIER')) {
     if (
       !afkHeaderLatched &&
       isAgenticQuery &&
@@ -1408,18 +1417,18 @@ async function* queryModel(
     }
   }
 
-  let fastModeHeaderLatched = getFastModeHeaderLatched() === true
-  if (!fastModeHeaderLatched && isFastMode) {
+  let fastModeHeaderLatched = isAnthropic ? getFastModeHeaderLatched() === true : false
+  if (isAnthropic && !fastModeHeaderLatched && isFastMode) {
     fastModeHeaderLatched = true
     setFastModeHeaderLatched(true)
   }
 
-  let cacheEditingHeaderLatched = getCacheEditingHeaderLatched() === true
-  if (feature('CACHED_MICROCOMPACT')) {
+  let cacheEditingHeaderLatched = isAnthropic ? getCacheEditingHeaderLatched() === true : false
+  if (isAnthropic && feature('CACHED_MICROCOMPACT') && adapter.supports('cache_control')) {
     if (
       !cacheEditingHeaderLatched &&
       cachedMCEnabled &&
-      getAPIProvider() === 'firstParty' &&
+      isAnthropic &&
       options.querySource === 'repl_main_thread'
     ) {
       cacheEditingHeaderLatched = true
@@ -1429,8 +1438,8 @@ async function* queryModel(
 
   // Only latch from agentic queries so a classifier call doesn't flip the
   // main thread's context_management mid-turn.
-  let thinkingClearLatched = getThinkingClearLatched() === true
-  if (!thinkingClearLatched && isAgenticQuery) {
+  let thinkingClearLatched = isAnthropic ? getThinkingClearLatched() === true : false
+  if (isAnthropic && !thinkingClearLatched && isAgenticQuery) {
     const lastCompletion = getLastApiCompletionTimestamp()
     if (
       lastCompletion !== null &&
@@ -1572,6 +1581,7 @@ async function* queryModel(
       getMaxOutputTokensForModel(options.model)
 
     const hasThinking =
+      adapter.supports('thinking') &&
       thinkingConfig.type !== 'disabled' &&
       !isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_THINKING)
     let thinking: BetaMessageStreamParams['thinking'] | undefined = undefined
@@ -1651,12 +1661,13 @@ async function* queryModel(
     // (controls cache_edits body behavior) stays live so edits stop when
     // the feature disables but the header doesn't flip.
     const useCachedMC =
+      isAnthropic &&
+      adapter.supports('cache_control') &&
       cachedMCEnabled &&
-      getAPIProvider() === 'firstParty' &&
       options.querySource === 'repl_main_thread'
     if (
+      isAnthropic &&
       cacheEditingHeaderLatched &&
-      getAPIProvider() === 'firstParty' &&
       options.querySource === 'repl_main_thread' &&
       !betasParams.includes(cacheEditingBetaHeader)
     ) {
@@ -1789,7 +1800,7 @@ async function* queryModel(
         // server request ID) can still be correlated with server logs.
         // First-party only — 3P providers don't log it (inc-4029 class).
         clientRequestId =
-          getAPIProvider() === 'firstParty' && isFirstPartyAnthropicBaseUrl()
+          isAnthropic && isFirstPartyAnthropicBaseUrl()
             ? randomUUID()
             : undefined
 

@@ -10,6 +10,7 @@ import {
 } from 'src/services/analytics/index.js'
 
 import { getAPIProvider } from 'src/utils/model/providers.js'
+import { getCurrentAdapter } from 'src/services/api/protocol/registry.js'
 import {
   getIsNonInteractiveSession,
   preferThirdPartyAuthentication,
@@ -1097,9 +1098,9 @@ export type UserAccountInfo = {
 }
 
 export function getAccountInformation() {
-  const apiProvider = getAPIProvider()
+  const apiProvider = getCurrentAdapter().protocolType
   // Only provide account info for first-party Anthropic API
-  if (apiProvider !== 'firstParty') {
+  if (apiProvider !== 'anthropic') {
     return undefined
   }
   const { source: authTokenSource } = getAuthTokenSource()

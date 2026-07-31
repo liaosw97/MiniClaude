@@ -2,6 +2,7 @@
 import { MODEL_ALIASES } from './aliases.js'
 import { isModelAllowed } from './modelAllowlist.js'
 import { getAPIProvider } from './providers.js'
+import { getCurrentAdapter } from 'src/services/api/protocol/registry.js'
 import { sideQuery } from '../sideQuery.js'
 import {
   NotFoundError,
@@ -150,7 +151,7 @@ function handleValidationError(
  * Suggest a fallback model for 3P users when the selected model is unavailable.
  */
 function get3PFallbackSuggestion(model: string): string | undefined {
-  if (getAPIProvider() === 'firstParty') {
+  if (getCurrentAdapter().protocolType === 'anthropic') {
     return undefined
   }
   const lowerModel = model.toLowerCase()
