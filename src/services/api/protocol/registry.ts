@@ -1,8 +1,10 @@
 // MiniClaude/src/services/api/protocol/registry.ts
 import type { ProtocolAdapter } from './adapter';
 import type { ProtocolType } from './adapter';
-import { AdapterNotInitializedError, AdapterNotFoundError } from './errors';
+import { AdapterNotFoundError } from './errors';
 import { AnthropicAdapter } from './anthropic-adapter';
+import { getInitialSettings } from '../../../utils/settings/settings.js';
+import { isProviderManagedEnvVar } from '../../../utils/managedEnvConstants.js';
 
 export class AdapterRegistry {
     private adapters = new Map<ProtocolType, ProtocolAdapter>();
@@ -22,15 +24,16 @@ export class AdapterRegistry {
 
     getInitializedAdapter(): ProtocolAdapter {
         if (!this.initialized) {
-            throw new AdapterNotInitializedError();
+            // 惰性初始化兜底：避免任何遗漏的启动路径（如 fast-path、-p 等）
+            // 在 init() 之前触达 getCurrentAdapter() 时崩溃。
+            // initAdapters() 幂等（同 protocolType 重复注册仅覆盖 Map 条目），重复调用安全。
+            initAdapters();
         }
         // Provider-aware routing: 读取 provider 配置或环境变量确定使用哪个适配器
         let resolvedType: ProtocolType = 'anthropic';
 
         // 1. 读取 settings.json 的 providers 配置
         try {
-            // 动态导入避免循环依赖
-            const { getInitialSettings } = require('../../utils/settings/settings.js');
             const settings = getInitialSettings();
             const providers = settings?.providers as Record<string, { type?: string }> | undefined;
             const activeProviderName = settings?.activeProvider as string | undefined;
@@ -103,7 +106,6 @@ export function initAdapters(): void {
 
     // 根据 providers 配置注册 OpenAICompatibleAdapter
     try {
-        const { getInitialSettings } = require('../../utils/settings/settings.js');
         const settings = getInitialSettings();
         const providers = settings?.providers as
             | Record<
@@ -147,6 +149,48 @@ export function initAdapters(): void {
     }
 
     adapterRegistry.markInitialized();
+}
+
+/**
+ * 将当前激活 provider 的 env 合并进 process.env（仅补缺，不覆盖已设置变量）。
+ *
+ * 时序：init() 启动时在 applySafeConfigEnvironmentVariables()（顶层 env 已入
+ * process.env）之后调用一次——顶层 env 已设置的 key 会被跳过，providers env 仅补缺，
+ * 与"顶层 env 为唯一真相源"的优先级一致。
+ * /provider 热切换路径（provider.tsx:33-59,63）不调用本函数，避免与热切换冲突
+ * （其已通过写顶层 env + 显式 initAdapters() 生效）。
+ *
+ * 受管 gating：当 CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST 设置时，复用
+ * isProviderManagedEnvVar 逐 key 过滤——受管 provider 变量不得被 providers env
+ * 注入（防止绕过 host 管理路由）；非受管 key 仍正常补缺。
+ *
+ * 失败安全：settings 不可用时无操作、不抛错。
+ */
+export function resolveActiveProviderEnv(): void {
+    try {
+        const settings = getInitialSettings() as
+            | {
+                  providers?: Record<string, { env?: Record<string, string> }>;
+                  activeProvider?: string;
+              }
+            | undefined;
+        const providers = settings?.providers;
+        const activeProviderName = settings?.activeProvider;
+        if (!settings || !providers || !activeProviderName) return;
+        const providerEnv = providers[activeProviderName]?.env;
+        if (!providerEnv) return;
+
+        const isHostManaged = !!process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST;
+        for (const [key, value] of Object.entries(providerEnv)) {
+            // 仅补缺：不覆盖已显式设置的环境变量（顶层 env / shell 显式 set）
+            if (process.env[key] !== undefined) continue;
+            // 受管 gating：host 管理路由时，受管 provider 变量不得注入
+            if (isHostManaged && isProviderManagedEnvVar(key)) continue;
+            process.env[key] = value;
+        }
+    } catch {
+        // settings 不可用时忽略（失败安全）
+    }
 }
 
 export function getCurrentAdapter(): ProtocolAdapter {
