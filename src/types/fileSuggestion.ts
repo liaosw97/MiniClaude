@@ -1,0 +1,16 @@
+/**
+ * Structured input payload for the FileSuggestion custom command hook.
+ *
+ * Built in `src/hooks/fileSuggestions.ts` (spread of `createBaseHookInput()`
+ * plus a `query` field) and serialized to JSON by `executeFileSuggestionCommand`
+ * (hooks.ts) for stdin piping to the configured file suggestion command.
+ */
+export type FileSuggestionCommandInput = {
+    session_id: string;
+    transcript_path: string;
+    cwd: string;
+    permission_mode?: string;
+    agent_id?: string;
+    agent_type?: string;
+    query: string;
+};

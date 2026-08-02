@@ -73,3 +73,6 @@ mc.bat
 miniclaude.bat
 resume.bat
 run.bat
+
+# 提取的备份源码
+.extracted/
