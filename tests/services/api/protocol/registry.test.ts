@@ -7,6 +7,7 @@ import {
     resolveActiveProviderEnv,
 } from 'src/services/api/protocol/registry';
 import { AdapterNotFoundError } from 'src/services/api/protocol/errors';
+import { OpenAICompatibleAdapter } from 'src/services/api/protocol/openai-adapter';
 import { getInitialSettings } from 'src/utils/settings/settings';
 import type { ProtocolAdapter, ProtocolFeature } from 'src/services/api/protocol/adapter';
 import type { AdapterRequest, UnifiedResponse, UnifiedStreamEvent } from 'src/services/api/protocol/types';
@@ -76,6 +77,49 @@ describe('getCurrentAdapter', () => {
         expect(adapter.protocolType).toBe('anthropic');
         expect(adapter.providerName).toBe('Anthropic');
     });
+
+    it('should register OpenAI-compatible adapter per provider name and skip missing env (initAdapters)', () => {
+        const mockGetInitialSettings = vi.mocked(getInitialSettings);
+        mockGetInitialSettings.mockReturnValue({
+            providers: {
+                deepseek: {
+                    type: 'openai-compatible',
+                    env: {
+                        ANTHROPIC_BASE_URL: 'https://api.deepseek.com/v1',
+                        ANTHROPIC_AUTH_TOKEN: 'sk-deepseek',
+                    },
+                },
+                qwen: {
+                    type: 'openai-compatible',
+                    env: {
+                        ANTHROPIC_BASE_URL: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+                        ANTHROPIC_AUTH_TOKEN: 'sk-qwen',
+                    },
+                },
+                // 缺 env → 应跳过注册，不抛错
+                broken: {
+                    type: 'openai-compatible',
+                },
+            },
+        } as never);
+        adapterRegistry.reset();
+        expect(adapterRegistry.isInitialized()).toBe(false);
+
+        initAdapters();
+        expect(adapterRegistry.isInitialized()).toBe(true);
+
+        // 同协议多 provider 各注册独立适配器（#5）
+        const deepseek = adapterRegistry.getAdapter('deepseek');
+        const qwen = adapterRegistry.getAdapter('qwen');
+        expect(deepseek.protocolType).toBe('openai-compatible');
+        expect(qwen.protocolType).toBe('openai-compatible');
+        // 不同实例（同协议不再互相覆盖）
+        expect(deepseek).not.toBe(qwen);
+
+        // 键控直达 + 惰性初始化兜底（步骤3 回归：新 provider 注册后调用不再抛错）
+        const viaGetCurrentAdapter = getCurrentAdapter('deepseek');
+        expect(viaGetCurrentAdapter).toBe(deepseek);
+    });
 });
 
 describe('resolveActiveProviderEnv', () => {
@@ -106,6 +150,27 @@ describe('resolveActiveProviderEnv', () => {
             }
         }
         vi.resetAllMocks();
+    });
+
+    it('should register OpenAI-compatible adapter from adapterConfig.apiKey (#20)', () => {
+        adapterRegistry.reset();
+        const mockGetInitialSettings = vi.mocked(getInitialSettings);
+        mockGetInitialSettings.mockReturnValue({
+            providers: {
+                'api-key-provider': {
+                    type: 'openai-compatible',
+                    env: {
+                        ANTHROPIC_BASE_URL: 'https://api.example.com',
+                        ANTHROPIC_API_KEY: 'sk-from-api-key',
+                    },
+                },
+            },
+        } as never);
+        initAdapters();
+        expect(
+            (adapterRegistry.getAdapter('api-key-provider') as OpenAICompatibleAdapter)
+                .providerName,
+        ).toBe('OpenAI Compatible');
     });
 
     it('should merge active provider env into process.env when missing (补缺)', () => {

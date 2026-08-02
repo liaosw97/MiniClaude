@@ -2,14 +2,17 @@ import chalk from 'chalk'
 import * as React from 'react'
 import type { LocalJSXCommandCall } from '../../types/command.js'
 import { useSetAppState } from '../../state/AppState.js'
-import { updateSettingsForSource } from '../../utils/settings/settings.js'
-import { getInitialSettings } from '../../utils/settings/settings.js'
-import { getSettingsForSource } from '../../utils/settings/settings.js'
-import { applyConfigEnvironmentVariables } from '../../utils/managedEnv.js'
+import { getSettingsForSource, getInitialSettings } from '../../utils/settings/settings.js'
 import { logEvent } from '../../services/analytics/index.js'
 import type { ProviderConfig } from '../../utils/settings/types.js'
-import { initAdapters, getCurrentAdapter } from '../../services/api/protocol/registry.js'
+import { getCurrentAdapter, initAdapters } from '../../services/api/protocol/registry.js'
 import type { ProtocolFeature } from '../../services/api/protocol/adapter.js'
+import { activateProvider, getActiveProviderName } from './providerActivation.js'
+import {
+  isProviderTypeValid,
+  VALID_PROVIDER_TYPES,
+  type ResolvableProviderType,
+} from './resolve.js'
 
 function ProviderSwitch({
   onDone,
@@ -25,43 +28,7 @@ function ProviderSwitch({
   const setAppState = useSetAppState()
 
   React.useEffect(() => {
-    if (sessionOnly) {
-      // Session-only: inject env vars directly into process.env without writing to disk.
-      // Only affects the current window, not other sessions.
-      Object.assign(process.env, provider.env)
-    } else {
-      // Global: persist to settings.json for all windows
-      const settingsUpdate: Record<string, unknown> = {
-        env: provider.env,
-      }
-
-      if (provider.model) {
-        settingsUpdate.model = provider.model
-      }
-
-      if (provider.defaultModels) {
-        const models: Record<string, string> = {}
-        if (provider.defaultModels.sonnet) models.sonnet = provider.defaultModels.sonnet
-        if (provider.defaultModels.haiku) models.haiku = provider.defaultModels.haiku
-        if (provider.defaultModels.opus) models.opus = provider.defaultModels.opus
-        if (Object.keys(models).length > 0) {
-          settingsUpdate.defaultModels = models
-        }
-      }
-
-      const result = updateSettingsForSource('userSettings', settingsUpdate as any)
-      if (result.error) {
-        onDone(`Failed to switch provider: ${result.error.message}`)
-        return
-      }
-
-      // Hot-reload env vars so next API call uses the new endpoint
-      applyConfigEnvironmentVariables()
-    }
-
-    // 重建适配器注册
-    initAdapters()
-
+    // 激活已在 call 中同步完成（activateProvider）；此处仅负责 HUD 与结果展示。
     // Update HUD model display
     if (provider.model) {
       setAppState(prev => ({
@@ -78,6 +45,7 @@ function ProviderSwitch({
 
     const scope = sessionOnly ? ' (this session only)' : ''
     const desc = provider.description ? ` (${provider.description})` : ''
+    const env = provider.env || {}
 
     // 显示协议类型和可用特性
     let protocolInfo = ''
@@ -98,7 +66,7 @@ function ProviderSwitch({
     onDone(
       `Switched to ${chalk.bold(providerName)}${desc}${scope}\n` +
         `  model: ${chalk.bold(provider.model || 'N/A')}\n` +
-        `  base_url: ${provider.env.ANTHROPIC_BASE_URL || 'N/A'}${protocolInfo}`,
+        `  base_url: ${env.ANTHROPIC_BASE_URL || 'N/A'}${protocolInfo}`,
     )
   }, [])
 
@@ -113,7 +81,7 @@ function ProviderList({
   providers: Record<string, ProviderConfig>
 }) {
   React.useEffect(() => {
-    const currentBaseUrl = process.env.ANTHROPIC_BASE_URL || 'default'
+    const activeProviderName = getActiveProviderName()
     const lines: string[] = ['Available providers:']
 
     // 获取当前适配器协议信息
@@ -123,15 +91,19 @@ function ProviderList({
     } catch {}
 
     for (const [name, config] of Object.entries(providers)) {
+      const env = config.env || {}
+      // 激活态：activeProvider 优先；兼容无 activeProvider 的旧配置时按 baseUrl 兜底
       const isActive =
-        currentBaseUrl === (config.env.ANTHROPIC_BASE_URL || '')
+        activeProviderName === name ||
+        (activeProviderName === null &&
+          (process.env.ANTHROPIC_BASE_URL || '') === (env.ANTHROPIC_BASE_URL || ''))
       const marker = isActive ? chalk.green(' (active)') : ''
       const desc = config.description ? ` — ${config.description}` : ''
       const typeInfo = config.type ? `, type: ${config.type}` : ''
       lines.push(
         `  ${chalk.bold(name)}${marker}${desc}\n` +
           `    model: ${config.model || 'N/A'}\n` +
-          `    base_url: ${config.env.ANTHROPIC_BASE_URL || 'N/A'}${typeInfo}`,
+          `    base_url: ${env.ANTHROPIC_BASE_URL || 'N/A'}${typeInfo}`,
       )
     }
 
@@ -206,16 +178,41 @@ export const call: LocalJSXCommandCall = async (onDone, _context, args) => {
     return
   }
 
-  // 如果指定了 --type，覆写 provider 的 type 字段
+  // --type 校验合法值（resolve.ts 单一来源，问题 #14）；仅本进程生效、不落盘。
+  // validatedTypeOverride 保存经类型守卫收窄的结果（TS 无法跨块传播 isProviderTypeValid 收窄）。
+  let validatedTypeOverride: ResolvableProviderType | undefined
   if (typeOverride) {
-    provider.type = typeOverride as ProviderConfig['type']
+    if (!isProviderTypeValid(typeOverride)) {
+      onDone(
+        `Invalid provider type "${typeOverride}". Valid types: ${VALID_PROVIDER_TYPES.join(', ')}`,
+      )
+      return
+    }
+    validatedTypeOverride = typeOverride
   }
+
+  // 激活（写 activeProvider / host 路由 / env 注入 / --type 会话态都收敛到 providerActivation.ts，
+  // --type 的 CLAUDE_CODE_API_PROVIDER 由激活服务统一管理并在下次激活时清理 —— 问题 #30）
+  const result = activateProvider(providerArg, provider, { sessionOnly, typeOverride: validatedTypeOverride })
+  if (result.error) {
+    onDone(result.error)
+    return
+  }
+
+  // 重建适配器注册（幂等）
+  initAdapters()
+
+  // 展示用 provider：--type 覆盖时仅用于 UI，不写回配置
+  const displayProvider: ProviderConfig =
+    typeOverride && (VALID_PROVIDER_TYPES as readonly string[]).includes(typeOverride)
+      ? { ...provider, type: typeOverride as ResolvableProviderType }
+      : provider
 
   return (
     <ProviderSwitch
       onDone={onDone}
       providerName={providerArg}
-      provider={provider}
+      provider={displayProvider}
       sessionOnly={sessionOnly}
     />
   )

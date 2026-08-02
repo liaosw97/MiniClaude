@@ -1,5 +1,6 @@
 import type { AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS } from '../../services/analytics/index.js'
 import { getInitialSettings } from '../settings/settings.js'
+import { resolveProtocolType, isAllowedAnthropicHost } from '../../commands/provider/resolve.js'
 
 export type APIProvider = 'firstParty' | 'openai-compatible' | 'gemini' | 'bedrock'
 
@@ -19,27 +20,21 @@ export function getAPIProvider(): APIProvider {
     }
   }
 
-  // 2. 环境变量
-  const envProvider = process.env['CLAUDE_CODE_API_PROVIDER']
-  if (envProvider === 'firstParty' || envProvider === 'openai-compatible') {
-    return envProvider
-  }
-
-  // 3. 自动检测
-  if (isFirstPartyAnthropicBaseUrl()) {
+  // 2. 环境变量 + 3. 自动检测：委托 resolve.ts 单一来源（问题 #6/#28）
+  //    anthropic → firstParty 归一（APIProvider 命名 vs ProtocolType 命名）。
+  const resolved = resolveProtocolType(undefined, process.env.ANTHROPIC_BASE_URL)
+  if (resolved === 'anthropic') {
     return 'firstParty'
   }
-
-  // 非 firstParty 不一定 = OpenAI Chat API 兼容（可能是自建代理/Bedrock/Vertex AI）
   console.warn(
     'getAPIProvider(): ANTHROPIC_BASE_URL 指向非官方地址，自动检测为 openai-compatible。',
     '如果此判断不准确，请通过 settings.json 的 type 字段明确指定。'
   )
-  return 'openai-compatible'
+  return resolved
 }
 
 export function getAPIProviderForStatsig(): AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS {
-  // @ts-expect-error — MiniClaude 不使用 Statsig，此函数仅保持接口兼容性
+  // MiniClaude 不使用 Statsig，此函数仅保持接口兼容性
   return getAPIProvider() as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
 }
 
@@ -49,22 +44,6 @@ export function getAPIProviderForStatsig(): AnalyticsMetadata_I_VERIFIED_THIS_IS
  * (or api-staging.anthropic.com for ant users).
  */
 export function isFirstPartyAnthropicBaseUrl(): boolean {
-  const baseUrl = process.env.ANTHROPIC_BASE_URL
-  if (!baseUrl) {
-    return true
-  }
-  try {
-    const host = new URL(baseUrl).host
-    const allowedHosts = ['api.anthropic.com']
-    if (process.env.USER_TYPE === 'ant') {
-      allowedHosts.push('api-staging.anthropic.com')
-    }
-    return allowedHosts.includes(host)
-  } catch {
-    console.warn(
-      'isFirstPartyAnthropicBaseUrl(): ANTHROPIC_BASE_URL 格式无效，请检查配置。',
-      '当前值:', process.env.ANTHROPIC_BASE_URL
-    )
-    return false
-  }
+  // 委托 resolve.ts 单一实现（问题 #28/final 审核：消除 host 判定重复）
+  return isAllowedAnthropicHost(process.env.ANTHROPIC_BASE_URL)
 }
