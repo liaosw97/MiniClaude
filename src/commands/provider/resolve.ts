@@ -3,18 +3,9 @@
 // 归一 'firstParty' → 'anthropic'（'firstParty' 为 settings APIProvider 命名，
 // 'anthropic' 为 ProtocolType 命名 —— 两者本为同一协议）。
 
-export type ResolvableProviderType =
-  | 'firstParty'
-  | 'openai-compatible'
-  | 'gemini'
-  | 'bedrock'
-  | 'auto'
+export type ResolvableProviderType = 'firstParty' | 'openai-compatible' | 'gemini' | 'bedrock' | 'auto'
 
-export type ResolvedProtocolType =
-  | 'anthropic'
-  | 'openai-compatible'
-  | 'gemini'
-  | 'bedrock'
+export type ResolvedProtocolType = 'anthropic' | 'openai-compatible' | 'gemini' | 'bedrock'
 
 /**
  * 判断 baseUrl 是否为 Anthropic 官方端点（与 providers.ts:isFirstPartyAnthropicBaseUrl 口径一致）。
@@ -22,13 +13,20 @@ export type ResolvedProtocolType =
  */
 export function isAllowedAnthropicHost(baseUrl?: string): boolean {
   if (!baseUrl) return true
+
   try {
     const host = new URL(baseUrl).host
+
+    // anthropic 官方地址
     const allowedHosts = ['api.anthropic.com']
     if (process.env.USER_TYPE === 'ant') {
       allowedHosts.push('api-staging.anthropic.com')
     }
-    return allowedHosts.includes(host)
+
+    // anthropic协议地址, 第三方兼容
+    const isAnthropicUrl = baseUrl.includes('anthropic')
+
+    return allowedHosts.includes(host) || isAnthropicUrl
   } catch {
     return false
   }
@@ -40,29 +38,29 @@ export function isAllowedAnthropicHost(baseUrl?: string): boolean {
  *  2. CLAUDE_CODE_API_PROVIDER 环境变量（'auto' 或未指定 type 时）
  *  3. ANTHROPIC_BASE_URL host 自动检测（非官方端点 → openai-compatible，问题 #28）
  */
-export function resolveProtocolType(
-  type: ResolvableProviderType | undefined,
-  baseUrl?: string,
-): ResolvedProtocolType {
+export function resolveProtocolType(type: ResolvableProviderType | undefined, baseUrl?: string): ResolvedProtocolType {
   if (type === 'firstParty') {
     return 'anthropic'
   }
-  if (
-    type === 'openai-compatible' ||
-    type === 'gemini' ||
-    type === 'bedrock'
-  ) {
+  if (type === 'openai-compatible' || type === 'gemini' || type === 'bedrock') {
     return type
   }
 
   // 'auto' 或未指定：env 检测
   const envProvider = process.env['CLAUDE_CODE_API_PROVIDER']
+
+  if (envProvider === 'firstParty') {
+    return 'anthropic'
+  }
+
   if (envProvider === 'openai-compatible') {
     return 'openai-compatible'
   }
+
   if (envProvider === 'gemini') {
     return 'gemini'
   }
+
   if (envProvider === 'bedrock') {
     return 'bedrock'
   }
@@ -86,10 +84,6 @@ export const VALID_PROVIDER_TYPES: readonly ResolvableProviderType[] = [
   'auto',
 ]
 
-export function isProviderTypeValid(
-  type: string | undefined,
-): type is ResolvableProviderType {
-  return (
-    type !== undefined && (VALID_PROVIDER_TYPES as readonly string[]).includes(type)
-  )
+export function isProviderTypeValid(type: string | undefined): type is ResolvableProviderType {
+  return type !== undefined && (VALID_PROVIDER_TYPES as readonly string[]).includes(type)
 }
