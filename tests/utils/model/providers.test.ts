@@ -1,6 +1,12 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import type { APIProvider } from 'src/utils/model/providers'
 
+// 隔离真实用户配置（~/.claude/settings.json 可能含 providers + activeProvider，
+// 会污染 getAPIProvider 的配置块分支）——mock getInitialSettings 返回空配置。
+vi.mock('src/utils/settings/settings', () => ({
+  getInitialSettings: vi.fn(() => ({})),
+}))
+
 describe('APIProvider', () => {
   it('should accept all provider types', () => {
     const validProviders: APIProvider[] = [

@@ -101,17 +101,30 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
       switch (msg.role) {
         case 'user': {
           const content: OpenAI.Chat.ChatCompletionContentPart[] = []
+          // text 与 tool_result 交替时，先 flush 已累积的 user content 为一条 user 消息，
+          // 再为每个 tool_result 发独立 role:"tool" 消息 —— OpenAI 协议要求工具结果以
+          // role:"tool" + tool_call_id 紧跟 assistant tool_calls 消息，否则严格端点 400
+          // （"An assistant message with 'tool_calls' must be followed by tool messages"）。
+          const flushUser = () => {
+            if (content.length === 0) return
+            messages.push({ role: 'user', content: [...content] })
+            content.length = 0
+          }
           for (const block of msg.content) {
             if (block.type === 'text') {
               content.push({ type: 'text', text: block.text })
             } else if (block.type === 'tool_result') {
-              // tool_result.content 是 ContentBlock[]，直接 JSON.stringify 会产生
-              // 多层转义的嵌套 JSON 字符串，部分 OpenAI-compatible 模型解析不稳定。
-              // 提取为纯文本再传输（符合 OpenAI 工具结果格式）。
-              content.push({ type: 'text', text: blockContentToString(block.content) })
+              flushUser()
+              // tool_result.content 是 ContentBlock[]，提取为纯文本传输（避免嵌套转义）。
+              // OpenAI 无 is_error 字段，错误结果前缀标注便于模型理解。
+              messages.push({
+                role: 'tool',
+                tool_call_id: block.toolUseId,
+                content: `${block.isError ? '[tool error] ' : ''}${blockContentToString(block.content)}`,
+              })
             }
           }
-          messages.push({ role: 'user', content })
+          flushUser()
           break
         }
         case 'assistant': {
