@@ -25,6 +25,8 @@ src/services/trace/viewer/dashboard.html
 *.swo
 *~
 .claude/
+.pi/
+openspec/
 .prettierrc.cjs
 .prettierignore
 

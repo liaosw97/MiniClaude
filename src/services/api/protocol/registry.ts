@@ -184,6 +184,14 @@ export function initAdapters(): void {
                                 | undefined,
                             defaultModel:
                                 (config.adapterConfig?.defaultModel as string) || undefined,
+                            // #4：旧版 vLLM / 部分网关 400 拒绝 stream_options 时可关 usage 上报
+                            includeUsage:
+                                (config.adapterConfig?.includeUsage as boolean) ?? undefined,
+                            // #5：provider 级上下文窗口 / 最大输出（默认 128K / 4096）
+                            contextWindow:
+                                (config.adapterConfig?.contextWindow as number) ?? undefined,
+                            maxOutputTokens:
+                                (config.adapterConfig?.maxOutputTokens as number) ?? undefined,
                         });
                         adapterRegistry.register(adapter, providerName);
                     } catch (err) {

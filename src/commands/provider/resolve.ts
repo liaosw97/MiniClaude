@@ -23,10 +23,10 @@ export function isAllowedAnthropicHost(baseUrl?: string): boolean {
       allowedHosts.push('api-staging.anthropic.com')
     }
 
-    // anthropic协议地址, 第三方兼容
-    const isAnthropicUrl = baseUrl.includes('anthropic')
-
-    return allowedHosts.includes(host) || isAnthropicUrl
+    // 仅允许官方 host（决策 3：删除 includes('anthropic') 子串匹配——
+    // 恶意域名如 anthropic-mirror.example.com 不再被判 anthropic 协议，
+    // 避免 codex OAuth token 注入 / CCH 签名暴露）
+    return allowedHosts.includes(host)
   } catch {
     return false
   }

@@ -36,6 +36,15 @@ function ProviderSwitch({
         mainLoopModel: provider.model!,
         mainLoopModelForSession: null,
       }))
+    } else {
+      // 无 model 字段的 provider：显式重置主循环模型（→ onChangeAppState 清除
+      // 落盘的 settings.model + override），避免保留上一家 provider 的模型名
+      // 造成跨供应商 404（docs/openai-provider-guide.md §4.2 #7）。
+      setAppState(prev => ({
+        ...prev,
+        mainLoopModel: null,
+        mainLoopModelForSession: null,
+      }))
     }
 
     logEvent('tengu_provider_switched', {

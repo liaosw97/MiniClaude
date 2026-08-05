@@ -20,6 +20,7 @@ import {
   isFirstPartyAnthropicBaseUrl,
 } from 'src/utils/model/providers.js'
 import { getCurrentAdapter } from './protocol/registry.js'
+import { createOpenAIFetchAdapter } from './openai-fetch-adapter.js'
 import { getProxyFetchOptions } from 'src/utils/proxy.js'
 import {
   getIsNonInteractiveSession,
@@ -103,7 +104,12 @@ export async function getAnthropicClient({
     await configureApiKeyHeaders(defaultHeaders, getIsNonInteractiveSession())
   }
 
-  const resolvedFetch = buildFetch(fetchOverride, source)
+  // OpenAI 兼容供应商（openai-compatible 协议）：安装 fetch 层翻译 shim（docs/openai-provider-guide.md §6.2）。
+  // shim 完全替代 buildFetch —— CCH 签名 / CLIENT_REQUEST_ID 注入仅 first-party 路径生效。
+  const resolvedFetch =
+    getCurrentAdapter().protocolType !== 'anthropic'
+      ? createOpenAIFetchAdapter({ fetchOverride: fetchOverride ?? undefined })
+      : buildFetch(fetchOverride, source)
 
   const ARGS = {
     defaultHeaders,

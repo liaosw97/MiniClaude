@@ -103,12 +103,19 @@ export function isModelAllowed(model: string): boolean {
   if (!availableModels) {
     return true // No restrictions
   }
+
+  // OpenAI 兼容供应商的模型名（deepseek-chat / qwen-plus 等）不受 1P 模型
+  // 白名单管控（4.1）：availableModels 只约束 Claude 模型选择。Claude alias
+  // （opus/sonnet/haiku 等，非 claude- 前缀）仍走 allowlist 逻辑。
+  const resolvedModel = resolveOverriddenModel(model)
+  const normalizedModel = resolvedModel.trim().toLowerCase()
+  if (!isModelAlias(model) && !normalizedModel.startsWith('claude-')) {
+    return true
+  }
+
   if (availableModels.length === 0) {
     return false // Empty allowlist blocks all user-specified models
   }
-
-  const resolvedModel = resolveOverriddenModel(model)
-  const normalizedModel = resolvedModel.trim().toLowerCase()
   const normalizedAllowlist = availableModels.map(m => m.trim().toLowerCase())
 
   // Direct match (alias-to-alias or full-name-to-full-name)
