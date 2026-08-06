@@ -57,3 +57,10 @@ export type ForkSessionResult = {
 export type SDKSession = {
   id: string
 }
+
+export type SessionMessage = {
+  type: string
+  [key: string]: unknown
+}
+
+export type SDKSessionInfo = Record<string, unknown>

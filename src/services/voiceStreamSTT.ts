@@ -2,5 +2,6 @@
 // This file exists to prevent compilation errors in files that conditionally import it
 
 export type VoiceStreamConnection = never
+export type FinalizeSource = unknown
 export const connectVoiceStream = () => { throw new Error('Voice mode not available') }
 export const isVoiceStreamAvailable = () => false

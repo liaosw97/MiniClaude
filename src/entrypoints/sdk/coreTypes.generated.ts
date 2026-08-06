@@ -128,14 +128,58 @@ export type PermissionResult =
 export type HookInput = {
     session_id?: string;
     event?: HookEvent;
+    hook_event_name?: string;
+    tool_name?: string;
+    tool_input?: unknown;
+    tool_use_id?: string;
+    tool_response?: unknown;
+    transcript_path?: string;
+    cwd?: string;
+    permission_mode?: string;
+    agent_id?: string;
+    agent_type?: string;
+    source?: string;
+    reason?: string;
+    error?: string;
+    file_path?: string;
+    load_reason?: string;
+    mcp_server_name?: string;
+    notification_type?: string;
+    trigger?: string;
+    [key: string]: unknown;
+};
+
+export type HookSpecificOutput = {
+    hookEventName: string;
+    permissionDecision?: PermissionBehavior;
+    permissionDecisionReason?: string;
+    updatedInput?: Record<string, unknown>;
+    updatedMCPToolOutput?: unknown;
+    additionalContext?: string;
+    initialUserMessage?: string;
+    watchPaths?: string[];
+    retry?: boolean;
+    decision?: {
+        behavior: 'allow' | 'deny';
+        updatedInput?: Record<string, unknown>;
+        message?: string;
+        interrupt?: boolean;
+    };
+    action?: string;
+    content?: Record<string, unknown>;
+    worktreePath?: string;
     [key: string]: unknown;
 };
 
 export type HookJSONOutput = {
     continue?: boolean;
+    suppressOutput?: boolean;
     stopReason?: string;
     message?: string;
-    decision?: 'allow' | 'deny' | 'ask';
+    decision?: 'approve' | 'block';
+    reason?: string;
+    systemMessage?: string;
+    hookSpecificOutput?: HookSpecificOutput;
     [key: string]: unknown;
 };
 
@@ -416,3 +460,52 @@ export type SDKMessage =
     | SDKToolProgressMessage
     | SDKUserMessage
     | SDKUserMessageReplay;
+
+// ============================================================================
+// Control/status types (subset used by cli/print.ts etc.)
+// ============================================================================
+
+export type ModelInfo = {
+    value: string;
+    displayName: string;
+    description?: string;
+    supportsEffort?: boolean;
+    supportedEffortLevels?: string[];
+    supportsAdaptiveThinking?: boolean;
+    supportsFastMode?: boolean;
+    supportsAutoMode?: boolean;
+    [key: string]: unknown;
+};
+
+export type McpServerConfigForProcessTransport = {
+    type: 'stdio' | 'sse' | 'http' | 'claudeai-proxy' | string;
+    command?: string;
+    args?: string[];
+    url?: string;
+    headers?: Record<string, unknown>;
+    oauth?: unknown;
+    id?: string;
+    pluginSource?: string;
+    [key: string]: unknown;
+};
+
+export type McpServerStatus = {
+    name: string;
+    status: string;
+    serverInfo?: unknown;
+    error?: string;
+    config?: McpServerConfigForProcessTransport;
+    tools?: Array<{ name: string; annotations?: Record<string, unknown> }>;
+    capabilities?: { experimental?: Record<string, unknown> };
+    [key: string]: unknown;
+};
+
+export type RewindFilesResult = {
+    canRewind: boolean;
+    filesChanged?: number;
+    insertions?: number;
+    deletions?: number;
+    error?: string;
+};
+
+export type ApiKeySource = 'user' | 'project' | 'org' | 'temporary' | 'oauth'

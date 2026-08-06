@@ -72,6 +72,9 @@ export type ToolProgressData =
     | MCPProgress
     | SdkWorkflowProgress;
 
+export type REPLToolProgress = ToolProgressData;
+export type TaskOutputProgress = ToolProgressData;
+
 export type AgentProgress = EmulatedAgentProgress;
 
 export interface ShellProgressResult {

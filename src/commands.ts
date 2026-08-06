@@ -95,6 +95,9 @@ export type {
 } from './types/command.js'
 export { getCommandName, isCommandEnabled } from './types/command.js'
 
+// Commands that get eliminated from the external build (ant-only)
+export const INTERNAL_ONLY_COMMANDS: Command[] = []
+
 // Declared as a function so that we don't run this until getCommands is called,
 // since underlying functions read from config, which can't be read at module initialization time
 const COMMANDS = memoize((): Command[] => [

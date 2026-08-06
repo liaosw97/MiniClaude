@@ -13,6 +13,13 @@ export type RateLimitMessage = {
   message: string
 }
 
+export type RateLimitType =
+  | 'five_hour'
+  | 'seven_day'
+  | 'seven_day_opus'
+  | 'seven_day_sonnet'
+  | 'overage'
+
 export function getRateLimitMessage(): RateLimitMessage | null {
   return null
 }

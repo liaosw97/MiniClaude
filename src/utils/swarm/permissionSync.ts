@@ -43,3 +43,11 @@ export async function sendSandboxPermissionRequestViaMailbox(...args: any[]): Pr
 export async function sendSandboxPermissionResponseViaMailbox(...args: any[]): Promise<void> {
   // No-op
 }
+
+export type PermissionResponse = {
+  requestId: string
+  decision: 'allow' | 'deny' | 'ask'
+  reason?: string
+  updatedInput?: Record<string, unknown>
+  [key: string]: unknown
+}

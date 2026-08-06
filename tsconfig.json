@@ -1,16 +1,22 @@
 {
     "compilerOptions": {
-        "lib": ["ESNext"],
+        "lib": [
+            "ESNext"
+        ],
         "target": "ESNext",
         "module": "Preserve",
         "moduleDetection": "force",
         "jsx": "react-jsx",
         "allowJs": true,
-        "types": ["bun"],
+        "types": [
+            "bun"
+        ],
         "baseUrl": ".",
         "ignoreDeprecations": "6.0",
         "paths": {
-            "src/*": ["src/*"]
+            "src/*": [
+                "src/*"
+            ]
         },
         "moduleResolution": "bundler",
         "allowImportingTsExtensions": true,
@@ -20,5 +26,11 @@
         "skipLibCheck": true,
         "noFallthroughCasesInSwitch": true
     },
-    "include": ["src", "scripts", "env.d.ts"]
+    "include": [
+        "src",
+        "scripts",
+        "env.d.ts",
+        "shims/**/*",
+        "vendor/**/*"
+    ]
 }

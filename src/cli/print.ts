@@ -3890,9 +3890,13 @@ function runHeadlessStreaming(
               // instead of a generic "initialization failed".
               let bridgeFailureDetail: string | undefined
               try {
-                const { initReplBridge } = await import(
-                  'src/bridge/initReplBridge.js'
-                )
+                // @ts-expect-error — bridge removed feature (initReplBridge ghost module)
+                const { initReplBridge } =
+                  // @ts-expect-error — bridge removed feature (initReplBridge ghost module)
+                  (await import(
+                    // @ts-expect-error — bridge removed feature (initReplBridge ghost module)
+                    'src/bridge/initReplBridge.js'
+                  ))
                 const handle = await initReplBridge({
                   onInboundMessage(msg) {
                     const fields = extractInboundMessageFields(msg)

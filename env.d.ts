@@ -12,3 +12,8 @@ declare module '*.node' {
   const value: unknown
   export default value
 }
+
+declare module '*.md' {
+  const content: string
+  export default content
+}

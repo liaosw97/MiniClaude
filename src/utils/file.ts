@@ -582,3 +582,18 @@ export function normalizePathForComparison(filePath: string): string {
 export function pathsEqual(path1: string, path2: string): boolean {
   return normalizePathForComparison(path1) === normalizePathForComparison(path2)
 }
+
+/**
+ * Compat alias for callers importing `writeFileSync` from file.js.
+ * Sync file writes block the event loop; prefer async writes in new code.
+ */
+export function writeFileSync(
+  filePath: string,
+  content: string,
+  options: { encoding?: BufferEncoding; mode?: number } = {},
+): void {
+  writeFileSyncAndFlush_DEPRECATED(filePath, content, {
+    encoding: options.encoding ?? 'utf-8',
+    ...(options.mode !== undefined ? { mode: options.mode } : {}),
+  })
+}

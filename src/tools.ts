@@ -13,18 +13,9 @@ import { TaskStopTool } from './tools/TaskStopTool/TaskStopTool.js'
 import { BriefTool } from './tools/BriefTool/BriefTool.js'
 // Dead code elimination: conditional import for ant-only tools
 /* eslint-disable custom-rules/no-process-env-top-level, @typescript-eslint/no-require-imports */
-const REPLTool =
-  process.env.USER_TYPE === 'ant'
-    ? null as unknown as typeof import('./tools/REPLTool/REPLTool.js').REPLTool
-    : null
-const SuggestBackgroundPRTool =
-  process.env.USER_TYPE === 'ant'
-    ? null as unknown as typeof import('./tools/SuggestBackgroundPRTool/SuggestBackgroundPRTool.js').SuggestBackgroundPRTool
-    : null
-const SleepTool =
-  feature('PROACTIVE') || feature('KAIROS')
-    ? null as unknown as typeof import('./tools/SleepTool/SleepTool.js').SleepTool
-    : null
+const REPLTool = null as unknown as Tool
+const SuggestBackgroundPRTool = null as unknown as Tool
+const SleepTool = null as unknown as Tool
 const cronTools = feature('AGENT_TRIGGERS')
   ? []
   : []
@@ -34,10 +25,7 @@ const RemoteTriggerTool = feature('AGENT_TRIGGERS_REMOTE')
 const MonitorTool = feature('MONITOR_TOOL')
   ? null as unknown as typeof import('./tools/MonitorTool/MonitorTool.js').MonitorTool
   : null
-const PushNotificationTool =
-  feature('KAIROS') || feature('KAIROS_PUSH_NOTIFICATION')
-    ? null as unknown as typeof import('./tools/PushNotificationTool/PushNotificationTool.js').PushNotificationTool
-    : null
+const PushNotificationTool = null as unknown as Tool
 /* eslint-enable custom-rules/no-process-env-top-level, @typescript-eslint/no-require-imports */
 import { TaskOutputTool } from './tools/TaskOutputTool/TaskOutputTool.js'
 import { WebSearchTool } from './tools/WebSearchTool/WebSearchTool.js'
@@ -80,18 +68,10 @@ import { feature } from 'bun:bundle'
 const OverflowTestTool = feature('OVERFLOW_TEST_TOOL')
   ? null as unknown as typeof import('./tools/OverflowTestTool/OverflowTestTool.js').OverflowTestTool
   : null
-const CtxInspectTool = feature('CONTEXT_COLLAPSE')
-  ? null as unknown as typeof import('./tools/CtxInspectTool/CtxInspectTool.js').CtxInspectTool
-  : null
-const TerminalCaptureTool = feature('TERMINAL_PANEL')
-  ? null as unknown as typeof import('./tools/TerminalCaptureTool/TerminalCaptureTool.js').TerminalCaptureTool
-  : null
-const WebBrowserTool = feature('WEB_BROWSER_TOOL')
-  ? null as unknown as typeof import('./tools/WebBrowserTool/WebBrowserTool.js').WebBrowserTool
-  : null
-const SnipTool = feature('HISTORY_SNIP')
-  ? null as unknown as typeof import('./tools/SnipTool/SnipTool.js').SnipTool
-  : null
+const CtxInspectTool = null as unknown as Tool
+const TerminalCaptureTool = null as unknown as Tool
+const WebBrowserTool = null as unknown as Tool
+const SnipTool = null as unknown as Tool
 /* eslint-enable custom-rules/no-process-env-top-level, @typescript-eslint/no-require-imports */
 import type { ToolPermissionContext } from './Tool.js'
 import { getDenyRuleForTool } from './utils/permissions/permissions.js'

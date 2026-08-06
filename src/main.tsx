@@ -78,6 +78,7 @@ const coordinatorModeModule = feature('COORDINATOR_MODE') ? null as unknown as t
 // Dead code elimination: conditional import for KAIROS (assistant mode)
 /* eslint-disable @typescript-eslint/no-require-imports */
 const assistantModule = feature('KAIROS') ? null as unknown as typeof import('./assistant/index.js') : null;
+// @ts-expect-error — ant-only ghost module (removed feature)
 const kairosGate = feature('KAIROS') ? null as unknown as typeof import('./assistant/gate.js') : null;
 import { relative, resolve } from 'path';
 import { isAnalyticsDisabled } from 'src/services/analytics/config.js';
@@ -420,6 +421,7 @@ export function startDeferredPrefetches(): void {
 
   // Event loop stall detector — logs when the main thread is blocked >500ms
   if ("external" === 'ant') {
+    // @ts-expect-error — ant-only ghost module (removed feature)
     void import('./utils/eventLoopStallDetector.js').then(m => m.startEventLoopStallDetector());
   }
 }
@@ -2783,6 +2785,7 @@ async function run(): Promise<CommanderCommand> {
         startDeferredPrefetches();
         void import('./utils/backgroundHousekeeping.js').then(m => m.startBackgroundHousekeeping());
         if ("external" === 'ant') {
+          // @ts-expect-error — ant-only ghost module (removed feature)
           void import('./utils/sdkHeapDumpMonitor.js').then(m => m.startSdkMemoryMonitor());
         }
       }
@@ -3019,6 +3022,7 @@ async function run(): Promise<CommanderCommand> {
     //   - Runtime: uploader checks github.com/anthropics/* remote + gcloud auth.
     //   - Safety: CLAUDE_CODE_DISABLE_SESSION_DATA_UPLOAD=1 bypasses (tests set this).
     // Import is dynamic + async to avoid adding startup latency.
+    // @ts-expect-error — ant-only ghost module (removed feature)
     const sessionUploaderPromise = "external" === 'ant' ? import('./utils/sessionDataUploader.js') : null;
 
     // Defer session uploader resolution to the onTurnComplete callback to avoid
@@ -3493,6 +3497,7 @@ async function run(): Promise<CommanderCommand> {
           const {
             parseCcshareId,
             loadCcshare
+          // @ts-expect-error — ant-only ghost module (removed feature)
           } = await import('./utils/ccshareResume.js');
           const ccshareId = parseCcshareId(options.resume);
           if (ccshareId) {
@@ -4171,6 +4176,7 @@ async function run(): Promise<CommanderCommand> {
     program.command('up').description('[ANT-ONLY] Initialize or upgrade the local dev environment using the "# claude up" section of the nearest CLAUDE.md').action(async () => {
       const {
         up
+      // @ts-expect-error — ant-only ghost module (removed feature)
       } = await import('src/cli/up.js');
       await up();
     });
@@ -4186,6 +4192,7 @@ async function run(): Promise<CommanderCommand> {
     }) => {
       const {
         rollback
+      // @ts-expect-error — ant-only ghost module (removed feature)
       } = await import('src/cli/rollback.js');
       await rollback(target, options);
     });
@@ -4212,6 +4219,7 @@ async function run(): Promise<CommanderCommand> {
     program.command('log').description('[ANT-ONLY] Manage conversation logs.').argument('[number|sessionId]', 'A number (0, 1, 2, etc.) to display a specific log, or the sesssion ID (uuid) of a log', validateLogId).action(async (logId: string | number | undefined) => {
       const {
         logHandler
+      // @ts-expect-error — ant-only ghost module (removed feature)
       } = await import('./cli/handlers/ant.js');
       await logHandler(logId);
     });
@@ -4220,6 +4228,7 @@ async function run(): Promise<CommanderCommand> {
     program.command('error').description('[ANT-ONLY] View error logs. Optionally provide a number (0, -1, -2, etc.) to display a specific log.').argument('[number]', 'A number (0, 1, 2, etc.) to display a specific log', parseInt).action(async (number: number | undefined) => {
       const {
         errorHandler
+      // @ts-expect-error — ant-only ghost module (removed feature)
       } = await import('./cli/handlers/ant.js');
       await errorHandler(number);
     });
@@ -4233,6 +4242,7 @@ Examples:
   $ claude export <uuid>.jsonl output.txt           Render JSONL session file to text`).action(async (source: string, outputFile: string) => {
       const {
         exportHandler
+      // @ts-expect-error — ant-only ghost module (removed feature)
       } = await import('./cli/handlers/ant.js');
       await exportHandler(source, outputFile);
     });
@@ -4244,6 +4254,7 @@ Examples:
       }) => {
         const {
           taskCreateHandler
+        // @ts-expect-error — ant-only ghost module (removed feature)
         } = await import('./cli/handlers/ant.js');
         await taskCreateHandler(subject, opts);
       });
@@ -4254,6 +4265,7 @@ Examples:
       }) => {
         const {
           taskListHandler
+        // @ts-expect-error — ant-only ghost module (removed feature)
         } = await import('./cli/handlers/ant.js');
         await taskListHandler(opts);
       });
@@ -4262,6 +4274,7 @@ Examples:
       }) => {
         const {
           taskGetHandler
+        // @ts-expect-error — ant-only ghost module (removed feature)
         } = await import('./cli/handlers/ant.js');
         await taskGetHandler(id, opts);
       });
@@ -4275,6 +4288,7 @@ Examples:
       }) => {
         const {
           taskUpdateHandler
+        // @ts-expect-error — ant-only ghost module (removed feature)
         } = await import('./cli/handlers/ant.js');
         await taskUpdateHandler(id, opts);
       });
@@ -4283,6 +4297,7 @@ Examples:
       }) => {
         const {
           taskDirHandler
+        // @ts-expect-error — ant-only ghost module (removed feature)
         } = await import('./cli/handlers/ant.js');
         await taskDirHandler(opts);
       });
@@ -4296,6 +4311,7 @@ Examples:
     }) => {
       const {
         completionHandler
+      // @ts-expect-error — ant-only ghost module (removed feature)
       } = await import('./cli/handlers/ant.js');
       await completionHandler(shell, opts, program);
     });

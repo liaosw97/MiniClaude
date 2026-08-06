@@ -1,6 +1,7 @@
 import type { BetaUsage } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs';
 import type { BetaContentBlockParam as ContentBlockParam } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs';
 import type { UUID } from 'crypto';
+import type { Progress } from '../Tool.js';
 
 /**
  * Core message types.
@@ -34,6 +35,10 @@ export interface SDKBaseMessage {
     model?: string;
     usage?: Partial<BetaUsage>;
     stop_reason?: string | null;
+    stop_sequence?: string | null;
+    container?: unknown;
+    context_management?: unknown;
+    thinking?: unknown;
 }
 
 export interface SDKUserMessage extends SDKBaseMessage {
@@ -71,7 +76,7 @@ export interface UserMessage extends MessageBase {
     timestamp: string;
     uuid: string;
     parentUuid?: string;
-    toolUseResult?: ToolUseResult;
+    toolUseResult?: ToolUseResult | unknown;
     toolUseResults?: ToolUseResult[];
     images?: string[];
     files?: unknown[];
@@ -187,6 +192,113 @@ export interface SystemSuccessMessage extends SystemMessage {
     level: 'success';
 }
 
+/** Away-summary system message（远程会话期间生成） */
+export interface SystemAwaySummaryMessage extends SystemMessage {
+    subtype: 'away_summary';
+    content?: string;
+}
+
+/** Agents-killed 系统消息（协作场景） */
+export interface SystemAgentsKilledMessage extends SystemMessage {
+    subtype: 'agents_killed';
+}
+
+/** 指标统计系统消息 */
+export interface SystemApiMetricsMessage extends SystemMessage {
+    subtype: 'api_metrics';
+    ttftMs?: number;
+    otps?: number;
+    isP50?: boolean;
+    hookDurationMs?: number;
+    turnDurationMs?: number;
+    toolDurationMs?: number;
+    classifierDurationMs?: number;
+    toolCount?: number;
+    hookCount?: number;
+    classifierCount?: number;
+    configWriteCount?: number;
+}
+
+/** 单次对话时长统计消息 */
+export interface SystemTurnDurationMessage extends SystemMessage {
+    subtype: 'turn_duration';
+    durationMs?: number;
+    budgetTokens?: number;
+    budgetLimit?: number;
+    budgetNudges?: number;
+    messageCount?: number;
+}
+
+/** 压缩边界消息 */
+export interface SystemCompactBoundaryMessage extends SystemMessage {
+    subtype: 'compact_boundary';
+    compactMetadata?: CompactMetadata;
+}
+
+/** 微压缩边界消息 */
+export interface SystemMicrocompactBoundaryMessage extends SystemMessage {
+    subtype: 'microcompact_boundary';
+}
+
+/** 本地命令执行消息 */
+export interface SystemLocalCommandMessage extends SystemMessage {
+    subtype: 'local_command';
+    content?: string;
+    command?: string;
+    commandMode?: string;
+    isMeta?: boolean;
+}
+
+/** 思考过程消息 */
+export interface SystemThinkingMessage extends SystemMessage {
+    subtype: 'thinking';
+}
+
+/** 文件快照消息 */
+export interface SystemFileSnapshotMessage extends SystemMessage {
+    subtype: 'file_snapshot';
+    snapshotFiles?: Array<{ key: string; path: string; content: string }>;
+}
+
+/** 压缩元数据 */
+export interface CompactMetadata {
+    /** 保留段信息 */
+    preservedSegment?: unknown;
+    [key: string]: unknown;
+}
+
+/** 折叠阅读搜索分组 */
+export interface CollapsedReadSearchGroup {
+    toolUses?: NormalizedAssistantMessage[];
+    [key: string]: unknown;
+}
+
+/** 可折叠消息（UI 折叠展示） */
+export type CollapsibleMessage = MessageBase & {
+    type: string;
+    collapsed?: boolean;
+};
+
+/** 标准化 assistant 消息 */
+export type NormalizedAssistantMessage = AssistantMessage;
+
+/** 流式事件（宽松结构） */
+export type StreamEvent = {
+    type?: string;
+    [key: string]: unknown;
+};
+
+/** 请求开始事件 */
+export type RequestStartEvent = StreamEvent & {
+    requestId?: string;
+};
+
+/** Stop hook 信息 */
+export type StopHookInfo = {
+    hookName?: string;
+    [key: string]: unknown;
+};
+
 export interface HookResultMessage extends SystemMessage {
     subtype: 'hook_result';
     hookName?: string;
@@ -208,10 +320,16 @@ export interface HookResultMessage extends SystemMessage {
     success?: boolean;
 }
 
-export interface ProgressMessage extends SystemMessage {
-    subtype: 'progress';
-    progress?: unknown;
-}
+export type ProgressMessage<P extends Progress = Progress> = {
+    type: 'progress';
+    data: P;
+    toolUseID?: string;
+    parentToolUseID?: string;
+    hookEvent?: string;
+    uuid?: string;
+    timestamp?: string;
+    [key: string]: unknown;
+};
 
 export interface SpeculationAcceptMessage extends SystemMessage {
     subtype: 'speculation_accept';
@@ -291,7 +409,6 @@ export type SystemMessageUnion =
     | SystemStopHookSummaryMessage
     | SystemMemorySavedMessage
     | HookResultMessage
-    | ProgressMessage
     | SpeculationAcceptMessage
     | ToolUseSummaryMessage
     | TombstoneMessage
@@ -299,4 +416,4 @@ export type SystemMessageUnion =
     | SystemSuccessMessage
     | AttributionSnapshotMessage;
 
-export type Message = UserMessage | AssistantMessage | SystemMessageUnion | GroupedToolUseMessage | AttachmentMessage;
+export type Message = UserMessage | AssistantMessage | SystemMessageUnion | GroupedToolUseMessage | AttachmentMessage | ProgressMessage;
