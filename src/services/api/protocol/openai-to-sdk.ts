@@ -22,6 +22,8 @@ interface AnthropicContentBlockLike {
   is_error?: boolean
   thinking?: string
   signature?: string
+  // A2：Anthropic image source（base64: {type:'base64',media_type,data}；url: {type:'url',url}）
+  source?: { type?: 'base64' | 'url'; media_type?: string; data?: string; url?: string }
 }
 
 interface AnthropicMessageLike {
@@ -43,6 +45,12 @@ export interface ToAdapterRequestInput {
   tools: AnthropicToolLike[]
   maxTokens: number
   temperature?: number
+  /** A1：body.thinking（enabled 带 budget_tokens / adaptive 无 budget） */
+  thinking?: AdapterRequest['thinking']
+  /** A1：body.output_config.effort（Claude 等级 low/medium/high/max） */
+  effort?: string
+  /** A3：body.output_config.format（JSON schema 字符串） */
+  outputFormat?: string
   toolChoice?: AdapterRequest['toolChoice']
   signal?: AbortSignal
 }
@@ -89,6 +97,31 @@ function sanitizeBlock(block: AnthropicContentBlockLike): ContentBlock {
       return toToolResultContent(block)
     case 'thinking':
       return toThinkingContent(block)
+    case 'image': {
+      // A2：Anthropic image block → ImageContent（无损形状转换；
+      // 是否转 image_url 由 openai-adapter 按 imageInput 门控决定）
+      const src = block.source
+      if (!src || typeof src !== 'object') {
+        return { type: 'image', source: { type: 'base64' } }
+      }
+      if (src.type === 'url') {
+        return {
+          type: 'image',
+          source: {
+            type: 'url',
+            ...(typeof src.url === 'string' ? { data: src.url } : {}),
+          },
+        }
+      }
+      return {
+        type: 'image',
+        source: {
+          type: 'base64',
+          ...(typeof src.media_type === 'string' ? { media_type: src.media_type } : {}),
+          ...(typeof src.data === 'string' ? { data: src.data } : {}),
+        },
+      }
+    }
     case 'text':
     default:
       return toTextContent(block)
@@ -125,6 +158,9 @@ export function toAdapterRequest(input: ToAdapterRequestInput): AdapterRequest {
     tools,
     maxTokens: input.maxTokens,
     ...(input.temperature !== undefined ? { temperature: input.temperature } : {}),
+    ...(input.thinking ? { thinking: input.thinking } : {}),
+    ...(input.effort ? { effort: input.effort } : {}),
+    ...(input.outputFormat ? { outputFormat: input.outputFormat } : {}),
     ...(input.toolChoice ? { toolChoice: input.toolChoice } : {}),
     stream: true,
     ...(input.signal ? { signal: input.signal } : {}),
@@ -147,7 +183,12 @@ interface BetaMessageLike {
   content: []
   stop_reason: string | null
   stop_sequence: string | null
-  usage: { input_tokens: number; output_tokens: number }
+  usage: {
+    input_tokens: number
+    output_tokens: number
+    cache_read_input_tokens?: number
+    cache_creation_input_tokens?: number
+  }
 }
 
 interface BetaTextContentBlock {
@@ -163,6 +204,13 @@ interface BetaToolUseContentBlock {
   input: ''
 }
 
+/** A1：thinking 块（SDK 官方类型本就含 thinking 块，见方案 §十） */
+interface BetaThinkingContentBlock {
+  type: 'thinking'
+  thinking: string
+  signature: string | null
+}
+
 interface BetaTextDelta {
   type: 'text_delta'
   text: string
@@ -173,26 +221,37 @@ interface BetaInputJsonDelta {
   partial_json: string
 }
 
+/** A1：thinking delta（claude.ts content_block_delta 分支处理 thinking_delta） */
+interface BetaThinkingDelta {
+  type: 'thinking_delta'
+  thinking: string
+}
+
 export type BetaRawMessageStreamEvent =
   | { type: 'message_start'; event: 'message_start'; message: BetaMessageLike }
   | {
       type: 'content_block_start'
       event: 'content_block_start'
       index: number
-      content_block: BetaTextContentBlock | BetaToolUseContentBlock
+      content_block: BetaTextContentBlock | BetaToolUseContentBlock | BetaThinkingContentBlock
     }
   | {
       type: 'content_block_delta'
       event: 'content_block_delta'
       index: number
-      delta: BetaTextDelta | BetaInputJsonDelta
+      delta: BetaTextDelta | BetaInputJsonDelta | BetaThinkingDelta
     }
   | { type: 'content_block_stop'; event: 'content_block_stop'; index: number }
   | {
       type: 'message_delta'
       event: 'message_delta'
       delta: { stop_reason: string | null; stop_sequence: string | null }
-      usage: { input_tokens: number; output_tokens: number }
+      usage: {
+        input_tokens: number
+        output_tokens: number
+        cache_read_input_tokens?: number
+        cache_creation_input_tokens?: number
+      }
     }
   | { type: 'message_stop'; event: 'message_stop' }
   | { type: 'ping'; event: 'ping' }
@@ -213,11 +272,21 @@ export async function* unifiedToSdkStream(
 ): AsyncGenerator<BetaRawMessageStreamEvent> {
   let nextIndex = 0
   const idToIndex = new Map<string, number>()
-  // G1: 已开启未关闭的 content block index（文本块 + 工具块），耗尽时按序补 stop
+  // G1: 已开启未关闭的 content block index（文本块 + 工具块 + thinking 块），耗尽时按序补 stop
   const openBlocks = new Set<number>()
   let textBlockIndex: number | null = null
+  // A1：thinking 块独立索引（经 nextIndex++ 递增，与 text 块顺序天然正确）；
+  // 首个非 thinking 事件到达时先关闭 thinking 块——保证 claude.ts 按 stop 顺序
+  // yield thinking 消息先于 text/tool_use 消息（:1902-1927）。
+  let thinkingBlockIndex: number | null = null
 
   for await (const event of events) {
+    // A1：首个非 thinking 事件 → 先关闭 thinking 块（再处理该事件）
+    if (event.type !== 'thinking' && thinkingBlockIndex !== null) {
+      openBlocks.delete(thinkingBlockIndex)
+      yield { type: 'content_block_stop', event: 'content_block_stop', index: thinkingBlockIndex }
+      thinkingBlockIndex = null
+    }
     switch (event.type) {
       case 'message_start': {
         yield {
@@ -253,6 +322,27 @@ export async function* unifiedToSdkStream(
           event: 'content_block_delta',
           index: textBlockIndex,
           delta: { type: 'text_delta', text: event.delta },
+        }
+        break
+      }
+
+      // A1：thinking 事件（openai delta.reasoning_content）→ thinking 块
+      case 'thinking': {
+        if (thinkingBlockIndex === null) {
+          thinkingBlockIndex = nextIndex++
+          openBlocks.add(thinkingBlockIndex)
+          yield {
+            type: 'content_block_start',
+            event: 'content_block_start',
+            index: thinkingBlockIndex,
+            content_block: { type: 'thinking', thinking: '', signature: '' },
+          }
+        }
+        yield {
+          type: 'content_block_delta',
+          event: 'content_block_delta',
+          index: thinkingBlockIndex,
+          delta: { type: 'thinking_delta', thinking: event.delta },
         }
         break
       }
@@ -302,6 +392,8 @@ export async function* unifiedToSdkStream(
       }
 
       case 'message_delta': {
+        // A4：补 cache 字段映射（cache_read_input_tokens / cache_creation_input_tokens，
+        // claude.ts updateUsage :2561-2579 对 0/null 不覆盖，NaN 防护天然成立）
         yield {
           type: 'message_delta',
           event: 'message_delta',
@@ -309,6 +401,12 @@ export async function* unifiedToSdkStream(
           usage: {
             input_tokens: event.usage?.inputTokens ?? 0,
             output_tokens: event.usage?.outputTokens ?? 0,
+            ...(event.usage?.cacheReadTokens !== undefined
+              ? { cache_read_input_tokens: event.usage.cacheReadTokens }
+              : {}),
+            ...(event.usage?.cacheCreationTokens !== undefined
+              ? { cache_creation_input_tokens: event.usage.cacheCreationTokens }
+              : {}),
           },
         }
         break
@@ -317,10 +415,6 @@ export async function* unifiedToSdkStream(
       case 'error': {
         throw event.error
       }
-
-      // 'thinking' 事件：openai 适配器不产生；如未来扩展请在此补充 content_block_start/delta 映射
-      case 'thinking':
-        break
     }
   }
 

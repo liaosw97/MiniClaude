@@ -65,6 +65,9 @@ function toAdapterInput(
   body: Record<string, unknown>,
   signal: AbortSignal | undefined,
 ): AdapterRequest {
+  // A1/A3：body.thinking / body.output_config.{effort,format}（claude.ts 在
+  // supports('thinking') 且 thinkingConfig 开启时自动下发，见 claude.ts:1380-1427）
+  const outputConfig = body.output_config as { effort?: unknown; format?: unknown } | undefined
   return toAdapterRequest({
     model: typeof body.model === 'string' ? body.model : 'unknown',
     messages: Array.isArray(body.messages) ? (body.messages as never[]) : [],
@@ -72,11 +75,28 @@ function toAdapterInput(
     tools: Array.isArray(body.tools) ? (body.tools as never[]) : [],
     maxTokens: typeof body.max_tokens === 'number' ? body.max_tokens : 4096,
     ...(typeof body.temperature === 'number' ? { temperature: body.temperature } : {}),
+    ...(body.thinking ? { thinking: toAdapterThinking(body.thinking) } : {}),
+    ...(typeof outputConfig?.effort === 'string' ? { effort: outputConfig.effort } : {}),
+    ...(typeof outputConfig?.format === 'string' ? { outputFormat: outputConfig.format } : {}),
     ...(body.tool_choice
       ? { toolChoice: body.tool_choice as AdapterRequest['toolChoice'] }
       : {}),
     ...(signal ? { signal } : {}),
   })
+}
+
+/** A1：body.thinking（Anthropic 形状 {type:'enabled',budget_tokens} / {type:'adaptive'}）→ AdapterRequest.thinking */
+function toAdapterThinking(raw: unknown): AdapterRequest['thinking'] | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const t = raw as { type?: unknown; budget_tokens?: unknown }
+  if (t.type === 'adaptive') return { type: 'adaptive' }
+  if (t.type === 'enabled') {
+    return {
+      type: 'enabled',
+      ...(typeof t.budget_tokens === 'number' ? { budgetTokens: t.budget_tokens } : {}),
+    }
+  }
+  return undefined
 }
 
 // ---------------------------------------------------------------------------
@@ -170,6 +190,9 @@ function nonStreamingToAnthropic(resp: UnifiedResponse): string {
       content.push({ type: 'text', text: block.text })
     } else if (block.type === 'tool_use') {
       content.push({ type: 'tool_use', id: block.id, name: block.name, input: block.input })
+    } else if (block.type === 'thinking') {
+      // A1：非流式 thinking 块回译（Anthropic 形状）
+      content.push({ type: 'thinking', thinking: block.thinking, signature: block.signature })
     }
   }
   return JSON.stringify({
@@ -183,6 +206,12 @@ function nonStreamingToAnthropic(resp: UnifiedResponse): string {
     usage: {
       input_tokens: resp.usage.inputTokens,
       output_tokens: resp.usage.outputTokens,
+      ...(resp.usage.cacheReadTokens !== undefined
+        ? { cache_read_input_tokens: resp.usage.cacheReadTokens }
+        : {}),
+      ...(resp.usage.cacheCreationTokens !== undefined
+        ? { cache_creation_input_tokens: resp.usage.cacheCreationTokens }
+        : {}),
     },
   })
 }
@@ -242,7 +271,7 @@ export function createOpenAIFetchAdapter(
   const { fetchOverride, adapter: explicitAdapter } = options
   const inner = fetchOverride ?? globalThis.fetch
 
-  return async (input, init) => {
+  const shim = async (input: RequestInfo | URL, init?: RequestInit) => {
     let url: string
     try {
       url = input instanceof Request ? input.url : String(input)
@@ -315,4 +344,7 @@ export function createOpenAIFetchAdapter(
       return toAnthropicErrorResponse(err)
     }
   }
+
+  // bun-types 的 fetch 类型含静态 preconnect 方法，闭包 shim 无此属性 → cast 收口（既有兼容性处理）
+  return shim as typeof fetch
 }

@@ -47,7 +47,12 @@ export class AnthropicAdapter implements ProtocolAdapter {
             ...(request.tools.length > 0 && { tools: request.tools }),
             max_tokens: request.maxTokens,
             ...(request.temperature !== undefined && { temperature: request.temperature }),
-            ...(request.thinking && { thinking: { type: 'enabled', budget_tokens: request.thinking.budgetTokens } }),
+            ...(request.thinking && {
+                thinking:
+                    request.thinking.type === 'adaptive'
+                        ? { type: 'adaptive' }
+                        : { type: 'enabled', budget_tokens: request.thinking.budgetTokens ?? 0 },
+            }),
             ...(request.toolChoice && { tool_choice: request.toolChoice }),
         };
     }
@@ -194,7 +199,7 @@ export class AnthropicAdapter implements ProtocolAdapter {
         }
     }
 
-    getDefaultCapabilities(): { contextWindow: number; maxOutputTokens: number } {
+    getDefaultCapabilities(_model?: string): { contextWindow: number; maxOutputTokens: number } {
         return { contextWindow: 200000, maxOutputTokens: 8192 };
     }
 }

@@ -18,5 +18,6 @@ export interface ProtocolAdapter {
   sendNonStreaming(request: AdapterRequest): Promise<UnifiedResponse>
 
   getDefaultModel(tier: 'sonnet' | 'haiku' | 'opus'): string
-  getDefaultCapabilities(): { contextWindow: number; maxOutputTokens: number }
+  /** 默认能力；可选 model 供支持 per-model 覆盖的适配器解析（anthropic 忽略） */
+  getDefaultCapabilities(model?: string): { contextWindow: number; maxOutputTokens: number }
 }

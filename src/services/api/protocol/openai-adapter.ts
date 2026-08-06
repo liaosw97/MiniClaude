@@ -19,6 +19,49 @@ export interface OpenAIAdapterConfig {
   /** 透传 proxy/mTLS fetch 与自定义请求选项（H2） */
   fetch?: typeof fetch
   fetchOptions?: OpenAI.RequestOptions
+  // ---------------------------------------------------------------------
+  // A1-A4 新增（docs/openai-thinking-support-plan.md §五），全部默认关闭
+  // ---------------------------------------------------------------------
+  /** A1 思考模式：'reasoning_effort'（分级，推荐）/ 'auto'（兼容兜底，不发参数仅解析响应）/ 'none'（默认） */
+  thinkingMode?: 'none' | 'reasoning_effort' | 'auto'
+  /** A1 响应思考内容字段探测列表（默认 ['reasoning_content']，o 系/DeepSeek/Qwen 均此字段） */
+  reasoningContentFields?: string[]
+  /** A1 Claude effort → OpenAI reasoning_effort 映射；null = 该等级不支持（降级到最近较低已支持等级） */
+  reasoningEffortMap?: Record<string, string | null>
+  /** A1 兜底 reasoning_effort 等级（默认 'medium'，OpenAI 官方默认） */
+  defaultReasoningEffort?: string
+  /** A1 输出 token 字段名（o 系需 'max_completion_tokens'；默认 'max_tokens'） */
+  maxTokensParam?: 'max_tokens' | 'max_completion_tokens'
+  /** A2 图片输入（默认 false；true → supports('image_input')=true 且顶层 user 图片转 image_url） */
+  imageInput?: boolean
+  /** A3 结构化输出 wire 模式：'json_schema' 发 response_format / 'none'（默认）不发 */
+  structuredOutputMode?: 'json_schema' | 'none'
+  /** A4 usage 缓存字段探测表（点分嵌套路径；默认多字段依次探测 DeepSeek/OpenAI 常见字段） */
+  usageCacheFields?: { read?: string[]; creation?: string[] }
+  /** A1 assistant 历史 thinking 块是否回传该消息顶层 reasoning_content（DeepSeek V4 要求 true） */
+  assistantReasoningPassthrough?: boolean
+  /** per-model 覆盖（仅限纯 wire 字段，见方案 §五；registry 从 providers.<name>.models 收窄而来） */
+  modelConfigs?: Record<string, Partial<OpenAIAdapterConfig>>
+}
+
+/** A1 默认 effort → reasoning_effort 映射（Claude 等级 → OpenAI 等级） */
+const DEFAULT_REASONING_EFFORT_MAP: Record<string, string | null> = {
+  low: 'minimal',
+  medium: 'low',
+  high: 'medium',
+  max: 'high',
+}
+
+/** A1 Claude effort 等级顺序（用于 null 降级：取最近的较低已支持等级） */
+const EFFORT_LEVELS = ['low', 'medium', 'high', 'max'] as const
+
+/** A1 兜底默认等级（OpenAI 官方默认） */
+const DEFAULT_REASONING_EFFORT = 'medium'
+
+/** A4 usage 缓存字段默认探测表（DeepSeek / OpenAI / 其他网关依次探测） */
+const DEFAULT_USAGE_CACHE_FIELDS = {
+  read: ['prompt_cache_hit_tokens', 'prompt_tokens_details.cached_tokens', 'cached_tokens'],
+  creation: ['prompt_cache_miss_tokens'],
 }
 
 function blockContentToString(blocks: ContentBlock[]): string {
@@ -64,19 +107,213 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
   }
 
   supports(feature: ProtocolFeature, model?: string): boolean {
-    // 1. per-model override
+    // 能力声明字段（thinking/adaptive_thinking/image_input）：开启唯一入口为
+    // thinkingMode / imageInput；modelCapabilityOverrides 对这三项仅支持强制关
+    // （true 方向被忽略——防止声明与 wire 脱节，见方案 §六.1 / 新问题 1）。
+    if (feature === 'thinking' || feature === 'adaptive_thinking' || feature === 'image_input') {
+      // override 强制关（per-model 优先于 '*'；优先级最高，压过 thinkingMode/imageInput）
+      if (model && this.config.modelCapabilityOverrides?.[model]?.[feature] === false) return false
+      if (this.config.modelCapabilityOverrides?.['*']?.[feature] === false) return false
+      if (feature === 'image_input') return this.config.imageInput === true
+      return this.config.thinkingMode !== undefined && this.config.thinkingMode !== 'none'
+    }
+    // 其余 feature：维持 override 优先
     if (model && this.config.modelCapabilityOverrides?.[model]?.[feature] !== undefined) {
       return this.config.modelCapabilityOverrides[model][feature]!
     }
-    // 2. 全局 override
     if (this.config.modelCapabilityOverrides?.['*']?.[feature] !== undefined) {
       return this.config.modelCapabilityOverrides['*'][feature]!
     }
-    // 3. 默认值
-    // 注意：image_input 不在默认 true 中 — 统一 ContentBlock 类型尚没有 image block，
-    // 即便声明支持，toOpenAIMessages 也会静默丢弃图片。避免能力误报。
     const defaultTrue: ProtocolFeature[] = ['streaming', 'parallel_tool_use', 'structured_output']
     return defaultTrue.includes(feature)
+  }
+
+  // -------------------------------------------------------------------------
+  // A1-A4 helpers（per-model 配置按 request.model 解析，见方案 §五接口决策 B）
+  // -------------------------------------------------------------------------
+
+  /** 当前请求模型的 per-model wire 配置（models.<id> 覆盖 provider 级；无则空对象） */
+  private getModelConfig(model: string): Partial<OpenAIAdapterConfig> {
+    return this.config.modelConfigs?.[model] ?? {}
+  }
+
+  /** A1：当前请求模型是否开启思考（thinkingMode + per-model/'*' override 强制关） */
+  private thinkingEnabled(model: string): boolean {
+    if (this.config.thinkingMode === undefined || this.config.thinkingMode === 'none') return false
+    if (this.config.modelCapabilityOverrides?.[model]?.thinking === false) return false
+    if (this.config.modelCapabilityOverrides?.['*']?.thinking === false) return false
+    return true
+  }
+
+  /**
+   * A1：Claude effort（low/medium/high/max）→ OpenAI reasoning_effort。
+   * - effort 存在：经 reasoningEffortMap 映射；值 null（该等级不支持）→ 降级到
+   *   最近的已支持等级（先较低后较高，如 DeepSeek V4 的 low→null 实际发 high）；
+   * - effort 缺失：直接下发 defaultReasoningEffort（OpenAI 官方等级，默认 'medium'，
+   *   杜绝“名义开启实际不思考”）。
+   */
+  private resolveReasoningEffort(model: string, effort?: string): string | undefined {
+    const cfg = this.getModelConfig(model)
+    if (effort !== undefined) {
+      const map =
+        cfg.reasoningEffortMap ?? this.config.reasoningEffortMap ?? DEFAULT_REASONING_EFFORT_MAP
+      const direct = map[effort]
+      if (typeof direct === 'string' && direct.length > 0) return direct
+      // null（明确不支持）或未知等级 → 先向下找最近较低已支持等级，再向上找
+      const idx = EFFORT_LEVELS.indexOf(effort as (typeof EFFORT_LEVELS)[number])
+      if (idx >= 0) {
+        for (let i = idx - 1; i >= 0; i--) {
+          const v = map[EFFORT_LEVELS[i]]
+          if (typeof v === 'string' && v.length > 0) return v
+        }
+        for (let i = idx + 1; i < EFFORT_LEVELS.length; i++) {
+          const v = map[EFFORT_LEVELS[i]]
+          if (typeof v === 'string' && v.length > 0) return v
+        }
+      }
+      // effort 不在低→高顺序中：任意已支持等级兑底
+      for (const level of EFFORT_LEVELS) {
+        const v = map[level]
+        if (typeof v === 'string' && v.length > 0) return v
+      }
+      return undefined
+    }
+    return (
+      cfg.defaultReasoningEffort ?? this.config.defaultReasoningEffort ?? DEFAULT_REASONING_EFFORT
+    )
+  }
+
+  /** A1：从响应对象（delta/message）提取思考内容（按 reasoningContentFields 依次探测） */
+  private extractReasoning(obj: Record<string, unknown>, model: string): string | undefined {
+    const cfg = this.getModelConfig(model)
+    const fields =
+      cfg.reasoningContentFields ??
+      this.config.reasoningContentFields ??
+      ['reasoning_content']
+    for (const f of fields) {
+      const v = obj[f]
+      if (typeof v === 'string' && v.length > 0) return v
+    }
+    return undefined
+  }
+
+  /** A4：按点分嵌套路径取值（如 'prompt_tokens_details.cached_tokens'） */
+  private getNested(obj: Record<string, unknown>, path: string): unknown {
+    let cur: unknown = obj
+    for (const key of path.split('.')) {
+      if (cur === null || typeof cur !== 'object') return undefined
+      cur = (cur as Record<string, unknown>)[key]
+    }
+    return cur
+  }
+
+  /** A4：从 OpenAI usage 提取缓存 token（DeepSeek prompt_cache_hit/miss_tokens 等） */
+  private extractCacheTokens(
+    usage: Record<string, unknown>,
+    model: string,
+  ): { cacheReadTokens?: number; cacheCreationTokens?: number } {
+    const cfg = this.getModelConfig(model)
+    const fields =
+      cfg.usageCacheFields ??
+      this.config.usageCacheFields ??
+      DEFAULT_USAGE_CACHE_FIELDS
+    let cacheReadTokens: number | undefined
+    let cacheCreationTokens: number | undefined
+    for (const path of fields.read ?? []) {
+      const v = this.getNested(usage, path)
+      if (typeof v === 'number' && v > 0) {
+        cacheReadTokens = v
+        break
+      }
+    }
+    for (const path of fields.creation ?? []) {
+      const v = this.getNested(usage, path)
+      if (typeof v === 'number' && v > 0) {
+        cacheCreationTokens = v
+        break
+      }
+    }
+    return {
+      ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+      ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
+    }
+  }
+
+  /** A4：OpenAI usage → Unified Usage（含缓存统计） */
+  private toUsage(
+    usage: OpenAI.Completions.CompletionUsage | undefined,
+    model: string,
+  ): Usage {
+    if (!usage) return { inputTokens: 0, outputTokens: 0 }
+    const raw = usage as unknown as Record<string, unknown>
+    return {
+      inputTokens: usage.prompt_tokens || 0,
+      outputTokens: usage.completion_tokens || 0,
+      ...this.extractCacheTokens(raw, model),
+    }
+  }
+
+  /**
+   * A1/A3：统一请求体构造（per-model wire 字段在此按 request.model 生效）。
+   * - reasoning_effort 模式：request.thinking 存在（思考开启且 claude.ts 未关闭）时
+   *   下发 reasoning_effort（effort 映射 → defaultReasoningEffort → 'medium'），
+   *   思考开启时强制省略 temperature（双保险）；auto 模式不发任何 reasoning 参数
+   *   （claude.ts 已在 hasThinking 时省略 temperature，正常路径无 temperature）。
+   * - structuredOutputMode 'json_schema'：outputFormat → response_format（容错忽略非法 schema）
+   */
+  private buildRequestBody<T extends boolean>(
+    request: AdapterRequest,
+    stream: T,
+  ): OpenAI.Chat.ChatCompletionCreateParams & { stream: T } {
+    const model = request.model
+    const cfg = this.getModelConfig(model)
+    const maxTokensParam = cfg.maxTokensParam ?? this.config.maxTokensParam ?? 'max_tokens'
+    const body: OpenAI.Chat.ChatCompletionCreateParams = {
+      model: this.mapModel(model),
+      messages: this.toOpenAIMessages(request),
+      ...(request.tools.length > 0
+        ? { tools: request.tools.map(t => this.toOpenAITool(t)) }
+        : {}),
+      ...(request.toolChoice ? { tool_choice: this.toOpenAIToolChoice(request.toolChoice) } : {}),
+      stream,
+    }
+    // A1：maxTokensParam（o 系用 max_completion_tokens；默认 max_tokens）
+    if (maxTokensParam === 'max_completion_tokens') {
+      body.max_completion_tokens = request.maxTokens
+    } else {
+      body.max_tokens = request.maxTokens
+    }
+
+    const thinking = this.thinkingEnabled(model) && request.thinking !== undefined
+    if (thinking && this.config.thinkingMode === 'reasoning_effort') {
+      const reasoningEffort = this.resolveReasoningEffort(model, request.effort)
+      if (reasoningEffort) {
+        body.reasoning_effort = reasoningEffort as OpenAI.ReasoningEffort
+      }
+      // reasoning_effort 模式思考开启 → 省略 temperature（双保险；o 系拒绝）
+    } else if (request.temperature !== undefined) {
+      body.temperature = request.temperature
+    }
+
+    // A3：structuredOutputMode 是纯 wire 字段，支持 models.<id> 覆盖 provider 级（评审 B）
+    const structuredOutputMode =
+      cfg.structuredOutputMode ?? this.config.structuredOutputMode
+    if (structuredOutputMode === 'json_schema' && request.outputFormat) {
+      try {
+        body.response_format = {
+          type: 'json_schema',
+          json_schema: {
+            name: 'output',
+            schema: JSON.parse(request.outputFormat),
+            // strict:false 规避 OpenAI 严格子集约束（部分 schema 不满足会 400）
+            strict: false,
+          },
+        }
+      } catch {
+        // 非法 JSON schema 容错忽略（不破坏主请求）
+      }
+    }
+    return body as OpenAI.Chat.ChatCompletionCreateParams & { stream: T }
   }
 
   private mapModel(model: string): string {
@@ -113,6 +350,24 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
           for (const block of msg.content) {
             if (block.type === 'text') {
               content.push({ type: 'text', text: block.text })
+            } else if (block.type === 'image') {
+              // A2：仅该模型 imageInput 开启时转 image_url（per-model override 强制关生效，
+              // 用例 13；仅顶层 user 消息；tool_result 内嵌图片已由 blockContentToString
+              // 文本化时丢弃，见方案 §六.2 边界）
+              if (this.supports('image_input', req.model)) {
+                const src = block.source
+                if (src.type === 'url' && src.data) {
+                  content.push({ type: 'image_url', image_url: { url: src.data } })
+                } else if (src.type === 'base64' && src.data) {
+                  content.push({
+                    type: 'image_url',
+                    image_url: {
+                      url: `data:${src.media_type ?? 'image/png'};base64,${src.data}`,
+                    },
+                  })
+                }
+              }
+              // 未开启 → 静默丢弃（回归现状）
             } else if (block.type === 'tool_result') {
               flushUser()
               // tool_result.content 是 ContentBlock[]，提取为纯文本传输（避免嵌套转义）。
@@ -133,6 +388,13 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
             content: '',
           }
           const toolCalls: OpenAI.Chat.ChatCompletionMessageToolCall[] = []
+          // A1：assistantReasoningPassthrough=true 时聚合 thinking 块为该消息顶层
+          // reasoning_content（DeepSeek V4 要求回传，不传则多轮对话异常）；
+          // false（默认）丢弃（OpenAI Chat Completions 无 reasoning 会话字段，安全）。
+          const passthrough =
+            this.getModelConfig(req.model).assistantReasoningPassthrough ??
+            this.config.assistantReasoningPassthrough
+          let reasoningContent = ''
           for (const block of msg.content) {
             if (block.type === 'text') {
               assistantMsg.content = (assistantMsg.content || '') + block.text
@@ -146,11 +408,15 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
                 },
               })
             } else if (block.type === 'thinking') {
-              // OpenAI 不支持 thinking，丢弃
+              if (passthrough) reasoningContent += block.thinking
+              // 否则丢弃（现状不变）
             }
           }
           if (toolCalls.length > 0) {
             assistantMsg.tool_calls = toolCalls
+          }
+          if (passthrough && reasoningContent.length > 0) {
+            ;(assistantMsg as unknown as Record<string, unknown>).reasoning_content = reasoningContent
           }
           messages.push(assistantMsg)
           break
@@ -179,6 +445,7 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
   private toUnifiedEvents(
     chunk: OpenAI.Chat.Completions.ChatCompletionChunk,
     accumulators: Map<number, ToolCallAcc>,
+    model = '',
   ): UnifiedStreamEvent[] {
     const events: UnifiedStreamEvent[] = []
     const delta = chunk.choices?.[0]?.delta
@@ -190,6 +457,15 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
     if (chunk.id && chunk.model && !accumulators.has(-1)) {
       accumulators.set(-1, { id: chunk.id, name: '', arguments: '' })
       events.push({ type: 'message_start', id: chunk.id, model: chunk.model })
+    }
+
+    // A1：thinking delta（delta.reasoning_content，按 reasoningContentFields 探测；
+    // 仅 thinkingMode 配置时解析，未配置不产出 thinking 事件）
+    const reasoning = this.thinkingEnabled(model)
+      ? this.extractReasoning(delta as unknown as Record<string, unknown>, model)
+      : undefined
+    if (reasoning) {
+      events.push({ type: 'thinking', delta: reasoning, signature: '' })
     }
 
     // text delta
@@ -272,15 +548,9 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
 
     const stream = await openai.chat.completions.create(
       {
-        model: this.mapModel(request.model),
-        messages: this.toOpenAIMessages(request),
-        tools: request.tools.length > 0 ? request.tools.map(t => this.toOpenAITool(t)) : undefined,
-        tool_choice: this.toOpenAIToolChoice(request.toolChoice),
-        stream: true,
+        ...this.buildRequestBody(request, true),
         stream_options:
           this.config.includeUsage === false ? undefined : { include_usage: true }, // F7：usage 只在末尾 chunk 附带（旧 vLLM 等端点 400 时可关）
-        max_tokens: request.maxTokens,
-        temperature: request.temperature,
       },
       // 透传 AbortSignal（signal 属于 RequestOptions，不是 body 字段）
       {
@@ -299,12 +569,10 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
 
     for await (const chunk of stream) {
       if (chunk.usage) {
-        lastUsage = {
-          inputTokens: chunk.usage.prompt_tokens || 0,
-          outputTokens: chunk.usage.completion_tokens || 0,
-        }
+        // A4：usage 含缓存统计（prompt_cache_hit/miss_tokens → cacheRead/cacheCreation）
+        lastUsage = this.toUsage(chunk.usage, request.model)
       }
-      const events = this.toUnifiedEvents(chunk, accumulators)
+      const events = this.toUnifiedEvents(chunk, accumulators, request.model)
       for (const event of events) {
         if (event.type === 'message_delta') {
           lastStopReason = event.stopReason
@@ -336,14 +604,7 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
     })
 
     const response = await openai.chat.completions.create(
-      {
-        model: this.mapModel(request.model),
-        messages: this.toOpenAIMessages(request),
-        tools: request.tools.length > 0 ? request.tools.map(t => this.toOpenAITool(t)) : undefined,
-        stream: false,
-        max_tokens: request.maxTokens,
-        temperature: request.temperature,
-      },
+      this.buildRequestBody(request, false),
       {
         ...(this.config.fetchOptions ?? {}),
         signal: request.signal,
@@ -353,6 +614,17 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
     const choice = response.choices[0]
     const toolCalls = choice.message.tool_calls ?? []
     const content: ContentBlock[] = []
+    // A1：非流式 thinking 块置于 text 之前（reasoning_content，按字段探测；
+    // 仅 thinkingMode 配置时解析，空串不产块）
+    const reasoning = this.thinkingEnabled(request.model)
+      ? this.extractReasoning(
+          choice.message as unknown as Record<string, unknown>,
+          request.model,
+        )
+      : undefined
+    if (reasoning) {
+      content.push({ type: 'thinking', thinking: reasoning, signature: '' })
+    }
     if (choice.message.content) {
       content.push({ type: 'text', text: choice.message.content })
     }
@@ -383,10 +655,7 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
             : choice.finish_reason === 'length'
               ? 'max_tokens'
               : null,
-      usage: {
-        inputTokens: response.usage?.prompt_tokens || 0,
-        outputTokens: response.usage?.completion_tokens || 0,
-      },
+      usage: this.toUsage(response.usage ?? undefined, request.model),
       message: {
         role: 'assistant',
         content,
@@ -411,10 +680,23 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
     return this.config.defaultModel ?? 'deepseek-chat'
   }
 
-  getDefaultCapabilities(): { contextWindow: number; maxOutputTokens: number } {
+  getDefaultCapabilities(model?: string): { contextWindow: number; maxOutputTokens: number } {
+    // A1-A4 per-model：models.<id>.contextWindow/maxOutputTokens 覆盖 provider 级
+    // （getContextWindowForModel / getModelMaxOutputTokens 调用时携带请求模型）
+    const cfg = model ? this.getModelConfig(model) : {}
     return {
-      contextWindow: this.config.contextWindow ?? 128000,
-      maxOutputTokens: this.config.maxOutputTokens ?? 4096,
+      contextWindow: cfg.contextWindow ?? this.config.contextWindow ?? 128000,
+      maxOutputTokens: cfg.maxOutputTokens ?? this.config.maxOutputTokens ?? 4096,
     }
+  }
+
+  /**
+   * 显式配置的 maxOutputTokens（provider 级 adapterConfig / per-model models.<id>）。
+   * 未配置返回 undefined —— context.ts 用它区分"用户显式配置"与"默认值"：
+   * 显式配置优先覆盖（含 DeepSeek/Mimo/GLM 的 provider 硬编码分支），未配置保留硬编码默认。
+   */
+  getConfiguredMaxOutputTokens(model?: string): number | undefined {
+    const cfg = model ? this.getModelConfig(model) : {}
+    return cfg.maxOutputTokens ?? this.config.maxOutputTokens
   }
 }

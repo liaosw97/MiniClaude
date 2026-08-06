@@ -16,6 +16,10 @@ vi.mock('src/utils/model/modelCapabilities.js', () => ({
   getModelCapability: vi.fn(() => null),
 }))
 
+vi.mock('src/services/api/protocol/registry.js', () => ({
+  getCurrentAdapter: vi.fn(() => ({ protocolType: 'anthropic' })),
+}))
+
 import {
   is1mContextDisabled,
   has1mContext,
@@ -31,6 +35,7 @@ import {
   ESCALATED_MAX_TOKENS,
 } from '../../src/utils/context'
 import { detectModelProvider } from 'src/constants/prompts-optimized.js'
+import { getCurrentAdapter } from 'src/services/api/protocol/registry.js'
 
 describe('is1mContextDisabled', () => {
   const originalEnv = process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT
@@ -275,6 +280,51 @@ describe('getModelMaxOutputTokens', () => {
     const result = getModelMaxOutputTokens('some-model')
     expect(result.default).toBe(128_000)
     expect(result.upperLimit).toBe(384_000)
+    vi.mocked(detectModelProvider).mockReturnValue('anthropic')
+  })
+
+  it('deepseek 提供商 + adapter 显式配置（provider 级）→ 覆盖硬编码 128k/384k', () => {
+    delete process.env.USER_TYPE
+    vi.mocked(detectModelProvider).mockReturnValue('deepseek' as any)
+    vi.mocked(getCurrentAdapter).mockReturnValue({
+      protocolType: 'openai-compatible',
+      getConfiguredMaxOutputTokens: () => 16384,
+    } as never)
+    const result = getModelMaxOutputTokens('some-model')
+    expect(result.default).toBe(16384)
+    expect(result.upperLimit).toBe(16384)
+    vi.mocked(detectModelProvider).mockReturnValue('anthropic')
+  })
+
+  it('deepseek 提供商 + adapter per-model 配置 → 按模型覆盖', () => {
+    delete process.env.USER_TYPE
+    vi.mocked(detectModelProvider).mockReturnValue('deepseek' as any)
+    const seen: string[] = []
+    vi.mocked(getCurrentAdapter).mockReturnValue({
+      protocolType: 'openai-compatible',
+      getConfiguredMaxOutputTokens: (m?: string) => {
+        seen.push(m ?? '')
+        return m === 'deepseek-v4-flash' ? 384000 : undefined
+      },
+    } as never)
+    // per-model 命中 → 覆盖
+    expect(getModelMaxOutputTokens('deepseek-v4-flash').default).toBe(384000)
+    // 未命中 → 保留 provider 硬编码 128k/384k
+    const other = getModelMaxOutputTokens('deepseek-chat')
+    expect(other.default).toBe(128_000)
+    expect(other.upperLimit).toBe(384_000)
+    expect(seen).toContain('deepseek-v4-flash')
+    vi.mocked(detectModelProvider).mockReturnValue('anthropic')
+  })
+
+  it('adapter 未显式配置（getConfiguredMaxOutputTokens 缺失/undefined）→ 保留硬编码（回归）', () => {
+    delete process.env.USER_TYPE
+    vi.mocked(detectModelProvider).mockReturnValue('mimo' as any)
+    // 无 getConfiguredMaxOutputTokens 方法（旧适配器/gemini 等）
+    vi.mocked(getCurrentAdapter).mockReturnValue({ protocolType: 'openai-compatible' } as never)
+    const result = getModelMaxOutputTokens('some-model')
+    expect(result.default).toBe(128_000)
+    expect(result.upperLimit).toBe(128_000)
     vi.mocked(detectModelProvider).mockReturnValue('anthropic')
   })
 

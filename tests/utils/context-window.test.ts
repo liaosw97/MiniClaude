@@ -1,10 +1,17 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import {
   getContextWindowForModel,
   getModelMaxOutputTokens,
   MODEL_CONTEXT_WINDOW_DEFAULT,
 } from 'src/utils/context'
 import { resetModelProviderCache } from 'src/constants/prompts-optimized'
+
+// 隔离真实 registry：测试环境会加载用户 settings（如开发机 deepseek provider
+// adapterConfig.maxOutputTokens: 393216），污染 third-party provider 分支的断言。
+// 与 context.test.ts 一致，mock 为 anthropic（adapter 回退不触发）。
+vi.mock('src/services/api/protocol/registry.js', () => ({
+  getCurrentAdapter: vi.fn(() => ({ protocolType: 'anthropic' })),
+}))
 
 describe('getContextWindowForModel - third party', () => {
   beforeEach(() => {

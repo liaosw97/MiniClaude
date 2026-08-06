@@ -1,9 +1,10 @@
 // MiniClaude/src/services/api/protocol/registry.ts
 import type { ProtocolAdapter } from './adapter';
 import type { ProtocolType } from './adapter';
+import type { ProtocolFeature } from './adapter';
 import { AdapterNotFoundError } from './errors';
 import { AnthropicAdapter } from './anthropic-adapter';
-import { OpenAICompatibleAdapter } from './openai-adapter';
+import { OpenAICompatibleAdapter, type OpenAIAdapterConfig } from './openai-adapter';
 import { getInitialSettings } from '../../../utils/settings/settings.js';
 import { isProviderManagedEnvVar } from '../../../utils/managedEnvConstants.js';
 import { resolveProtocolType } from '../../../commands/provider/resolve.js';
@@ -155,6 +156,7 @@ export function initAdapters(): void {
                       env?: Record<string, string>;
                       adapterConfig?: Record<string, unknown>;
                       defaultModels?: Record<string, string>;
+                      models?: Record<string, Record<string, unknown>>;
                   }
               >
             | undefined;
@@ -173,25 +175,60 @@ export function initAdapters(): void {
                         continue;
                     }
                     try {
+                        const adapterConfig = config.adapterConfig;
+                        // A1-A4：9 个新 adapterConfig 字段（宽松 Record → 按 OpenAIAdapterConfig 收窄，非法值回默认）
+                        // 能力声明字段（thinkingMode/imageInput）不做类型校验外的过滤；
+                        // override true 告警在 validateCapabilityOverrides 完成。
+                        validateCapabilityOverrides(adapterConfig, providerName);
                         const adapter = new OpenAICompatibleAdapter({
                             baseURL,
                             apiKey,
                             modelMapping:
-                                (config.adapterConfig?.modelMapping as Record<string, string>) ||
+                                (adapterConfig?.modelMapping as Record<string, string>) ||
                                 undefined,
                             defaultModels: config.defaultModels as
                                 | { sonnet?: string; haiku?: string; opus?: string }
                                 | undefined,
                             defaultModel:
-                                (config.adapterConfig?.defaultModel as string) || undefined,
+                                (adapterConfig?.defaultModel as string) || undefined,
                             // #4：旧版 vLLM / 部分网关 400 拒绝 stream_options 时可关 usage 上报
                             includeUsage:
-                                (config.adapterConfig?.includeUsage as boolean) ?? undefined,
+                                (adapterConfig?.includeUsage as boolean) ?? undefined,
                             // #5：provider 级上下文窗口 / 最大输出（默认 128K / 4096）
                             contextWindow:
-                                (config.adapterConfig?.contextWindow as number) ?? undefined,
+                                (adapterConfig?.contextWindow as number) ?? undefined,
                             maxOutputTokens:
-                                (config.adapterConfig?.maxOutputTokens as number) ?? undefined,
+                                (adapterConfig?.maxOutputTokens as number) ?? undefined,
+                            // --- A1-A4 新字段（默认关，未配置一律 undefined → 适配器回默认） ---
+                            thinkingMode: narrowThinkingMode(adapterConfig?.thinkingMode),
+                            reasoningContentFields:
+                                narrowStringArray(adapterConfig?.reasoningContentFields),
+                            reasoningEffortMap: narrowEffortMap(
+                                adapterConfig?.reasoningEffortMap,
+                            ),
+                            defaultReasoningEffort:
+                                typeof adapterConfig?.defaultReasoningEffort === 'string'
+                                    ? adapterConfig.defaultReasoningEffort
+                                    : undefined,
+                            maxTokensParam: narrowMaxTokensParam(
+                                adapterConfig?.maxTokensParam,
+                            ),
+                            imageInput:
+                                typeof adapterConfig?.imageInput === 'boolean'
+                                    ? adapterConfig.imageInput
+                                    : undefined,
+                            structuredOutputMode: narrowStructuredOutputMode(
+                                adapterConfig?.structuredOutputMode,
+                            ),
+                            usageCacheFields: narrowUsageCacheFields(
+                                adapterConfig?.usageCacheFields,
+                            ),
+                            assistantReasoningPassthrough:
+                                typeof adapterConfig?.assistantReasoningPassthrough === 'boolean'
+                                    ? adapterConfig.assistantReasoningPassthrough
+                                    : undefined,
+                            // per-model wire 配置（providers.<name>.models 收窄；仅限纯 wire 字段）
+                            modelConfigs: narrowModelConfigs(config.models, providerName),
                         });
                         adapterRegistry.register(adapter, providerName);
                     } catch (err) {
@@ -214,6 +251,173 @@ export function initAdapters(): void {
     }
 
     adapterRegistry.markInitialized();
+}
+
+// ---------------------------------------------------------------------------
+// A1-A4 配置收窄 helpers（宽松 Record<string, unknown> → OpenAIAdapterConfig 字段）
+// ---------------------------------------------------------------------------
+
+/** A1：thinkingMode 收窄（'none' | 'reasoning_effort' | 'auto'，非法值回默认 none） */
+function narrowThinkingMode(v: unknown): OpenAIAdapterConfig['thinkingMode'] {
+    return v === 'reasoning_effort' || v === 'auto' ? v : v === 'none' ? 'none' : undefined
+}
+
+/** A1：字符串数组收窄（全 string 才接受） */
+function narrowStringArray(v: unknown): string[] | undefined {
+    return Array.isArray(v) && v.every(x => typeof x === 'string')
+        ? (v as string[])
+        : undefined
+}
+
+/** A1：reasoningEffortMap 收窄（string 或 null 值） */
+function narrowEffortMap(v: unknown): Record<string, string | null> | undefined {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined
+    const out: Record<string, string | null> = {}
+    for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+        if (typeof val === 'string') out[k] = val
+        else if (val === null) out[k] = null
+    }
+    return Object.keys(out).length > 0 ? out : undefined
+}
+
+/** A1：maxTokensParam 收窄 */
+function narrowMaxTokensParam(v: unknown): OpenAIAdapterConfig['maxTokensParam'] {
+    return v === 'max_tokens' || v === 'max_completion_tokens' ? v : undefined
+}
+
+/** A3：structuredOutputMode 收窄 */
+function narrowStructuredOutputMode(v: unknown): OpenAIAdapterConfig['structuredOutputMode'] {
+    return v === 'json_schema' || v === 'none' ? v : undefined
+}
+
+/** A4：usageCacheFields 收窄（{read?: string[]; creation?: string[]}） */
+function narrowUsageCacheFields(v: unknown): OpenAIAdapterConfig['usageCacheFields'] {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined
+    const u = v as { read?: unknown; creation?: unknown }
+    const out: { read?: string[]; creation?: string[] } = {}
+    if (Array.isArray(u.read) && u.read.every(x => typeof x === 'string')) {
+        out.read = u.read as string[]
+    }
+    if (Array.isArray(u.creation) && u.creation.every(x => typeof x === 'string')) {
+        out.creation = u.creation as string[]
+    }
+    return Object.keys(out).length > 0 ? out : undefined
+}
+
+/**
+ * per-model wire 字段白名单（providers.<name>.models 支持；方案 §五评审定稿 v2）。
+ * 不含 thinkingMode / imageInput（能力声明字段，仅存在于 provider 级 adapterConfig，
+ * 与 supports() 一致；模型级开关收敛于 modelCapabilityOverrides 强制关）。
+ */
+const MODEL_WIRE_FIELDS = [
+    'contextWindow',
+    'maxOutputTokens',
+    'reasoningEffortMap',
+    'defaultReasoningEffort',
+    'reasoningContentFields',
+    'maxTokensParam',
+    'assistantReasoningPassthrough',
+    'usageCacheFields',
+    'structuredOutputMode',
+] as const
+
+/**
+ * providers.<name>.models（宽松 Record<string, Record<string, unknown>>）→
+ * OpenAIAdapterConfig 收窄。仅取白名单 wire 字段；误写能力声明字段
+ * （thinkingMode/imageInput）→ 丢弃并 console.warn（无效字段容错，方案 §五）。
+ */
+function narrowModelConfigs(
+    models: Record<string, Record<string, unknown>> | undefined,
+    providerName: string,
+): Record<string, Partial<OpenAIAdapterConfig>> | undefined {
+    if (!models) return undefined
+    const out: Record<string, Partial<OpenAIAdapterConfig>> = {}
+    for (const [modelId, raw] of Object.entries(models)) {
+        if (!raw || typeof raw !== 'object') continue
+        const cfg: Partial<OpenAIAdapterConfig> = {}
+        for (const key of MODEL_WIRE_FIELDS) {
+            const v = raw[key]
+            if (v === undefined) continue
+            switch (key) {
+                case 'contextWindow':
+                case 'maxOutputTokens':
+                    if (typeof v === 'number' && Number.isFinite(v)) cfg[key] = v
+                    break
+                case 'reasoningEffortMap':
+                    cfg.reasoningEffortMap = narrowEffortMap(v)
+                    break
+                case 'defaultReasoningEffort':
+                    if (typeof v === 'string') cfg.defaultReasoningEffort = v
+                    break
+                case 'reasoningContentFields':
+                    cfg.reasoningContentFields = narrowStringArray(v)
+                    break
+                case 'maxTokensParam':
+                    cfg.maxTokensParam = narrowMaxTokensParam(v)
+                    break
+                case 'assistantReasoningPassthrough':
+                    if (typeof v === 'boolean') cfg.assistantReasoningPassthrough = v
+                    break
+                case 'usageCacheFields':
+                    cfg.usageCacheFields = narrowUsageCacheFields(v)
+                    break
+                case 'structuredOutputMode':
+                    cfg.structuredOutputMode = narrowStructuredOutputMode(v)
+                    break
+            }
+        }
+        // 无效字段容错：误写能力声明字段 → 丢弃并告警（不产生错误行为）
+        for (const bad of ['thinkingMode', 'imageInput'] as const) {
+            if (bad in raw) {
+                console.warn(
+                    `[initAdapters] Provider "${providerName}" models["${modelId}"] field ` +
+                        `"${bad}" is not supported at model level (capability declaration lives ` +
+                        `in provider adapterConfig); ignored. To force-disable per model, use ` +
+                        `modelCapabilityOverrides: { "${modelId}": { ${bad === 'thinkingMode' ? 'thinking' : 'image_input'}: false } }.`,
+                )
+            }
+        }
+        if (Object.keys(cfg).length > 0) out[modelId] = cfg
+    }
+    return Object.keys(out).length > 0 ? out : undefined
+}
+
+/**
+ * override 对 thinking/adaptive_thinking/image_input 配 true 而对应开关未配置 → 告警
+ * （开启唯一入口为 thinkingMode/imageInput，override true 方向被忽略，见方案 §六.1）。
+ */
+function validateCapabilityOverrides(
+    adapterConfig: Record<string, unknown> | undefined,
+    providerName: string,
+): void {
+    const overrides = adapterConfig?.modelCapabilityOverrides as
+        | Record<string, Partial<Record<ProtocolFeature, boolean>>>
+        | undefined
+    if (!overrides) return
+    const thinkingConfigured =
+        typeof adapterConfig?.thinkingMode === 'string' &&
+        adapterConfig.thinkingMode !== 'none'
+    const imageConfigured = adapterConfig?.imageInput === true
+    for (const [model, caps] of Object.entries(overrides)) {
+        if (caps.thinking === true && !thinkingConfigured) {
+            console.warn(
+                `[initAdapters] Provider "${providerName}": modelCapabilityOverrides["${model}"]` +
+                    `.thinking=true is ignored — thinking is enabled only via adapterConfig.thinkingMode.`,
+            )
+        }
+        if (caps.adaptive_thinking === true && !thinkingConfigured) {
+            console.warn(
+                `[initAdapters] Provider "${providerName}": modelCapabilityOverrides["${model}"]` +
+                    `.adaptive_thinking=true is ignored — thinking is enabled only via adapterConfig.thinkingMode.`,
+            )
+        }
+        if (caps.image_input === true && !imageConfigured) {
+            console.warn(
+                `[initAdapters] Provider "${providerName}": modelCapabilityOverrides["${model}"]` +
+                    `.image_input=true is ignored — image input is enabled only via adapterConfig.imageInput.`,
+            )
+        }
+    }
 }
 
 /**

@@ -1165,5 +1165,10 @@ export interface ProviderConfig {
   defaultModels?: { sonnet?: string; haiku?: string; opus?: string }
   description?: string
   adapterConfig?: { modelMapping?: Record<string, string>; [key: string]: unknown }
+  /** per-model 配置（宽松结构，registry 构造时按 OpenAIAdapterConfig 收窄；
+   *  仅限纯 wire 字段：contextWindow/maxOutputTokens/reasoningEffortMap/
+   *  defaultReasoningEffort/reasoningContentFields/maxTokensParam/
+   *  assistantReasoningPassthrough/usageCacheFields/structuredOutputMode） */
+  models?: Record<string, Record<string, unknown>>
   suppressProviderWarnings?: boolean
 }

@@ -93,11 +93,11 @@ export function getContextWindowForModel(
       return antModel.contextWindow
     }
   }
-  // 非 Anthropic 路径回退到 adapter 默认能力
+  // 非 Anthropic 路径回退到 adapter 默认能力（携带 model 以支持 per-model 覆盖）
   try {
     const adapter = getCurrentAdapter()
     if (adapter.protocolType !== 'anthropic') {
-      return adapter.getDefaultCapabilities().contextWindow
+      return adapter.getDefaultCapabilities(model).contextWindow
     }
   } catch {}
   return MODEL_CONTEXT_WINDOW_DEFAULT
@@ -167,6 +167,31 @@ export function getModelMaxOutputTokens(model: string): {
       return { default: defaultTokens, upperLimit }
     }
   }
+
+  // 非 Anthropic 路径：adapter 显式配置（provider 级 adapterConfig.maxOutputTokens /
+  // per-model models.<id>.maxOutputTokens）优先——即使 detectModelProvider 命中
+  // deepseek/mimo/glm 的硬编码分支也覆盖（此前这些分支提前 return，配置永远不生效）。
+  // 未显式配置时返回 undefined，落到下方 provider 硬编码 / Claude 分支。
+  try {
+    const adapter = getCurrentAdapter()
+    if (adapter.protocolType !== 'anthropic') {
+      const explicit = (
+        adapter as unknown as {
+          getConfiguredMaxOutputTokens?: (m?: string) => number | undefined
+        }
+      ).getConfiguredMaxOutputTokens?.(model)
+      if (explicit !== undefined && explicit > 0) {
+        defaultTokens = explicit
+        upperLimit = explicit
+        // 环境变量覆盖（与 provider 分支一致）
+        const envOverride = parseInt(process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS || '', 10)
+        if (!isNaN(envOverride) && envOverride > 0) {
+          defaultTokens = Math.min(envOverride, upperLimit)
+        }
+        return { default: defaultTokens, upperLimit }
+      }
+    }
+  } catch {}
 
   // 第三方模型分支
   const provider = detectModelProvider()
@@ -245,11 +270,11 @@ export function getModelMaxOutputTokens(model: string): {
     upperLimit = MAX_OUTPUT_TOKENS_UPPER_LIMIT
   }
 
-  // 非 Anthropic 路径回退到 adapter 默认能力
+  // 非 Anthropic 路径回退到 adapter 默认能力（携带 model 以支持 per-model 覆盖）
   try {
     const adapter = getCurrentAdapter()
     if (adapter.protocolType !== 'anthropic') {
-      const adapterDefaults = adapter.getDefaultCapabilities()
+      const adapterDefaults = adapter.getDefaultCapabilities(model)
       defaultTokens = adapterDefaults.maxOutputTokens
       upperLimit = adapterDefaults.maxOutputTokens
     }
