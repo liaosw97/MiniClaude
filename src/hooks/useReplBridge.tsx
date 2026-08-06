@@ -144,7 +144,12 @@ export function useReplBridge(messages: Message[], setMessages: (action: React.S
           }
           if (cancelled) return;
 
-          // Dynamic import so the module is tree-shaken in external builds
+          // Dynamic import so the module is tree-shaken in external builds.
+          // Bridge removed (ghost module, audit P0-B): the import target no
+          // longer exists, so this is pinned to null. The null guard on the
+          // call below keeps a BRIDGE_MODE-enabled build from crashing on a
+          // missing initReplBridge — it degrades into the existing
+          // `!handle_0` failure branch instead.
           const initReplBridge = null as any;
           const shouldShowAppUpgradeMessage = false;
 
@@ -376,7 +381,7 @@ export function useReplBridge(messages: Message[], setMessages: (action: React.S
               handler(inner.response);
             }
           }
-          const handle_0 = await initReplBridge({
+          const handle_0 = initReplBridge ? await initReplBridge({
             outboundOnly,
             tags: outboundOnly ? ['ccr-mirror'] : undefined,
             onInboundMessage: handleInboundMessage,
@@ -470,7 +475,7 @@ export function useReplBridge(messages: Message[], setMessages: (action: React.S
             previouslyFlushedUUIDs: flushedUUIDsRef.current,
             initialName: replBridgeInitialName,
             perpetual
-          });
+          }) : null;
           if (cancelled) {
             // Effect was cancelled while initReplBridge was in flight.
             // Tear down the handle to avoid leaking resources (poll loop,
