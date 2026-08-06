@@ -3897,6 +3897,16 @@ function runHeadlessStreaming(
                     // @ts-expect-error — bridge removed feature (initReplBridge ghost module)
                     'src/bridge/initReplBridge.js'
                   ))
+                if (!initReplBridge) {
+                  // Defensive guard: the bridge module is removed (ghost
+                  // import) — if a stub is ever restored without the
+                  // initReplBridge export, fail with a clear message instead
+                  // of a TypeError that would mask the original error.
+                  // Throwing reuses the existing catch → error-response path.
+                  throw new Error(
+                    'Remote Control is unavailable in this build',
+                  )
+                }
                 const handle = await initReplBridge({
                   onInboundMessage(msg) {
                     const fields = extractInboundMessageFields(msg)
