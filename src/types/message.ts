@@ -82,6 +82,7 @@ export interface UserMessage extends MessageBase {
     toolUseResult?: ToolUseResult | unknown;
     toolUseResults?: ToolUseResult[];
     images?: string[];
+    imagePasteIds?: number[];
     files?: unknown[];
     attachments?: unknown[];
     hasBlockedContent?: boolean;
@@ -383,6 +384,7 @@ export interface AttachmentMessage extends MessageBase {
     subtype?: string;
     attachments?: unknown[];
     files?: unknown[];
+    imagePasteIds?: number[];
     message?: SDKBaseMessage;
     /** Original attachment payload before normalization. */
     attachment?: Attachment;
