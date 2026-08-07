@@ -3,6 +3,7 @@ import { c as _c } from "react/compiler-runtime";
 import { Box, Text } from '../ink.js';
 import * as React from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { TaskStateBase } from '../Task.js';
 // Inlined from bridge/bridgeStatusUtil.ts (bridge removed)
 const SHIMMER_INTERVAL_MS = 200;
 const computeGlimmerIndex = (frame: number, _width: number): number => -100;
@@ -185,7 +186,7 @@ function SpinnerWithVerbInner({
   const effortSuffix = getEffortSuffix(getMainLoopModel(), effortValue);
 
   // Check if any running in-process teammates exist (needed for both modes)
-  const runningTeammates = getAllInProcessTeammateTasks(tasks).filter(t => t.status === 'running');
+  const runningTeammates = getAllInProcessTeammateTasks(tasks as Record<string, TaskStateBase>).filter(t => t.status === 'running');
   const hasRunningTeammates = runningTeammates.length > 0;
   const allIdle = hasRunningTeammates && runningTeammates.every(t_0 => t_0.isIdle);
 

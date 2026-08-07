@@ -15,6 +15,7 @@ import {
   getRunningTeammatesSorted,
   InProcessTeammateTask,
 } from '../tasks/InProcessTeammateTask/InProcessTeammateTask.js'
+import type { TaskStateBase } from '../Task.js'
 import {
   type InProcessTeammateTaskState,
   isInProcessTeammateTask,
@@ -28,7 +29,7 @@ function stepTeammateSelection(
   setAppState: (updater: (prev: AppState) => AppState) => void,
 ): void {
   setAppState(prev => {
-    const currentCount = getRunningTeammatesSorted(prev.tasks).length
+    const currentCount = getRunningTeammatesSorted(prev.tasks as Record<string, TaskStateBase>).length
     if (currentCount === 0) return prev
 
     if (prev.expandedView !== 'teammates') {
@@ -74,7 +75,7 @@ export function useBackgroundTaskNavigation(options?: {
   const setAppState = useSetAppState()
 
   // Filter to running teammates and sort alphabetically to match TeammateSpinnerTree display
-  const teammateTasks = getRunningTeammatesSorted(tasks)
+  const teammateTasks = getRunningTeammatesSorted(tasks as Record<string, TaskStateBase>)
   const teammateCount = teammateTasks.length
 
   // Check for non-teammate background tasks (local_agent, local_bash, etc.)
@@ -91,7 +92,7 @@ export function useBackgroundTaskNavigation(options?: {
     prevTeammateCountRef.current = teammateCount
 
     setAppState(prev => {
-      const currentTeammates = getRunningTeammatesSorted(prev.tasks)
+      const currentTeammates = getRunningTeammatesSorted(prev.tasks as Record<string, TaskStateBase>)
       const currentCount = currentTeammates.length
 
       // When teammates are removed (count goes from >0 to 0), reset selection

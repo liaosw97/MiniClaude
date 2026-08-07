@@ -43,6 +43,7 @@ import { enterTeammateView, exitTeammateView, stopOrDismissAgent } from '../../s
 import type { ToolPermissionContext } from '../../Tool.js';
 import { getRunningTeammatesSorted } from '../../tasks/InProcessTeammateTask/InProcessTeammateTask.js';
 import type { InProcessTeammateTaskState } from '../../tasks/InProcessTeammateTask/types.js';
+import type { TaskStateBase } from '../../Task.js';
 import { isPanelAgentTask, type LocalAgentTaskState } from '../../tasks/LocalAgentTask/LocalAgentTask.js';
 import { isBackgroundTask } from '../../tasks/types.js';
 import { AGENT_COLOR_TO_THEME_COLOR, AGENT_COLORS, type AgentColorName } from '../../tools/AgentTool/agentColorManager.js';
@@ -324,7 +325,7 @@ function PromptInput({
   // ensure we only use valid color names (falls back to cyan if invalid).
   const viewingAgentColor = viewedTeammate?.identity.color && AGENT_COLORS.includes(viewedTeammate.identity.color as AgentColorName) ? viewedTeammate.identity.color as AgentColorName : undefined;
   // In-process teammates sorted alphabetically for footer team selector
-  const inProcessTeammates = useMemo(() => getRunningTeammatesSorted(tasks), [tasks]);
+  const inProcessTeammates = useMemo(() => getRunningTeammatesSorted(tasks as Record<string, TaskStateBase>), [tasks]);
 
   // Team mode: all background tasks are in-process teammates
   const isTeammateMode = inProcessTeammates.length > 0 || viewedTeammate !== undefined;
