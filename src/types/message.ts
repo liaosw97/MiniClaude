@@ -2,6 +2,7 @@ import type { BetaUsage } from '@anthropic-ai/sdk/resources/beta/messages/messag
 import type { BetaContentBlockParam as ContentBlockParam } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs';
 import type { UUID } from 'crypto';
 import type { Progress } from '../Tool.js';
+import type { Attachment } from '../utils/attachments.js';
 
 /**
  * Core message types.
@@ -384,7 +385,7 @@ export interface AttachmentMessage extends MessageBase {
     files?: unknown[];
     message?: SDKBaseMessage;
     /** Original attachment payload before normalization. */
-    attachment?: unknown;
+    attachment?: Attachment;
     toolUseResult?: ToolUseResult;
 }
 
