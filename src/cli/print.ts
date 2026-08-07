@@ -124,6 +124,7 @@ import type {
   SDKControlInitializeRequest,
   SDKControlInitializeResponse,
   SDKControlRequest,
+  SDKControlSetPermissionModeRequest,
   SDKControlResponse,
   SDKControlMcpSetServersResponse,
   SDKControlReloadPluginsResponse,
@@ -241,6 +242,7 @@ import { executeNotificationHooks } from 'src/utils/hooks.js'
 import {
   ElicitRequestSchema,
   ElicitationCompleteNotificationSchema,
+  type JSONRPCMessage,
 } from '@modelcontextprotocol/sdk/types.js'
 import { getMcpPrefix } from 'src/services/mcp/mcpStringUtils.js'
 import {
@@ -904,9 +906,9 @@ export async function runHeadless(
       message.type !== 'prompt_suggestion'
     ) {
       if (needsFullArray) {
-        messages.push(message)
+        messages.push(message as SDKMessage)
       }
-      lastMessage = message
+      lastMessage = message as SDKMessage
     }
   }
 
@@ -1034,7 +1036,7 @@ function runHeadlessStreaming(
   registerCleanup(async () => {
     const bg: Record<string, number> = {}
     for (const t of getRunningTasks(getAppState())) {
-      if (isBackgroundTask(t)) bg[t.type] = (bg[t.type] ?? 0) + 1
+      if (isBackgroundTask(t)) bg[t.type as string] = (bg[t.type as string] ?? 0) + 1
     }
     logForDiagnosticsNoPII('info', 'run_state_at_shutdown', {
       run_active: running,
@@ -1167,7 +1169,9 @@ function runHeadlessStreaming(
     removeInterruptedMessage(mutableMessages, turnInterruptionState.message)
     enqueue({
       mode: 'prompt',
-      value: turnInterruptionState.message.message.content,
+      value: turnInterruptionState.message.message.content as
+        | string
+        | ContentBlockParam[],
       uuid: randomUUID(),
     })
   }
@@ -1627,10 +1631,17 @@ function runHeadlessStreaming(
         connection.config.type === 'stdio' ||
         connection.config.type === undefined
       ) {
+        // TS fails to narrow the optional-literal union (type?: 'stdio' |
+        // undefined) across the || chain — cast the members we need.
+        const stdioCfg = connection.config as {
+          type?: 'stdio'
+          command?: string
+          args?: string[]
+        }
         config = {
           type: 'stdio' as const,
-          command: connection.config.command,
-          args: connection.config.args,
+          command: stdioCfg.command,
+          args: stdioCfg.args,
         }
       }
       const serverTools =
@@ -1952,7 +1963,10 @@ function runHeadlessStreaming(
               if (c.uuid && c.uuid !== command.uuid) {
                 output.enqueue({
                   type: 'user',
-                  message: { role: 'user', content: c.value },
+                  message: {
+                    role: 'user' as const,
+                    content: c.value,
+                  } as SDKUserMessage['message'],
                   session_id: getSessionId(),
                   parent_tool_use_id: null,
                   uuid: c.uuid,
@@ -2797,7 +2811,7 @@ function runHeadlessStreaming(
       // the same tick carries no information, so only fire completed.
       // control_response is reported by StructuredIO.processLine (which also
       // sees orphans that never yield here).
-      const eventId = 'uuid' in message ? message.uuid : undefined
+      const eventId = 'uuid' in message ? (message.uuid as string) : undefined
       if (
         eventId &&
         message.type !== 'user' &&
@@ -2807,7 +2821,8 @@ function runHeadlessStreaming(
       }
 
       if (message.type === 'control_request') {
-        if (message.request.subtype === 'interrupt') {
+        const controlRequest = message as unknown as SDKControlRequest
+        if (controlRequest.request.subtype === 'interrupt') {
           // Track escapes for attribution (ant-only feature)
           if (feature('COMMIT_ATTRIBUTION')) {
             setAppState(prev => ({
@@ -2826,9 +2841,9 @@ function runHeadlessStreaming(
           suggestionState.lastEmitted = null
           suggestionState.pendingSuggestion = null
           sendControlResponseSuccess(message)
-        } else if (message.request.subtype === 'end_session') {
+        } else if (controlRequest.request.subtype === 'end_session') {
           logForDebugging(
-            `[print.ts] end_session received, reason=${message.request.reason ?? 'unspecified'}`,
+            `[print.ts] end_session received, reason=${controlRequest.request.reason ?? 'unspecified'}`,
           )
           if (abortController) {
             abortController.abort()
@@ -2839,14 +2854,14 @@ function runHeadlessStreaming(
           suggestionState.pendingSuggestion = null
           sendControlResponseSuccess(message)
           break // exits for-await → falls through to inputClosed=true drain below
-        } else if (message.request.subtype === 'initialize') {
+        } else if (controlRequest.request.subtype === 'initialize') {
           // SDK MCP server names from the initialize message
           // Populated by both browser and ProcessTransport sessions
           if (
-            message.request.sdkMcpServers &&
-            message.request.sdkMcpServers.length > 0
+            controlRequest.request.sdkMcpServers &&
+            controlRequest.request.sdkMcpServers.length > 0
           ) {
-            for (const serverName of message.request.sdkMcpServers) {
+            for (const serverName of controlRequest.request.sdkMcpServers) {
               // Create placeholder config for SDK MCP servers
               // The actual server connection is managed by the SDK Query class
               sdkMcpConfigs[serverName] = {
@@ -2857,8 +2872,8 @@ function runHeadlessStreaming(
           }
 
           await handleInitializeRequest(
-            message.request,
-            message.request_id,
+            controlRequest.request as SDKControlInitializeRequest,
+            controlRequest.request_id,
             initialized,
             output,
             commands,
@@ -2873,7 +2888,7 @@ function runHeadlessStreaming(
           // Enable prompt suggestions in AppState when SDK consumer opts in.
           // shouldEnablePromptSuggestion() returns false for non-interactive
           // sessions, but the SDK consumer explicitly requested suggestions.
-          if (message.request.promptSuggestions) {
+          if (controlRequest.request.promptSuggestions) {
             setAppState(prev => {
               if (prev.promptSuggestionEnabled) return prev
               return { ...prev, promptSuggestionEnabled: true }
@@ -2881,7 +2896,7 @@ function runHeadlessStreaming(
           }
 
           if (
-            message.request.agentProgressSummaries &&
+            controlRequest.request.agentProgressSummaries &&
             getFeatureValue_CACHED_MAY_BE_STALE('tengu_slate_prism', true)
           ) {
             setSdkAgentProgressSummariesEnabled(true)
@@ -2894,13 +2909,13 @@ function runHeadlessStreaming(
           if (hasCommandsInQueue()) {
             void run()
           }
-        } else if (message.request.subtype === 'set_permission_mode') {
-          const m = message.request // for typescript (TODO: use readonly types to avoid this)
+        } else if (controlRequest.request.subtype === 'set_permission_mode') {
+          const m = controlRequest.request as SDKControlSetPermissionModeRequest // for typescript (TODO: use readonly types to avoid this)
           setAppState(prev => ({
             ...prev,
             toolPermissionContext: handleSetPermissionMode(
               m,
-              message.request_id,
+              controlRequest.request_id,
               prev.toolPermissionContext,
               output,
             ),
@@ -2909,8 +2924,8 @@ function runHeadlessStreaming(
           // handleSetPermissionMode sends the control_response; the
           // notifySessionMetadataChanged that used to follow here is
           // now fired by onChangeAppState (with externalized mode name).
-        } else if (message.request.subtype === 'set_model') {
-          const requestedModel = message.request.model ?? 'default'
+        } else if (controlRequest.request.subtype === 'set_model') {
+          const requestedModel = controlRequest.request.model ?? 'default'
           const model =
             requestedModel === 'default'
               ? getDefaultMainLoopModel()
@@ -2921,23 +2936,23 @@ function runHeadlessStreaming(
           injectModelSwitchBreadcrumbs(requestedModel, model)
 
           sendControlResponseSuccess(message)
-        } else if (message.request.subtype === 'set_max_thinking_tokens') {
-          if (message.request.max_thinking_tokens === null) {
+        } else if (controlRequest.request.subtype === 'set_max_thinking_tokens') {
+          if (controlRequest.request.max_thinking_tokens === null) {
             options.thinkingConfig = undefined
-          } else if (message.request.max_thinking_tokens === 0) {
+          } else if (controlRequest.request.max_thinking_tokens === 0) {
             options.thinkingConfig = { type: 'disabled' }
           } else {
             options.thinkingConfig = {
               type: 'enabled',
-              budgetTokens: message.request.max_thinking_tokens,
+              budgetTokens: controlRequest.request.max_thinking_tokens,
             }
           }
           sendControlResponseSuccess(message)
-        } else if (message.request.subtype === 'mcp_status') {
+        } else if (controlRequest.request.subtype === 'mcp_status') {
           sendControlResponseSuccess(message, {
             mcpServers: buildMcpServerStatuses(),
           })
-        } else if (message.request.subtype === 'get_context_usage') {
+        } else if (controlRequest.request.subtype === 'get_context_usage') {
           try {
             const appState = getAppState()
             const data = await collectContextData({
@@ -2955,9 +2970,9 @@ function runHeadlessStreaming(
           } catch (error) {
             sendControlResponseError(message, errorMessage(error))
           }
-        } else if (message.request.subtype === 'mcp_message') {
+        } else if (controlRequest.request.subtype === 'mcp_message') {
           // Handle MCP notifications from SDK servers
-          const mcpRequest = message.request
+          const mcpRequest = controlRequest.request
           const sdkClient = sdkClients.find(
             client => client.name === mcpRequest.server_name,
           )
@@ -2968,18 +2983,18 @@ function runHeadlessStreaming(
             sdkClient.type === 'connected' &&
             sdkClient.client?.transport?.onmessage
           ) {
-            sdkClient.client.transport.onmessage(mcpRequest.message)
+            sdkClient.client.transport.onmessage(mcpRequest.message as JSONRPCMessage)
           }
           sendControlResponseSuccess(message)
-        } else if (message.request.subtype === 'rewind_files') {
+        } else if (controlRequest.request.subtype === 'rewind_files') {
           const appState = getAppState()
           const result = await handleRewindFiles(
-            message.request.user_message_id as UUID,
+            controlRequest.request.user_message_id as UUID,
             appState,
             setAppState,
-            message.request.dry_run ?? false,
+            controlRequest.request.dry_run ?? false,
           )
-          if (result.canRewind || message.request.dry_run) {
+          if (result.canRewind || controlRequest.request.dry_run) {
             sendControlResponseSuccess(message, result)
           } else {
             sendControlResponseError(
@@ -2987,13 +3002,13 @@ function runHeadlessStreaming(
               result.error ?? 'Unexpected error',
             )
           }
-        } else if (message.request.subtype === 'cancel_async_message') {
-          const targetUuid = message.request.message_uuid
+        } else if (controlRequest.request.subtype === 'cancel_async_message') {
+          const targetUuid = controlRequest.request.message_uuid
           const removed = dequeueAllMatching(cmd => cmd.uuid === targetUuid)
           sendControlResponseSuccess(message, {
             cancelled: removed.length > 0,
           })
-        } else if (message.request.subtype === 'seed_read_state') {
+        } else if (controlRequest.request.subtype === 'seed_read_state') {
           // Client observed a Read that was later removed from context (e.g.
           // by snip), so transcript-based seeding missed it. Queued into
           // pendingSeeds; applied at the next clone-replace boundary.
@@ -3001,7 +3016,7 @@ function runHeadlessStreaming(
             // expandPath: all other readFileState writers normalize (~, relative,
             // session cwd vs process cwd). FileEditTool looks up by expandPath'd
             // key — a verbatim client path would miss.
-            const normalizedPath = expandPath(message.request.path)
+            const normalizedPath = expandPath(controlRequest.request.path)
             // Check disk mtime before reading content. If the file changed
             // since the client's observation, readFile would return C_current
             // but we'd store it with the client's M_observed — getChangedFiles
@@ -3011,7 +3026,7 @@ function runHeadlessStreaming(
             // makes Edit fail "file not read yet" → forces a fresh Read.
             // Math.floor matches FileReadTool and getFileModificationTime.
             const diskMtime = Math.floor((await stat(normalizedPath)).mtimeMs)
-            if (diskMtime <= message.request.mtime) {
+            if (diskMtime <= controlRequest.request.mtime) {
               const raw = await readFile(normalizedPath, 'utf-8')
               // Strip BOM + normalize CRLF→LF to match readFileInRange and
               // readFileSyncWithMetadata. FileEditTool's content-compare
@@ -3031,9 +3046,9 @@ function runHeadlessStreaming(
             // ENOENT etc — skip seeding but still succeed
           }
           sendControlResponseSuccess(message)
-        } else if (message.request.subtype === 'mcp_set_servers') {
+        } else if (controlRequest.request.subtype === 'mcp_set_servers') {
           const { response, sdkServersChanged } = await applyMcpServerChanges(
-            message.request.servers,
+            controlRequest.request.servers,
           )
           sendControlResponseSuccess(message, response)
 
@@ -3041,7 +3056,7 @@ function runHeadlessStreaming(
           if (sdkServersChanged) {
             void updateSdkMcp()
           }
-        } else if (message.request.subtype === 'reload_plugins') {
+        } else if (controlRequest.request.subtype === 'reload_plugins') {
           try {
             if (
               feature('DOWNLOAD_USER_SETTINGS') &&
@@ -3109,9 +3124,9 @@ function runHeadlessStreaming(
           } catch (error) {
             sendControlResponseError(message, errorMessage(error))
           }
-        } else if (message.request.subtype === 'mcp_reconnect') {
+        } else if (controlRequest.request.subtype === 'mcp_reconnect') {
           const currentAppState = getAppState()
-          const { serverName } = message.request
+          const { serverName } = controlRequest.request
           elicitationRegistered.delete(serverName)
           // Config-existence gate must cover the SAME sources as the
           // operations below. SDK-injected servers (query({mcpServers:{...}}))
@@ -3182,9 +3197,9 @@ function runHeadlessStreaming(
               sendControlResponseError(message, errorMessage)
             }
           }
-        } else if (message.request.subtype === 'mcp_toggle') {
+        } else if (controlRequest.request.subtype === 'mcp_toggle') {
           const currentAppState = getAppState()
-          const { serverName, enabled } = message.request
+          const { serverName, enabled } = controlRequest.request
           elicitationRegistered.delete(serverName)
           // Gate must match the client-lookup spread below (which
           // includes sdkClients and dynamicMcpState.clients). Same fix as
@@ -3273,11 +3288,11 @@ function runHeadlessStreaming(
               sendControlResponseError(message, errorMessage)
             }
           }
-        } else if (message.request.subtype === 'channel_enable') {
+        } else if (controlRequest.request.subtype === 'channel_enable') {
           const currentAppState = getAppState()
           handleChannelEnable(
-            message.request_id,
-            message.request.serverName,
+            controlRequest.request_id,
+            controlRequest.request.serverName,
             // Pool spread matches mcp_status — all three client sources.
             [
               ...currentAppState.mcp.clients,
@@ -3286,8 +3301,8 @@ function runHeadlessStreaming(
             ],
             output,
           )
-        } else if (message.request.subtype === 'mcp_authenticate') {
-          const { serverName } = message.request
+        } else if (controlRequest.request.subtype === 'mcp_authenticate') {
+          const { serverName } = controlRequest.request
           const currentAppState = getAppState()
           const config =
             getMcpConfigByName(serverName) ??
@@ -3439,8 +3454,8 @@ function runHeadlessStreaming(
               sendControlResponseError(message, errorMessage(error))
             }
           }
-        } else if (message.request.subtype === 'mcp_oauth_callback_url') {
-          const { serverName, callbackUrl } = message.request
+        } else if (controlRequest.request.subtype === 'mcp_oauth_callback_url') {
+          const { serverName, callbackUrl } = controlRequest.request
           const submit = oauthCallbackSubmitters.get(serverName)
           if (submit) {
             // Validate the callback URL before submitting. The submit
@@ -3490,13 +3505,13 @@ function runHeadlessStreaming(
               `No active OAuth flow for server: ${serverName}`,
             )
           }
-        } else if (message.request.subtype === 'claude_authenticate') {
+        } else if (controlRequest.request.subtype === 'claude_authenticate') {
           // Anthropic OAuth over the control channel. The SDK client owns
           // the user's browser (we're headless in -p mode); we hand back
           // both URLs and wait. Automatic URL → localhost listener catches
           // the redirect if the browser is on this host; manual URL → the
           // success page shows "code#state" for claude_oauth_callback.
-          const { loginWithClaudeAi } = message.request
+          const { loginWithClaudeAi } = controlRequest.request
 
           // Clean up any prior flow. cleanup() closes the localhost listener
           // and nulls the manual resolver. The prior `flow` promise is left
@@ -3585,8 +3600,8 @@ function runHeadlessStreaming(
             sendControlResponseError(message, errorMessage(error))
           }
         } else if (
-          message.request.subtype === 'claude_oauth_callback' ||
-          message.request.subtype === 'claude_oauth_wait_for_completion'
+          controlRequest.request.subtype === 'claude_oauth_callback' ||
+          controlRequest.request.subtype === 'claude_oauth_wait_for_completion'
         ) {
           if (!claudeOAuth) {
             sendControlResponseError(
@@ -3597,10 +3612,10 @@ function runHeadlessStreaming(
             // Inject the manual code synchronously — must happen in stdin
             // message order so a subsequent claude_authenticate doesn't
             // replace the service before this code lands.
-            if (message.request.subtype === 'claude_oauth_callback') {
+            if (controlRequest.request.subtype === 'claude_oauth_callback') {
               claudeOAuth.service.handleManualAuthCodeInput({
-                authorizationCode: message.request.authorizationCode,
-                state: message.request.state,
+                authorizationCode: controlRequest.request.authorizationCode,
+                state: controlRequest.request.state,
               })
             }
             // Detach the await — the stdin reader is serial and blocking
@@ -3627,8 +3642,8 @@ function runHeadlessStreaming(
                 sendControlResponseError(message, errorMessage(error)),
             )
           }
-        } else if (message.request.subtype === 'mcp_clear_auth') {
-          const { serverName } = message.request
+        } else if (controlRequest.request.subtype === 'mcp_clear_auth') {
+          const { serverName } = controlRequest.request
           const currentAppState = getAppState()
           const config =
             getMcpConfigByName(serverName) ??
@@ -3675,14 +3690,14 @@ function runHeadlessStreaming(
             }))
             sendControlResponseSuccess(message, {})
           }
-        } else if (message.request.subtype === 'apply_flag_settings') {
+        } else if (controlRequest.request.subtype === 'apply_flag_settings') {
           // Snapshot the current model before applying — we need to detect
           // model switches so we can inject breadcrumbs and notify listeners.
           const prevModel = getMainLoopModel()
 
           // Merge the provided settings into the in-memory flag settings
           const existing = getFlagSettingsInline() ?? {}
-          const incoming = message.request.settings
+          const incoming = controlRequest.request.settings
           // Shallow-merge top-level keys; getSettingsForSource handles
           // the deep merge with file-based flag settings via mergeWith.
           // JSON serialization drops `undefined`, so callers use `null`
@@ -3732,7 +3747,7 @@ function runHeadlessStreaming(
           }
 
           sendControlResponseSuccess(message)
-        } else if (message.request.subtype === 'get_settings') {
+        } else if (controlRequest.request.subtype === 'get_settings') {
           const currentAppState = getAppState()
           const model = getMainLoopModel()
           // modelSupportsEffort gate matches claude.ts — applied.effort must
@@ -3748,8 +3763,8 @@ function runHeadlessStreaming(
               effort: typeof effort === 'string' ? effort : null,
             },
           })
-        } else if (message.request.subtype === 'stop_task') {
-          const { task_id: taskId } = message.request
+        } else if (controlRequest.request.subtype === 'stop_task') {
+          const { task_id: taskId } = controlRequest.request
           try {
             await stopTask(taskId, {
               getAppState,
@@ -3759,11 +3774,11 @@ function runHeadlessStreaming(
           } catch (error) {
             sendControlResponseError(message, errorMessage(error))
           }
-        } else if (message.request.subtype === 'generate_session_title') {
+        } else if (controlRequest.request.subtype === 'generate_session_title') {
           // Fire-and-forget so the Haiku call does not block the stdin loop
           // (which would delay processing of subsequent user messages /
           // interrupts for the duration of the API roundtrip).
-          const { description, persist } = message.request
+          const { description, persist } = controlRequest.request
           // Reuse the live controller only if it has not already been aborted
           // (e.g. by interrupt()); an aborted signal would cause queryHaiku to
           // immediately throw APIUserAbortError → {title: null}.
@@ -3791,7 +3806,7 @@ function runHeadlessStreaming(
               sendControlResponseError(message, errorMessage(e))
             }
           })()
-        } else if (message.request.subtype === 'side_question') {
+        } else if (controlRequest.request.subtype === 'side_question') {
           // Same fire-and-forget pattern as generate_session_title above —
           // the forked agent's API roundtrip must not block the stdin loop.
           //
@@ -3807,7 +3822,7 @@ function runHeadlessStreaming(
           // matches in the common case. May still miss the cache for
           // coordinator mode or memory-mechanics extras — acceptable, the
           // alternative is the side question failing entirely.
-          const { question } = message.request
+          const { question } = controlRequest.request
           void (async () => {
             try {
               const saved = getLastCacheSafeParams()
@@ -3853,9 +3868,9 @@ function runHeadlessStreaming(
           })()
         } else if (
           (feature('PROACTIVE') || feature('KAIROS')) &&
-          (message.request as { subtype: string }).subtype === 'set_proactive'
+          (controlRequest.request as { subtype: string }).subtype === 'set_proactive'
         ) {
-          const req = message.request as unknown as {
+          const req = controlRequest.request as unknown as {
             subtype: string
             enabled: boolean
           }
@@ -3868,8 +3883,8 @@ function runHeadlessStreaming(
             proactiveModule!.deactivateProactive()
           }
           sendControlResponseSuccess(message)
-        } else if (message.request.subtype === 'remote_control') {
-          if (message.request.enabled) {
+        } else if (controlRequest.request.subtype === 'remote_control') {
+          if (controlRequest.request.enabled) {
             if (bridgeHandle) {
               // Already connected
               sendControlResponseSuccess(message, {
@@ -3891,13 +3906,10 @@ function runHeadlessStreaming(
               // instead of a generic "initialization failed".
               let bridgeFailureDetail: string | undefined
               try {
-                // @ts-expect-error — bridge removed feature (initReplBridge ghost module)
-                const { initReplBridge } =
+                const { initReplBridge } = await import(
                   // @ts-expect-error — bridge removed feature (initReplBridge ghost module)
-                  (await import(
-                    // @ts-expect-error — bridge removed feature (initReplBridge ghost module)
-                    'src/bridge/initReplBridge.js'
-                  ))
+                  'src/bridge/initReplBridge.js'
+                )
                 if (!initReplBridge) {
                   // Defensive guard: the bridge module is removed (ghost
                   // import) — if a stub is ever restored without the
@@ -3916,7 +3928,7 @@ function runHeadlessStreaming(
                     enqueue({
                       value: content,
                       mode: 'prompt' as const,
-                      uuid,
+                      uuid: uuid as UUID,
                       skipSlashCommands: true,
                     })
                     void run()
@@ -4035,7 +4047,7 @@ function runHeadlessStreaming(
       } else if (message.type === 'assistant' || message.type === 'system') {
         // History replay from bridge: inject into mutableMessages as
         // conversation context so the model sees prior turns.
-        const internalMsgs = toInternalMessages([message])
+        const internalMsgs = toInternalMessages([message as SDKMessage])
         mutableMessages.push(...internalMsgs)
         // Echo assistant messages back so CCR displays them
         if (message.type === 'assistant' && options.replayUserMessages) {
@@ -4049,32 +4061,36 @@ function runHeadlessStreaming(
         continue
       }
 
+      // StdinMessage's index signature keeps `message` widened; cast once
+      // here so uuid/timestamp/priority below are properly typed.
+      const userMessage = message as unknown as SDKUserMessage
+
       // First prompt message implicitly initializes if not already done.
       initialized = true
 
       // Check for duplicate user message - skip if already processed
-      if (message.uuid) {
+      if (userMessage.uuid) {
         const sessionId = getSessionId() as UUID
         const existsInSession = await doesMessageExistInSession(
           sessionId,
-          message.uuid,
+          userMessage.uuid as UUID,
         )
 
         // Check both historical duplicates (from file) and runtime duplicates (this session)
-        if (existsInSession || receivedMessageUuids.has(message.uuid)) {
-          logForDebugging(`Skipping duplicate user message: ${message.uuid}`)
+        if (existsInSession || receivedMessageUuids.has(userMessage.uuid as UUID)) {
+          logForDebugging(`Skipping duplicate user message: ${userMessage.uuid}`)
           // Send acknowledgment for duplicate message if replay mode is enabled
           if (options.replayUserMessages) {
             logForDebugging(
-              `Sending acknowledgment for duplicate user message: ${message.uuid}`,
+              `Sending acknowledgment for duplicate user message: ${userMessage.uuid}`,
             )
             output.enqueue({
               type: 'user',
-              message: message.message,
+              message: userMessage.message,
               session_id: sessionId,
               parent_tool_use_id: null,
-              uuid: message.uuid,
-              timestamp: message.timestamp,
+              uuid: userMessage.uuid,
+              timestamp: userMessage.timestamp,
               isReplay: true,
             } as SDKUserMessageReplay)
           }
@@ -4082,23 +4098,26 @@ function runHeadlessStreaming(
           // ran but its lifecycle was never closed (interrupted before ack).
           // Runtime dups don't need this — the original enqueue path closes them.
           if (existsInSession) {
-            notifyCommandLifecycle(message.uuid, 'completed')
+            notifyCommandLifecycle(userMessage.uuid as UUID, 'completed')
           }
           // Don't enqueue duplicate messages for execution
           continue
         }
 
         // Track this UUID to prevent runtime duplicates
-        trackReceivedMessageUuid(message.uuid)
+        trackReceivedMessageUuid(userMessage.uuid as UUID)
       }
 
       enqueue({
         mode: 'prompt' as const,
         // file_attachments rides the protobuf catchall from the web composer.
         // Same-ref no-op when absent (no 'file_attachments' key).
-        value: await resolveAndPrepend(message, message.message.content),
-        uuid: message.uuid,
-        priority: message.priority,
+        value: (await resolveAndPrepend(
+          userMessage,
+          userMessage.message?.content,
+        )) as string | ContentBlockParam[],
+        uuid: userMessage.uuid as UUID,
+        priority: userMessage.priority,
       })
       // Increment prompt count for attribution tracking and save snapshot
       // The snapshot persists promptCount so it survives compaction
@@ -4126,7 +4145,6 @@ function runHeadlessStreaming(
       suggestionState.abortController = null
       await finalizePendingAsyncHooks()
       unsubscribeSkillChanges()
-      unsubscribeAuthStatus?.()
       statusListeners.delete(rateLimitListener)
       output.done()
     }
@@ -5188,9 +5206,9 @@ function getStructuredIO(
           type: 'user',
           session_id: '',
           message: {
-            role: 'user',
+            role: 'user' as const,
             content: inputPrompt,
-          },
+          } as SDKUserMessage['message'],
           parent_tool_use_id: null,
         } satisfies SDKUserMessage),
       ])
@@ -5225,13 +5243,13 @@ export async function handleOrphanedPermissionResponse({
   onEnqueued?: () => void
   handledToolUseIds: Set<string>
 }): Promise<boolean> {
-  if (
-    message.response.subtype === 'success' &&
-    message.response.response?.toolUseID &&
-    typeof message.response.response.toolUseID === 'string'
-  ) {
-    const permissionResult = message.response.response as PermissionResult
-    const { toolUseID } = permissionResult
+  const responsePayload = message.response.response as
+    | Record<string, unknown>
+    | undefined
+  const rawToolUseID = responsePayload?.toolUseID
+  if (message.response.subtype === 'success' && typeof rawToolUseID === 'string') {
+    const permissionResult = responsePayload as PermissionResult
+    const toolUseID = rawToolUseID
     if (!toolUseID) {
       return false
     }
@@ -5350,7 +5368,7 @@ export async function handleMcpSetServers(
 
   for (const [name, config] of Object.entries(allowedServers)) {
     if (config.type === 'sdk') {
-      sdkServers[name] = config
+      sdkServers[name] = config as McpSdkServerConfig
     } else {
       processServers[name] = config
     }

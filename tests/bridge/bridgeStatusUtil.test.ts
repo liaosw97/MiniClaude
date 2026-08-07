@@ -40,9 +40,22 @@ describe('bridgeStatusUtil', () => {
   })
 
   describe('getBridgeStatus', () => {
-    it('应该返回 disconnected 状态', () => {
-      const result = getBridgeStatus()
-      expect(result).toEqual({ status: 'disconnected' })
+    it('忽略参数，返回固定的 connecting 状态（消费者解构 label/color）', () => {
+      expect(getBridgeStatus()).toEqual({
+        label: 'Remote Control connecting…',
+        color: 'warning',
+      })
+      expect(
+        getBridgeStatus({
+          error: 'x',
+          connected: true,
+          sessionActive: true,
+          reconnecting: false,
+        }),
+      ).toEqual({
+        label: 'Remote Control connecting…',
+        color: 'warning',
+      })
     })
   })
 

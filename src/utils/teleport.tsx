@@ -24,11 +24,16 @@ export async function teleportResumeCodeSession(...args: any[]): Promise<any> {
   throw new Error('Teleport functionality has been removed')
 }
 
-export async function checkOutTeleportedSessionBranch(...args: any[]): Promise<void> {
+export async function checkOutTeleportedSessionBranch(
+  ...args: any[]
+): Promise<{ branchError?: string }> {
   throw new Error('Teleport functionality has been removed')
 }
 
-export function processMessagesForTeleportResume(messages: Message[]): Message[] {
+export function processMessagesForTeleportResume(
+  messages: Message[],
+  _branchError?: string,
+): Message[] {
   return messages
 }
 

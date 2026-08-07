@@ -13,22 +13,10 @@ import type { PermissionMode } from './permissions.js';
  * `msg` adds UI/render metadata on top.
  */
 
-export type MessageOrigin =
-    | 'user'
-    | 'assistant'
-    | 'system'
-    | 'attachment'
-    | 'grouped_tool_use'
-    | 'collapsed_read_search'
-    | 'progress'
-    | 'bagel_console'
-    | 'mcp_instructions_delta'
-    | 'output_style'
-    | 'edited_text_file'
-    | 'edited_image_file'
-    | 'opened_file_in_ide'
-    | 'todo_update'
-    | 'pen_mode_enter';
+export type MessageOrigin = {
+    kind?: string
+    [key: string]: unknown
+}
 
 export interface SDKBaseMessage {
     type?: string;

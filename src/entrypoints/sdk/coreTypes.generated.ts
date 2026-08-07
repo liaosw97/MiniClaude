@@ -110,6 +110,11 @@ export type SDKRateLimitInfo = {
 export type SDKUserMessage = SDKBaseMessage & {
     type: 'user';
     message?: { content?: unknown };
+    parent_tool_use_id?: string | null;
+    isSynthetic?: boolean;
+    tool_use_result?: unknown;
+    priority?: 'now' | 'next' | 'later';
+    timestamp?: string;
 };
 
 export type SDKUserMessageReplay = SDKUserMessage & {
@@ -481,7 +486,8 @@ export type ModelInfo = {
 };
 
 export type McpServerConfigForProcessTransport = {
-    type: 'stdio' | 'sse' | 'http' | 'claudeai-proxy' | string;
+    type?: string;
+    name?: string;
     command?: string;
     args?: string[];
     url?: string;
@@ -505,7 +511,7 @@ export type McpServerStatus = {
 
 export type RewindFilesResult = {
     canRewind: boolean;
-    filesChanged?: number;
+    filesChanged?: string[];
     insertions?: number;
     deletions?: number;
     error?: string;
