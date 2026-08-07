@@ -8,6 +8,8 @@ export interface BashProgress {
     done?: boolean;
     status?: string;
     exitCode?: number;
+    elapsedTimeSeconds?: number;
+    totalLines?: number;
 }
 
 export interface PowerShellProgress {
@@ -18,6 +20,8 @@ export interface PowerShellProgress {
     done?: boolean;
     status?: string;
     exitCode?: number;
+    elapsedTimeSeconds?: number;
+    totalLines?: number;
 }
 
 export interface EmulatedAgentProgress {
@@ -49,6 +53,7 @@ export interface SkillToolProgress extends EmulatedAgentProgress {
 }
 
 export interface MCPProgress {
+    type: 'mcp_progress';
     progress: number;
     total: number;
     progressMessage?: string;
@@ -62,6 +67,18 @@ export interface SdkWorkflowProgress {
     total?: number;
 }
 
+/**
+ * REPL (interactive shell) call progress. The REPLTool itself was removed
+ * (ant-only, audit P0-B) — this type only feeds the transcript hint UI in
+ * CollapsedReadSearchContent; no runtime code emits it.
+ */
+export interface REPLToolProgress {
+    type: 'repl_tool_call';
+    phase: 'start' | 'end';
+    toolInput: Record<string, unknown>;
+    toolName: string;
+}
+
 export type ToolProgressData =
     | BashProgress
     | PowerShellProgress
@@ -70,7 +87,8 @@ export type ToolProgressData =
     | WebSearchProgress
     | SkillToolProgress
     | MCPProgress
-    | SdkWorkflowProgress;
+    | SdkWorkflowProgress
+    | REPLToolProgress;
 
 export type REPLToolProgress = ToolProgressData;
 export type TaskOutputProgress = ToolProgressData;
