@@ -4,6 +4,7 @@ import { Select } from './CustomSelect/index.js'
 import { Dialog } from './design-system/Dialog.js'
 import type { AppState } from '../state/AppStateStore.js'
 import { useSetAppState } from '../state/AppState.js'
+import type { UUID } from 'crypto'
 import type { Message } from '../types/message.js'
 import type { RemoteAgentTaskState } from '../tasks/RemoteAgentTask/RemoteAgentTask.js'
 import type { FileStateCache } from '../utils/fileStateCache.js'
@@ -25,7 +26,7 @@ type Props = {
   setMessages: React.Dispatch<React.SetStateAction<Message[]>>
   readFileState: FileStateCache
   getAppState: () => AppState
-  setConversationId: (id: string) => void
+  setConversationId: (id: UUID) => void
 }
 
 export function UltraplanChoiceDialog({

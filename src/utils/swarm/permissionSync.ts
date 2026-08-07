@@ -36,8 +36,10 @@ export function generateSandboxRequestId(...args: any[]): string {
   return ''
 }
 
-export async function sendSandboxPermissionRequestViaMailbox(...args: any[]): Promise<void> {
-  // No-op
+export async function sendSandboxPermissionRequestViaMailbox(...args: any[]): Promise<boolean> {
+  // No-op — mailbox transport removed; always report "not sent" so
+  // callers fall back to local permission handling.
+  return false
 }
 
 export async function sendSandboxPermissionResponseViaMailbox(...args: any[]): Promise<void> {

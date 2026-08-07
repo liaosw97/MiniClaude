@@ -3,6 +3,7 @@ import type { BetaContentBlockParam as ContentBlockParam } from '@anthropic-ai/s
 import type { UUID } from 'crypto';
 import type { Progress } from '../Tool.js';
 import type { Attachment } from '../utils/attachments.js';
+import type { PermissionMode } from './permissions.js';
 
 /**
  * Core message types.
@@ -79,6 +80,7 @@ export interface UserMessage extends MessageBase {
     timestamp: string;
     uuid: string;
     parentUuid?: string;
+    permissionMode?: PermissionMode;
     toolUseResult?: ToolUseResult | unknown;
     toolUseResults?: ToolUseResult[];
     images?: string[];
@@ -407,7 +409,7 @@ export interface NormalizedMessage extends MessageBase {
 
 export type RenderableMessage = NormalizedMessage;
 
-export type PartialCompactDirection = 'topic' | 'helpful_snippet';
+export type PartialCompactDirection = 'from' | 'up_to';
 
 export type SystemMessageUnion =
     | SystemInformationalMessage
