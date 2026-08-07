@@ -150,6 +150,7 @@ export function applyGrouping(
             messages: group,
             results,
             displayMessage: firstMsg,
+            message: firstMsg.message,
             uuid: `grouped-${firstMsg.uuid}`,
             timestamp: firstMsg.timestamp,
             messageId: info.messageId,

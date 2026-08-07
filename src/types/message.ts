@@ -29,6 +29,7 @@ export type MessageOrigin =
     | 'pen_mode_enter';
 
 export interface SDKBaseMessage {
+    type?: string;
     role?: 'user' | 'assistant';
     content?: ContentBlockParam[] | string | null;
     id?: string;
@@ -39,6 +40,7 @@ export interface SDKBaseMessage {
     container?: unknown;
     context_management?: unknown;
     thinking?: unknown;
+    [key: string]: unknown;
 }
 
 export interface SDKUserMessage extends SDKBaseMessage {
@@ -88,7 +90,7 @@ export interface UserMessage extends MessageBase {
 export interface AssistantMessage extends MessageBase {
     type: 'assistant';
     message: SDKAssistantMessage;
-    isMeta: boolean;
+    isMeta?: boolean;
     timestamp: string;
     uuid: string;
     parentUuid?: string;
@@ -323,6 +325,7 @@ export interface HookResultMessage extends SystemMessage {
 export type ProgressMessage<P extends Progress = Progress> = {
     type: 'progress';
     data: P;
+    message?: SDKBaseMessage;
     toolUseID?: string;
     parentToolUseID?: string;
     hookEvent?: string;
@@ -366,8 +369,11 @@ export interface AttributionSnapshotMessage extends SystemMessage {
 export interface GroupedToolUseMessage extends Omit<AssistantMessage, 'type'> {
     type: 'grouped_tool_use';
     messages: AssistantMessage[];
-    toolUseID: string;
-    isGrouped: boolean;
+    toolUseID?: string;
+    isGrouped?: boolean;
+    // MessageBase's index signature makes Omit drop explicit props;
+    // restore message so `.message.content` stays typed.
+    message: SDKAssistantMessage;
 }
 
 /** Message carrying image/search payloads rendered in the transcript. */
