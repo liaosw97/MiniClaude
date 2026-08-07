@@ -6,6 +6,7 @@ export type AutoUpdaterResult = {
   currentVersion: string
   isInstalling: boolean
   installError: string | null
+  notifications?: string[]
 }
 
 export type InstallStatus = 'idle' | 'installing' | 'success' | 'error'

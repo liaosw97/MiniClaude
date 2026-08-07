@@ -8,6 +8,7 @@ export type AutoUpdaterResult = {
   currentVersion: string
   isInstalling: boolean
   installError: string | null
+  notifications?: string[]
 }
 
 type Props = {
