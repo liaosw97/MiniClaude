@@ -423,6 +423,15 @@ export type SystemMessageUnion =
     | TombstoneMessage
     | QueuedMessage
     | SystemSuccessMessage
-    | AttributionSnapshotMessage;
+    | AttributionSnapshotMessage
+    | SystemAwaySummaryMessage
+    | SystemAgentsKilledMessage
+    | SystemApiMetricsMessage
+    | SystemTurnDurationMessage
+    | SystemCompactBoundaryMessage
+    | SystemMicrocompactBoundaryMessage
+    | SystemLocalCommandMessage
+    | SystemThinkingMessage
+    | SystemFileSnapshotMessage;
 
 export type Message = UserMessage | AssistantMessage | SystemMessageUnion | GroupedToolUseMessage | AttachmentMessage | ProgressMessage;
