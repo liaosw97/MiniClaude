@@ -17,3 +17,13 @@ declare module '*.md' {
   const content: string
   export default content
 }
+
+/**
+ * React Compiler runtime (`react/compiler-runtime`) — emitted by the
+ * compiler into .tsx output (`import { c as _c } from 'react/compiler-runtime'`).
+ * @types/react does not ship types for this subpath.
+ */
+declare module 'react/compiler-runtime' {
+  /** useMemoCache-backed memoization cache (length = size). */
+  export function c(size: number): any[]
+}
