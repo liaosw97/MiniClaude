@@ -120,6 +120,7 @@ import type {
 } from 'src/entrypoints/agentSdkTypes.js'
 import type {
   StdoutMessage,
+  StdinMessage,
   SDKControlInitializeRequest,
   SDKControlInitializeResponse,
   SDKControlRequest,
@@ -2712,28 +2713,28 @@ function runHeadlessStreaming(
   }
 
   const sendControlResponseSuccess = function (
-    message: SDKControlRequest,
+    message: SDKControlRequest | StdinMessage,
     response?: Record<string, unknown>,
   ) {
     output.enqueue({
       type: 'control_response',
       response: {
         subtype: 'success',
-        request_id: message.request_id,
+        request_id: (message as SDKControlRequest).request_id,
         response: response,
       },
     })
   }
 
   const sendControlResponseError = function (
-    message: SDKControlRequest,
+    message: SDKControlRequest | StdinMessage,
     errorMessage: string,
   ) {
     output.enqueue({
       type: 'control_response',
       response: {
         subtype: 'error',
-        request_id: message.request_id,
+        request_id: (message as SDKControlRequest).request_id,
         error: errorMessage,
       },
     })
