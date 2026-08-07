@@ -274,7 +274,7 @@ export type CollapsibleMessage = MessageBase & {
 };
 
 /** 标准化 assistant 消息 */
-export type NormalizedAssistantMessage = AssistantMessage;
+export type NormalizedAssistantMessage<T = unknown> = AssistantMessage;
 
 /** 流式事件（宽松结构） */
 export type StreamEvent = {
@@ -331,14 +331,19 @@ export interface SpeculationAcceptMessage extends SystemMessage {
     level?: SystemMessageLevel;
 }
 
-export interface ToolUseSummaryMessage extends SystemMessage {
-    subtype: 'tool_use_summary';
+export interface ToolUseSummaryMessage extends MessageBase {
+    type: 'tool_use_summary';
+    subtype?: string;
     level?: SystemMessageLevel;
+    summary?: string;
+    precedingToolUseIds?: string[];
 }
 
-export interface TombstoneMessage extends SystemMessage {
-    subtype: 'tombstone';
+export interface TombstoneMessage extends MessageBase {
+    type: 'tombstone';
+    subtype?: string;
     level?: SystemMessageLevel;
+    toolUseID?: string;
 }
 
 export interface QueuedMessage extends SystemMessage {
@@ -369,7 +374,7 @@ export interface GroupedToolUseMessage extends Omit<AssistantMessage, 'type'> {
 }
 
 /** Message carrying image/search payloads rendered in the transcript. */
-export interface AttachmentMessage extends MessageBase {
+export interface AttachmentMessage<T = Attachment> extends MessageBase {
     type: 'attachment' | 'user';
     subtype?: string;
     attachments?: unknown[];
@@ -377,7 +382,7 @@ export interface AttachmentMessage extends MessageBase {
     imagePasteIds?: number[];
     message?: SDKBaseMessage;
     /** Original attachment payload before normalization. */
-    attachment?: Attachment;
+    attachment?: T;
     toolUseResult?: ToolUseResult;
 }
 
@@ -389,7 +394,7 @@ export interface NormalizedMessage extends MessageBase {
     type: string;
     subtype?: string;
     level?: SystemMessageLevel;
-    toolUseResult?: ToolUseResult;
+    toolUseResult?: unknown;
     toolUseResults?: ToolUseResult[];
     message?: SDKBaseMessage;
     [key: string]: unknown;
@@ -424,4 +429,4 @@ export type SystemMessageUnion =
     | SystemThinkingMessage
     | SystemFileSnapshotMessage;
 
-export type Message = UserMessage | AssistantMessage | SystemMessageUnion | GroupedToolUseMessage | AttachmentMessage | ProgressMessage;
+export type Message = UserMessage | AssistantMessage | SystemMessageUnion | SystemMessage | GroupedToolUseMessage | AttachmentMessage | ProgressMessage;

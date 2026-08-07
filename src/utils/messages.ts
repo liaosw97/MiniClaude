@@ -1,17 +1,18 @@
 import { feature } from 'bun:bundle'
 import type { BetaUsage as Usage } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
+import type { BetaContentBlockParam as ContentBlockParam } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
 import type {
-  ContentBlock,
-  ContentBlockParam,
-  RedactedThinkingBlock,
-  RedactedThinkingBlockParam,
-  TextBlockParam,
-  ThinkingBlock,
-  ThinkingBlockParam,
-  ToolResultBlockParam,
-  ToolUseBlock,
-  ToolUseBlockParam,
-} from '@anthropic-ai/sdk/resources/index.mjs'
+  BetaContentBlockParam,
+  BetaContentBlock as ContentBlock,
+  BetaRedactedThinkingBlock as RedactedThinkingBlock,
+  BetaRedactedThinkingBlockParam as RedactedThinkingBlockParam,
+  BetaTextBlockParam as TextBlockParam,
+  BetaThinkingBlock as ThinkingBlock,
+  BetaThinkingBlockParam as ThinkingBlockParam,
+  BetaToolResultBlockParam as ToolResultBlockParam,
+  BetaToolUseBlock as ToolUseBlock,
+  BetaToolUseBlockParam as ToolUseBlockParam,
+} from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
 import { randomUUID, type UUID } from 'crypto'
 import isObject from 'lodash-es/isObject.js'
 import last from 'lodash-es/last.js'
@@ -474,10 +475,10 @@ export function createUserMessage({
   origin,
 }: {
   content: string | ContentBlockParam[]
-  isMeta?: true
-  isVisibleInTranscriptOnly?: true
-  isVirtual?: true
-  isCompactSummary?: true
+  isMeta?: boolean
+  isVisibleInTranscriptOnly?: boolean
+  isVirtual?: boolean
+  isCompactSummary?: boolean
   toolUseResult?: unknown // Matches tool's `Output` type
   /** MCP protocol metadata to pass through to SDK consumers (never sent to model) */
   mcpMeta?: {
@@ -746,13 +747,13 @@ export function normalizeMessages(messages: Message[]): NormalizedMessage[] {
   // This flag is set to true once we encounter a message with multiple content blocks,
   // and remains true for all subsequent messages in the normalization process.
   let isNewChain = false
-  return messages.flatMap(message => {
+  return messages.flatMap((message): NormalizedMessage[] => {
     switch (message.type) {
       case 'assistant': {
         isNewChain = isNewChain || message.message.content.length > 1
         return message.message.content.map((_, index) => {
           const uuid = isNewChain
-            ? deriveUUID(message.uuid, index)
+            ? deriveUUID(message.uuid as UUID, index)
             : message.uuid
           return {
             type: 'assistant' as const,
@@ -780,7 +781,7 @@ export function normalizeMessages(messages: Message[]): NormalizedMessage[] {
         return [message]
       case 'user': {
         if (typeof message.message.content === 'string') {
-          const uuid = isNewChain ? deriveUUID(message.uuid, 0) : message.uuid
+          const uuid = isNewChain ? deriveUUID(message.uuid as UUID, 0) : message.uuid
           return [
             {
               ...message,
@@ -809,12 +810,12 @@ export function normalizeMessages(messages: Message[]): NormalizedMessage[] {
               mcpMeta: message.mcpMeta,
               isMeta: message.isMeta,
               isVisibleInTranscriptOnly: message.isVisibleInTranscriptOnly,
-              isVirtual: message.isVirtual,
+              isVirtual: message.isVirtual as boolean | undefined,
               timestamp: message.timestamp,
               imagePasteIds: imageId !== undefined ? [imageId] : undefined,
-              origin: message.origin,
+              origin: message.origin as MessageOrigin | undefined,
             }),
-            uuid: isNewChain ? deriveUUID(message.uuid, index) : message.uuid,
+            uuid: isNewChain ? deriveUUID(message.uuid as UUID, index) : message.uuid,
           } as NormalizedMessage
         })
       }
@@ -917,9 +918,11 @@ export function reorderMessagesInUI(
     // Handle tool results
     if (
       message.type === 'user' &&
-      message.message.content[0]?.type === 'tool_result'
+      (message.message.content as BetaContentBlockParam[])[0]?.type ===
+        'tool_result'
     ) {
-      const toolUseID = message.message.content[0].tool_use_id
+      const toolUseID = (message.message.content as ToolResultBlockParam[])[0]
+        ?.tool_use_id
       if (!toolUseGroups.has(toolUseID)) {
         toolUseGroups.set(toolUseID, {
           toolUse: null,
@@ -928,7 +931,7 @@ export function reorderMessagesInUI(
           postHooks: [],
         })
       }
-      toolUseGroups.get(toolUseID)!.toolResult = message
+      toolUseGroups.get(toolUseID)!.toolResult = message as NormalizedUserMessage
       continue
     }
 
@@ -992,7 +995,8 @@ export function reorderMessagesInUI(
 
     if (
       message.type === 'user' &&
-      message.message.content[0]?.type === 'tool_result'
+      (message.message.content as BetaContentBlockParam[])[0]?.type ===
+        'tool_result'
     ) {
       // Skip - already handled in tool use groups
       continue
@@ -1048,11 +1052,16 @@ function getInProgressHookCount(
 ): number {
   return count(
     messages,
-    _ =>
-      _.type === 'progress' &&
-      _.data.type === 'hook_progress' &&
-      _.data.hookEvent === hookEvent &&
-      _.parentToolUseID === toolUseID,
+    _ => {
+      // NormalizedMessage is a wide interface — narrow the payload via cast.
+      const data = (_.data ?? {}) as { type?: string; hookEvent?: HookEvent }
+      return (
+        _.type === 'progress' &&
+        data.type === 'hook_progress' &&
+        data.hookEvent === hookEvent &&
+        (_.parentToolUseID as string | undefined) === toolUseID
+      )
+    },
   )
 }
 
@@ -1067,9 +1076,11 @@ function getResolvedHookCount(
     messages
       .filter(
         (_): _ is AttachmentMessage<HookAttachmentWithName> =>
-          isHookAttachmentMessage(_) &&
-          _.attachment.toolUseID === toolUseID &&
-          _.attachment.hookEvent === hookEvent,
+          isHookAttachmentMessage(_ as Message) &&
+          (_.attachment as HookAttachmentWithName | undefined)?.toolUseID ===
+            toolUseID &&
+          (_.attachment as HookAttachmentWithName | undefined)?.hookEvent ===
+            hookEvent,
       )
       .map(_ => _.attachment.hookName),
   )
@@ -1100,11 +1111,14 @@ export function getToolResultIDs(normalizedMessages: NormalizedMessage[]): {
 } {
   return Object.fromEntries(
     normalizedMessages.flatMap(_ =>
-      _.type === 'user' && _.message.content[0]?.type === 'tool_result'
+      _.type === 'user' &&
+      (_.message.content as BetaContentBlockParam[])[0]?.type ===
+        'tool_result'
         ? [
             [
-              _.message.content[0].tool_use_id,
-              _.message.content[0].is_error ?? false,
+              (_.message.content as ToolResultBlockParam[])[0]?.tool_use_id,
+              (_.message.content as ToolResultBlockParam[])[0]?.is_error ??
+                false,
             ],
           ]
         : ([] as [string, boolean][]),
@@ -1183,7 +1197,7 @@ export function buildMessageLookups(
         toolUseIDs = new Set()
         toolUseIDsByMessageID.set(id, toolUseIDs)
       }
-      for (const content of msg.message.content) {
+      for (const content of (msg.message.content ?? []) as BetaContentBlockParam[]) {
         if (content.type === 'tool_use') {
           toolUseIDs.add(content.id)
           toolUseIDToMessageID.set(content.id, id)
@@ -1213,18 +1227,21 @@ export function buildMessageLookups(
 
   for (const msg of normalizedMessages) {
     if (msg.type === 'progress') {
+      // NormalizedMessage is a wide interface, so the discriminant check
+      // does not narrow — cast to ProgressMessage for the typed fields.
+      const pm = msg as ProgressMessage
       // Build progress messages lookup
-      const toolUseID = msg.parentToolUseID
+      const toolUseID = pm.parentToolUseID
       const existing = progressMessagesByToolUseID.get(toolUseID)
       if (existing) {
-        existing.push(msg)
+        existing.push(pm)
       } else {
-        progressMessagesByToolUseID.set(toolUseID, [msg])
+        progressMessagesByToolUseID.set(toolUseID, [pm])
       }
 
       // Count in-progress hooks
-      if (msg.data.type === 'hook_progress') {
-        const hookEvent = msg.data.hookEvent
+      if (pm.data.type === 'hook_progress') {
+        const hookEvent = pm.data.hookEvent
         let byHookEvent = inProgressHookCounts.get(toolUseID)
         if (!byHookEvent) {
           byHookEvent = new Map()
@@ -1236,7 +1253,7 @@ export function buildMessageLookups(
 
     // Build tool result lookup and resolved/errored sets
     if (msg.type === 'user') {
-      for (const content of msg.message.content) {
+      for (const content of (msg.message.content ?? []) as BetaContentBlockParam[]) {
         if (content.type === 'tool_result') {
           toolResultByToolUseID.set(content.tool_use_id, msg)
           resolvedToolUseIDs.add(content.tool_use_id)
@@ -1248,7 +1265,7 @@ export function buildMessageLookups(
     }
 
     if (msg.type === 'assistant') {
-      for (const content of msg.message.content) {
+      for (const content of (msg.message.content ?? []) as BetaContentBlockParam[]) {
         // Track all server-side *_tool_result blocks (advisor, web_search,
         // code_execution, mcp, etc.) — any block with tool_use_id is a result.
         if (
@@ -1272,9 +1289,9 @@ export function buildMessageLookups(
     }
 
     // Count resolved hooks (deduplicate by hookName)
-    if (isHookAttachmentMessage(msg)) {
-      const toolUseID = msg.attachment.toolUseID
-      const hookEvent = msg.attachment.hookEvent
+    if (isHookAttachmentMessage(msg as Message)) {
+      const toolUseID = (msg.attachment as HookAttachment | undefined)?.toolUseID
+      const hookEvent = (msg.attachment as HookAttachment | undefined)?.hookEvent
       const hookName = (msg.attachment as HookAttachmentWithName).hookName
       if (hookName !== undefined) {
         let byHookEvent = resolvedHookNames.get(toolUseID)
@@ -1313,7 +1330,7 @@ export function buildMessageLookups(
     // Skip blocks from the last original message if it's an assistant,
     // since it may still be in progress.
     if (msg.message.id === lastAssistantMsgId) continue
-    for (const content of msg.message.content) {
+    for (const content of (msg.message.content ?? []) as BetaContentBlockParam[]) {
       if (
         (content.type === 'server_tool_use' ||
           content.type === 'mcp_tool_use') &&
@@ -1375,20 +1392,17 @@ export function buildSubagentLookups(
 ): { lookups: MessageLookups; inProgressToolUseIDs: Set<string> } {
   const toolUseByToolUseID = new Map<string, ToolUseBlockParam>()
   const resolvedToolUseIDs = new Set<string>()
-  const toolResultByToolUseID = new Map<
-    string,
-    NormalizedUserMessage & { type: 'user' }
-  >()
+  const toolResultByToolUseID = new Map<string, NormalizedMessage>()
 
   for (const { message: msg } of messages) {
     if (msg.type === 'assistant') {
-      for (const content of msg.message.content) {
+      for (const content of (msg.message.content ?? []) as BetaContentBlockParam[]) {
         if (content.type === 'tool_use') {
           toolUseByToolUseID.set(content.id, content as ToolUseBlockParam)
         }
       }
     } else if (msg.type === 'user') {
-      for (const content of msg.message.content) {
+      for (const content of (msg.message.content ?? []) as BetaContentBlockParam[]) {
         if (content.type === 'tool_result') {
           resolvedToolUseIDs.add(content.tool_use_id)
           toolResultByToolUseID.set(content.tool_use_id, msg)
@@ -1469,7 +1483,7 @@ export function getToolUseIDs(
           Array.isArray(_.message.content) &&
           _.message.content[0]?.type === 'tool_use',
       )
-      .map(_ => _.message.content[0].id),
+      .map(_ => (_.message.content as ToolUseBlockParam[])[0]?.id),
   )
 }
 
@@ -2102,10 +2116,12 @@ export function normalizeMessagesForAPI(
           // tools that no longer exist (e.g., MCP server was disconnected).
           let normalizedMessage = message
           if (!isToolSearchEnabledOptimistic()) {
-            normalizedMessage = stripToolReferenceBlocksFromUserMessage(message)
+            normalizedMessage = stripToolReferenceBlocksFromUserMessage(
+              message as UserMessage,
+            )
           } else {
             normalizedMessage = stripUnavailableToolReferencesFromUserMessage(
-              message,
+              message as UserMessage,
               availableToolNames,
             )
           }
@@ -2565,8 +2581,8 @@ function smooshIntoToolResult(
   // blocks are text — this is the common case (hook reminders into Bash/Read
   // results) and matches the legacy smoosh output shape.
   if (allText && (existing === undefined || typeof existing === 'string')) {
-    const joined = [
-      (existing ?? '').trim(),
+    const joined: string = [
+      ((existing ?? '') as string).trim(),
       ...blocks.map(b => (b as TextBlockParam).text.trim()),
     ]
       .filter(Boolean)
@@ -2689,7 +2705,7 @@ export function normalizeContentFromAPI(
             // PII-tagged proto column exists for it yet.
             logEvent('tengu_tool_input_json_parse_fail', {
               toolName: sanitizeToolNameForAnalytics(contentBlock.name),
-              inputLen: contentBlock.input.length,
+              inputLen: String(contentBlock.input).length,
             })
             if (process.env.USER_TYPE === 'ant') {
               logForDebugging(
@@ -2772,29 +2788,36 @@ export function stripPromptXMLTags(content: string): string {
 export function getToolUseID(message: NormalizedMessage): string | null {
   switch (message.type) {
     case 'attachment':
-      if (isHookAttachmentMessage(message)) {
-        return message.attachment.toolUseID
+      if (isHookAttachmentMessage(message as Message)) {
+        return (message.attachment as HookAttachment | undefined)?.toolUseID
       }
       return null
     case 'assistant':
-      if (message.message.content[0]?.type !== 'tool_use') {
+      if (
+        (message.message.content as BetaContentBlockParam[])[0]?.type !==
+        'tool_use'
+      ) {
         return null
       }
-      return message.message.content[0].id
+      return (message.message.content as ToolUseBlockParam[])[0]?.id
     case 'user':
       if (message.sourceToolUseID) {
-        return message.sourceToolUseID
+        return message.sourceToolUseID as string
       }
 
-      if (message.message.content[0]?.type !== 'tool_result') {
+      if (
+        (message.message.content as BetaContentBlockParam[])[0]?.type !==
+        'tool_result'
+      ) {
         return null
       }
-      return message.message.content[0].tool_use_id
+      return (message.message.content as ToolResultBlockParam[])[0]
+        ?.tool_use_id
     case 'progress':
-      return message.toolUseID
+      return message.toolUseID as string | undefined
     case 'system':
       return message.subtype === 'informational'
-        ? (message.toolUseID ?? null)
+        ? ((message.toolUseID as string | undefined) ?? null)
         : null
   }
 }
@@ -2960,7 +2983,7 @@ export function handleMessageFromStream(
   ) {
     // Handle tombstone messages - remove the targeted message instead of adding
     if (message.type === 'tombstone') {
-      onTombstone?.(message.message)
+      onTombstone?.(message.message as Message)
       return
     }
     // Tool use summary messages are SDK-only, ignore them in stream handling
@@ -2969,9 +2992,11 @@ export function handleMessageFromStream(
     }
     // Capture complete thinking blocks for real-time display in transcript mode
     if (message.type === 'assistant') {
-      const thinkingBlock = message.message.content.find(
-        block => block.type === 'thinking',
-      )
+      const thinkingBlock = (
+        (message.message as { content?: unknown }).content as
+          | BetaContentBlockParam[]
+          | undefined
+      )?.find(block => block.type === 'thinking')
       if (thinkingBlock && thinkingBlock.type === 'thinking') {
         onStreamingThinking?.(() => ({
           thinking: thinkingBlock.thinking,
@@ -2984,7 +3009,7 @@ export function handleMessageFromStream(
     // from deferredMessages to messages in the same batch, making the
     // transition from streaming text → final message atomic (no gap, no duplication).
     onStreamingText?.(() => null)
-    onMessage(message)
+    onMessage(message as Message)
     return
   }
 
@@ -2993,29 +3018,38 @@ export function handleMessageFromStream(
     return
   }
 
-  if (message.event.type === 'message_start') {
-    if (message.ttftMs != null) {
-      onApiMetrics?.({ ttftMs: message.ttftMs })
+  // StreamEvent is a loose catch-all — extract the typed fields we act on.
+  const event = message.event as {
+    type?: string
+    content_block?: { type?: string; [k: string]: unknown }
+    delta?: { type?: string; text?: string; partial_json?: string; [k: string]: unknown }
+    index?: number
+  }
+  const ttftMs = message.ttftMs as number | undefined
+
+  if (event.type === 'message_start') {
+    if (ttftMs != null) {
+      onApiMetrics?.({ ttftMs: ttftMs })
     }
   }
 
-  if (message.event.type === 'message_stop') {
+  if (event.type === 'message_stop') {
     onSetStreamMode('tool-use')
     onStreamingToolUses(() => [])
     return
   }
 
-  switch (message.event.type) {
+  switch (event.type) {
     case 'content_block_start':
       onStreamingText?.(() => null)
       if (
         feature('CONNECTOR_TEXT') &&
-        isConnectorTextBlock(message.event.content_block)
+        isConnectorTextBlock(event.content_block)
       ) {
         onSetStreamMode('responding')
         return
       }
-      switch (message.event.content_block.type) {
+      switch (event.content_block.type) {
         case 'thinking':
         case 'redacted_thinking':
           onSetStreamMode('thinking')
@@ -3025,8 +3059,8 @@ export function handleMessageFromStream(
           return
         case 'tool_use': {
           onSetStreamMode('tool-input')
-          const contentBlock = message.event.content_block
-          const index = message.event.index
+          const contentBlock = event.content_block as unknown as BetaToolUseBlock
+          const index = event.index
           onStreamingToolUses(_ => [
             ..._,
             {
@@ -3053,16 +3087,16 @@ export function handleMessageFromStream(
       }
       return
     case 'content_block_delta':
-      switch (message.event.delta.type) {
+      switch (event.delta.type) {
         case 'text_delta': {
-          const deltaText = message.event.delta.text
+          const deltaText = event.delta.text
           onUpdateLength(deltaText)
           onStreamingText?.(text => (text ?? '') + deltaText)
           return
         }
         case 'input_json_delta': {
-          const delta = message.event.delta.partial_json
-          const index = message.event.index
+          const delta = event.delta.partial_json
+          const index = event.index
           onUpdateLength(delta)
           onStreamingToolUses(_ => {
             const element = _.find(_ => _.index === index)
@@ -3080,7 +3114,7 @@ export function handleMessageFromStream(
           return
         }
         case 'thinking_delta':
-          onUpdateLength(message.event.delta.thinking)
+          onUpdateLength(event.delta.thinking as string)
           return
         case 'signature_delta':
           // Signatures are cryptographic authentication strings, not model
@@ -4666,7 +4700,7 @@ export function shouldShowUserMessage(
     // the actual rendering.
     if (
       (feature('KAIROS') || feature('KAIROS_CHANNELS')) &&
-      message.origin?.kind === 'channel'
+      (message.origin as { kind?: string } | undefined)?.kind === 'channel'
     )
       return true
     return false
@@ -4909,7 +4943,10 @@ export function filterWhitespaceOnlyAssistantMessages(
   for (const message of filtered) {
     const prev = merged.at(-1)
     if (message.type === 'user' && prev?.type === 'user') {
-      merged[merged.length - 1] = mergeUserMessages(prev, message) // lvalue
+      merged[merged.length - 1] = mergeUserMessages(
+        prev as UserMessage,
+        message as UserMessage,
+      ) // lvalue
     } else {
       merged.push(message)
     }

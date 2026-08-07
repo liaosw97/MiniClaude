@@ -15,7 +15,9 @@ export function stripProtoFields<V>(
   return metadata
 }
 
-type LogEventMetadata = { [key: string]: boolean | number | undefined }
+type LogEventMetadata = {
+  [key: string]: boolean | number | string | undefined
+}
 
 export type AnalyticsSink = {
   logEvent: (eventName: string, metadata: LogEventMetadata) => void
