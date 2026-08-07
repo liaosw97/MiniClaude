@@ -1,3 +1,42 @@
-export type BridgePermissionCallbacks = {}
-export type BridgePermissionResponse = {}
-export function isBridgePermissionResponse(_v: unknown): _v is BridgePermissionResponse { return false }
+import type { PermissionUpdate } from '../utils/permissions/PermissionUpdateSchema.js'
+
+export type BridgePermissionResponse = {
+  behavior: 'allow' | 'deny'
+  updatedInput?: Record<string, unknown>
+  updatedPermissions?: PermissionUpdate[]
+  message?: string
+}
+
+export type BridgePermissionCallbacks = {
+  sendRequest(
+    requestId: string,
+    toolName: string,
+    input: Record<string, unknown>,
+    toolUseId: string,
+    description: string,
+    permissionSuggestions?: PermissionUpdate[],
+    blockedPath?: string,
+  ): void
+  sendResponse(requestId: string, response: BridgePermissionResponse): void
+  /** Cancel a pending control_request so the web app can dismiss its prompt. */
+  cancelRequest(requestId: string): void
+  onResponse(
+    requestId: string,
+    handler: (response: BridgePermissionResponse) => void,
+  ): () => void // returns unsubscribe
+}
+
+/**
+ * Type predicate for validating a parsed control_response payload
+ * as a BridgePermissionResponse. Checks the required `behavior`
+ * discriminant rather than using an unsafe `as` cast.
+ */
+export function isBridgePermissionResponse(
+  value: unknown,
+): value is BridgePermissionResponse {
+  if (!value || typeof value !== 'object') return false
+  return (
+    'behavior' in value &&
+    (value.behavior === 'allow' || value.behavior === 'deny')
+  )
+}
