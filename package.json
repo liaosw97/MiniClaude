@@ -28,6 +28,7 @@
     "build:node": "bun run ./scripts/build-node.ts",
     "build:node:dev": "bun run ./scripts/build-node.ts --dev",
     "test": "vitest run",
+    "typecheck": "tsc --noEmit",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "pack:offline": "bun run ./scripts/pack-offline.ts",

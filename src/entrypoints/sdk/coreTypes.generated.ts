@@ -55,10 +55,14 @@ export type SDKAssistantMessage = SDKBaseMessage & {
     message?: { content?: unknown[] };
 };
 
-export type SDKAssistantMessageError = SDKBaseMessage & {
-    type: 'assistant_error';
-    message?: string;
-};
+export type SDKAssistantMessageError =
+    | 'authentication_failed'
+    | 'billing_error'
+    | 'rate_limit'
+    | 'invalid_request'
+    | 'server_error'
+    | 'unknown'
+    | 'max_output_tokens';
 
 export type SDKPartialAssistantMessage = SDKBaseMessage & {
     type: 'assistant_partial';
@@ -450,7 +454,6 @@ export type FileChangedHookInput = BaseHookInput & {
 
 export type SDKMessage =
     | SDKAssistantMessage
-    | SDKAssistantMessageError
     | SDKCompactBoundaryMessage
     | SDKPartialAssistantMessage
     | SDKPermissionDenial
