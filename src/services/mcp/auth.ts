@@ -587,7 +587,7 @@ export async function revokeServerTokens(
     const updatedData: SecureStorageData = {
       ...freshData,
       mcpOAuth: {
-        ...freshData.mcpOAuth,
+        ...((freshData.mcpOAuth ?? {}) as Record<string, unknown>),
         [serverKey]: {
           ...freshData.mcpOAuth?.[serverKey],
           serverName,
@@ -800,7 +800,7 @@ async function performMCPXaaAuth(
     storage.update({
       ...existingData,
       mcpOAuth: {
-        ...existingData.mcpOAuth,
+        ...((existingData.mcpOAuth ?? {}) as Record<string, unknown>),
         [serverKey]: {
           ...prev,
           serverName,
@@ -1520,7 +1520,7 @@ export class ClaudeAuthProvider implements OAuthClientProvider {
     const updatedData: SecureStorageData = {
       ...existingData,
       mcpOAuth: {
-        ...existingData.mcpOAuth,
+        ...((existingData.mcpOAuth ?? {}) as Record<string, unknown>),
         [serverKey]: {
           ...existingData.mcpOAuth?.[serverKey],
           serverName: this.serverName,
@@ -1714,7 +1714,7 @@ export class ClaudeAuthProvider implements OAuthClientProvider {
     const updatedData: SecureStorageData = {
       ...existingData,
       mcpOAuth: {
-        ...existingData.mcpOAuth,
+        ...((existingData.mcpOAuth ?? {}) as Record<string, unknown>),
         [serverKey]: {
           ...existingData.mcpOAuth?.[serverKey],
           serverName: this.serverName,
@@ -1813,7 +1813,7 @@ export class ClaudeAuthProvider implements OAuthClientProvider {
       storage.update({
         ...existingData,
         mcpOAuth: {
-          ...existingData.mcpOAuth,
+          ...((existingData.mcpOAuth ?? {}) as Record<string, unknown>),
           [serverKey]: {
             ...prev,
             serverName: this.serverName,
@@ -2016,7 +2016,7 @@ export class ClaudeAuthProvider implements OAuthClientProvider {
     const updatedData: SecureStorageData = {
       ...existingData,
       mcpOAuth: {
-        ...existingData.mcpOAuth,
+        ...((existingData.mcpOAuth ?? {}) as Record<string, unknown>),
         [serverKey]: {
           ...existingData.mcpOAuth?.[serverKey],
           serverName: this.serverName,
@@ -2407,7 +2407,7 @@ export function saveMcpClientSecret(
   storage.update({
     ...existingData,
     mcpOAuthClientConfig: {
-      ...existingData.mcpOAuthClientConfig,
+      ...((existingData.mcpOAuthClientConfig ?? {}) as Record<string, unknown>),
       [serverKey]: { clientSecret },
     },
   })
