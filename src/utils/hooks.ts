@@ -1638,7 +1638,8 @@ export async function getMatchingHooks(
         matchQuery = hookInput.reason
         break
       case 'StopFailure':
-        matchQuery = hookInput.error
+        matchQuery =
+          typeof hookInput.error === 'string' ? hookInput.error : undefined
         break
       case 'SubagentStart':
         matchQuery = hookInput.agent_type
@@ -1983,7 +1984,7 @@ async function* executeHooks({
     return
   }
 
-  const hookEvent = hookInput.hook_event_name
+  const hookEvent = hookInput.hook_event_name as HookEvent
   const hookName = matchQuery ? `${hookEvent}:${matchQuery}` : hookEvent
 
   // Bind the prompt callback to this hook's name and tool input summary so the UI can display context
@@ -2111,7 +2112,7 @@ async function* executeHooks({
         toolUseID,
         timestamp: new Date().toISOString(),
         uuid: randomUUID(),
-      },
+      } as unknown as HookResultMessage,
     }
   }
 
@@ -2209,7 +2210,7 @@ async function* executeHooks({
             hookName,
             toolUseID,
             hookEvent,
-            content: `Failed to prepare hook input: ${errorMessage(jsonInputRes.error)}`,
+            content: `Failed to prepare hook input: ${errorMessage((jsonInputRes as { error?: unknown }).error)}`,
             command: hookCommand,
             durationMs: Date.now() - hookStartMs,
           }),
@@ -3017,7 +3018,7 @@ async function executeHooksOutsideREPL({
     return []
   }
 
-  const hookEvent = hookInput.hook_event_name
+  const hookEvent = hookInput.hook_event_name as HookEvent
   const hookName = matchQuery ? `${hookEvent}:${matchQuery}` : hookEvent
   if (shouldDisableAllHooksIncludingManaged()) {
     logForDebugging(
@@ -3609,12 +3610,12 @@ export async function executeStopFailureHooks(
   // Some createAssistantAPIErrorMessage call sites omit `error` (e.g.
   // image-size at errors.ts:431). Default to 'unknown' so matcher filtering
   // at getMatchingHooks:1525 always applies.
-  const error = lastMessage.error ?? 'unknown'
+  const error = (lastMessage.error as string | undefined) ?? 'unknown'
   const hookInput: StopFailureHookInput = {
     ...createBaseHookInput(undefined, undefined, toolUseContext),
     hook_event_name: 'StopFailure',
     error,
-    error_details: lastMessage.errorDetails,
+    error_details: lastMessage.errorDetails as string | undefined,
     last_assistant_message: lastAssistantText,
   }
 
@@ -4420,18 +4421,21 @@ function parseElicitationHookOutput(
     if (!isSyncHookJSONOutput(parsed)) {
       return {}
     }
+    // isSyncHookJSONOutput's predicate cannot exclude the async schema
+    // member (HookJSONOutput fields are all optional) — cast for the fields.
+    const syncOutput = parsed as SyncHookJSONOutput
 
     // Check for top-level decision: 'block' (exit code 0 + JSON block)
-    if (parsed.decision === 'block' || result.blocked) {
+    if (syncOutput.decision === 'block' || result.blocked) {
       return {
         blockingError: {
-          blockingError: parsed.reason || 'Elicitation blocked by hook',
+          blockingError: syncOutput.reason || 'Elicitation blocked by hook',
           command: result.command,
         },
       }
     }
 
-    const specific = parsed.hookSpecificOutput
+    const specific = syncOutput.hookSpecificOutput
     if (!specific || specific.hookEventName !== expectedEventName) {
       return {}
     }
@@ -4453,7 +4457,7 @@ function parseElicitationHookOutput(
     if (specific.action === 'decline') {
       out.blockingError = {
         blockingError:
-          parsed.reason ||
+          syncOutput.reason ||
           (expectedEventName === 'Elicitation'
             ? 'Elicitation denied by hook'
             : 'Elicitation result blocked by hook'),

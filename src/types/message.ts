@@ -293,25 +293,12 @@ export type StopHookInfo = {
     [key: string]: unknown;
 };
 
-export interface HookResultMessage extends SystemMessage {
-    subtype: 'hook_result';
-    hookName?: string;
-    hookResult?: {
-        hookSpecificOutput?: {
-            hookEventName?: string;
-            decision?: string;
-            reason?: string;
-            askReason?: string;
-            suppressOutput?: boolean;
-            permissionDecision?: string;
-            canUseTool?: string;
-        };
-        hookSpecificOutputRaw?: string;
-        permissionDecision?: unknown;
-    };
-    decision?: string;
-    reason?: string;
-    success?: boolean;
+export interface HookResultMessage extends AttachmentMessage {
+    hookName?: unknown;
+    hookResult?: unknown;
+    decision?: unknown;
+    reason?: unknown;
+    success?: unknown;
 }
 
 export type ProgressMessage<P extends Progress = Progress> = {

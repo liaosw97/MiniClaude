@@ -136,7 +136,7 @@ export type PermissionResult =
 
 export type HookInput = {
     session_id?: string;
-    event?: HookEvent;
+    event?: HookEvent | 'change' | 'add' | 'unlink' | 'setup' | string;
     hook_event_name?: string;
     tool_name?: string;
     tool_input?: unknown;
@@ -149,7 +149,7 @@ export type HookInput = {
     agent_type?: string;
     source?: string;
     reason?: string;
-    error?: string;
+    error?: string | { type?: string; message?: string };
     file_path?: string;
     load_reason?: string;
     mcp_server_name?: string;
@@ -174,7 +174,7 @@ export type HookSpecificOutput = {
         message?: string;
         interrupt?: boolean;
     };
-    action?: string;
+    action?: 'accept' | 'decline' | 'cancel';
     content?: Record<string, unknown>;
     worktreePath?: string;
     [key: string]: unknown;
@@ -195,7 +195,8 @@ export type HookJSONOutput = {
 export type SyncHookJSONOutput = HookJSONOutput;
 
 export type AsyncHookJSONOutput = HookJSONOutput & {
-    waitMs?: number;
+    async: true;
+    asyncTimeout?: number;
 };
 
 // ============================================================================
