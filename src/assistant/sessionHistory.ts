@@ -17,14 +17,14 @@ export type HistoryAuthCtx = {
   baseUrl: string
 }
 
-export async function createHistoryAuthCtx(): Promise<HistoryAuthCtx> {
+export async function createHistoryAuthCtx(_sessionId?: string): Promise<HistoryAuthCtx> {
   return { accessToken: '', orgUUID: '', sessionId: null, baseUrl: '' }
 }
 
-export async function fetchLatestEvents(): Promise<HistoryPage> {
+export async function fetchLatestEvents(_ctx?: HistoryAuthCtx): Promise<HistoryPage> {
   return { events: [], firstId: null, hasMore: false }
 }
 
-export async function fetchOlderEvents(): Promise<HistoryPage> {
+export async function fetchOlderEvents(_ctx?: HistoryAuthCtx, _cursor?: string | null): Promise<HistoryPage> {
   return { events: [], firstId: null, hasMore: false }
 }
