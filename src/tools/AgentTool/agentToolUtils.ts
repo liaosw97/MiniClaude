@@ -316,7 +316,9 @@ export function finalizeAgentTool(
     }
   }
 
-  const totalTokens = getTokenCountFromUsage(lastAssistantMessage.message.usage)
+  const totalTokens = getTokenCountFromUsage(
+    lastAssistantMessage.message.usage as Parameters<typeof getTokenCountFromUsage>[0],
+  )
   const totalToolUseCount = countToolUses(agentMessages)
 
   logEvent('tengu_agent_tool_completed', {
@@ -352,7 +354,7 @@ export function finalizeAgentTool(
     totalDurationMs: Date.now() - startTime,
     totalTokens,
     totalToolUseCount,
-    usage: lastAssistantMessage.message.usage,
+    usage: lastAssistantMessage.message.usage as AgentToolResult['usage'],
   }
 }
 

@@ -294,7 +294,7 @@ export const AgentTool = buildTool({
         plan_mode_required: spawnMode === 'plan',
         model: model ?? agentDef?.model,
         agent_type: subagent_type,
-        invokingRequestId: assistantMessage?.requestId
+        invokingRequestId: assistantMessage?.requestId as string | undefined
       }, toolUseContext);
 
       // Type assertion uses TeammateSpawnedOutput (defined above) instead of any.
@@ -432,7 +432,7 @@ export const AgentTool = buildTool({
     // dead code elimination of the entire block for external builds.
     if ("external" === 'ant' && effectiveIsolation === 'remote') {
       const eligibility = await checkRemoteAgentEligibility();
-      if (!eligibility.eligible) {
+      if (eligibility.eligible === false) {
         const reasons = eligibility.errors.map(formatPreconditionError).join('\n');
         throw new Error(`Cannot launch remote agent:\n${reasons}`);
       }
@@ -718,7 +718,7 @@ export const AgentTool = buildTool({
         agentType: 'subagent' as const,
         subagentName: selectedAgent.agentType,
         isBuiltIn: isBuiltInAgent(selectedAgent),
-        invokingRequestId: assistantMessage?.requestId,
+        invokingRequestId: assistantMessage?.requestId as string | undefined,
         invocationKind: 'spawn' as const,
         invocationEmitted: false
       };
@@ -773,7 +773,7 @@ export const AgentTool = buildTool({
         agentType: 'subagent' as const,
         subagentName: selectedAgent.agentType,
         isBuiltIn: isBuiltInAgent(selectedAgent),
-        invokingRequestId: assistantMessage?.requestId,
+        invokingRequestId: assistantMessage?.requestId as string | undefined,
         invocationKind: 'spawn' as const,
         invocationEmitted: false
       };
@@ -1058,7 +1058,7 @@ export const AgentTool = buildTool({
             const {
               result
             } = raceResult;
-            if (result.done) break;
+            if (result.done === true) break;
             const message = result.value;
             agentMessages.push(message);
 
@@ -1100,8 +1100,8 @@ export const AgentTool = buildTool({
             }
             const normalizedNew = normalizeMessages([message]);
             for (const m of normalizedNew) {
-              for (const content of m.message.content) {
-                if (content.type !== 'tool_use' && content.type !== 'tool_result') {
+              for (const content of (m.message as { content?: unknown[] } | undefined)?.content ?? []) {
+                if ((content as { type?: string }).type !== 'tool_use' && (content as { type?: string }).type !== 'tool_result') {
                   continue;
                 }
 

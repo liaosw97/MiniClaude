@@ -93,6 +93,10 @@ export type ToolProgressData =
 export type REPLToolProgress = ToolProgressData;
 export type TaskOutputProgress = ToolProgressData;
 
+export type AgentToolProgress = ToolProgressData & {
+    message?: NormalizedMessage;
+};
+
 export type AgentProgress = EmulatedAgentProgress;
 
 export interface ShellProgressResult {
