@@ -121,7 +121,7 @@ export async function update() {
 
     if (packageManager === 'homebrew') {
       writeToStdout('Claude is managed by Homebrew.\n')
-      const latest = await getLatestVersion(channel)
+      const latest = await getLatestVersion()
       if (latest && !gte(MACRO.VERSION, latest)) {
         writeToStdout(`Update available: ${MACRO.VERSION} → ${latest}\n`)
         writeToStdout('\n')
@@ -132,7 +132,7 @@ export async function update() {
       }
     } else if (packageManager === 'winget') {
       writeToStdout('Claude is managed by winget.\n')
-      const latest = await getLatestVersion(channel)
+      const latest = await getLatestVersion()
       if (latest && !gte(MACRO.VERSION, latest)) {
         writeToStdout(`Update available: ${MACRO.VERSION} → ${latest}\n`)
         writeToStdout('\n')
@@ -145,7 +145,7 @@ export async function update() {
       }
     } else if (packageManager === 'apk') {
       writeToStdout('Claude is managed by apk.\n')
-      const latest = await getLatestVersion(channel)
+      const latest = await getLatestVersion()
       if (latest && !gte(MACRO.VERSION, latest)) {
         writeToStdout(`Update available: ${MACRO.VERSION} → ${latest}\n`)
         writeToStdout('\n')
@@ -269,7 +269,7 @@ export async function update() {
   const npmTag = channel === 'stable' ? 'stable' : 'latest'
   const npmCommand = `npm view ${MACRO.PACKAGE_URL}@${npmTag} version`
   logForDebugging(`update: Running: ${npmCommand}`)
-  const latestVersion = await getLatestVersion(channel)
+  const latestVersion = await getLatestVersion()
   logForDebugging(
     `update: Latest version from npm: ${latestVersion || 'FAILED'}`,
   )
@@ -356,7 +356,7 @@ export async function update() {
   logForDebugging(`update: Update method determined: ${updateMethodName}`)
   logForDebugging(`update: useLocalUpdate: ${useLocalUpdate}`)
 
-  let status: InstallStatus
+  let status: InstallStatus | 'no_permissions' | 'install_failed' | 'in_progress'
 
   if (useLocalUpdate) {
     logForDebugging(
@@ -365,12 +365,12 @@ export async function update() {
     status = await installOrUpdateClaudePackage(channel)
   } else {
     logForDebugging('update: Calling installGlobalPackage() for global update')
-    status = await installGlobalPackage()
+    status = await installGlobalPackage(MACRO.PACKAGE_URL)
   }
 
   logForDebugging(`update: Installation status: ${status}`)
 
-  switch (status) {
+  switch (status as InstallStatus | 'no_permissions' | 'install_failed' | 'in_progress') {
     case 'success':
       writeToStdout(
         chalk.green(
