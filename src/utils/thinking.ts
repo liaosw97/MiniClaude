@@ -4,6 +4,7 @@ import { feature } from 'bun:bundle'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growthbook.js'
 import { getCanonicalName } from './model/model.js'
 import { get3PModelCapabilityOverride } from './model/modelSupportOverrides.js'
+import { resolveAntModel } from './model/antModels.js'
 import { getCurrentAdapter } from 'src/services/api/protocol/registry.js'
 import { getSettingsWithErrors } from './settings/settings.js'
 

@@ -4,6 +4,10 @@ export function getCliTeammateModeOverride(...args: any[]): any {
   return null
 }
 
+export function setCliTeammateModeOverride(...args: any[]): void {
+  // No-op
+}
+
 export function clearCliTeammateModeOverride(...args: any[]): void {
   // No-op
 }

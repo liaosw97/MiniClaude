@@ -10,3 +10,7 @@ export async function redownloadUserSettings(): Promise<boolean> {
 export async function downloadUserSettings(): Promise<void> {
   // No-op: settings sync removed
 }
+
+export async function uploadUserSettingsInBackground(): Promise<void> {
+  // No-op: settings sync removed
+}

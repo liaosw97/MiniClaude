@@ -50,7 +50,10 @@ export async function downloadAndSaveFile(): Promise<null> {
   return null
 }
 
-export async function downloadSessionFiles(): Promise<DownloadResult[]> {
+export async function downloadSessionFiles(
+  _files: File[],
+  _config: FilesApiConfig,
+): Promise<DownloadResult[]> {
   return []
 }
 

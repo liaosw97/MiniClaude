@@ -8,6 +8,11 @@ export type OverageCreditGrantInfo = {
   currency: string | null
 }
 
+type CachedGrantEntry = {
+  info: OverageCreditGrantInfo
+  timestamp: number
+}
+
 const emptyGrant: OverageCreditGrantInfo = {
   available: false,
   eligible: false,

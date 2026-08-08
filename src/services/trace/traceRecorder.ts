@@ -189,6 +189,8 @@ export function createTraceFetch(
       const responseClone = response.clone()
       setImmediate(async () => {
         const reassembler = new SSEReassembler(storeStreamEvents)
+        let reconstructed: ReturnType<SSEReassembler['reconstruct']> = null
+        let usage: unknown = undefined
         try {
           const reader = responseClone.body!.getReader()
           while (true) {
@@ -196,8 +198,8 @@ export function createTraceFetch(
             if (done) break
             reassembler.feedBytes(value)
           }
-          const reconstructed = reassembler.reconstruct()
-          const usage = reconstructed?.usage
+          reconstructed = reassembler.reconstruct()
+          usage = reconstructed?.usage
           const normalized = normalizeUsage(usage as any)
 
           const responseRecord: TraceRecord = {

@@ -15,3 +15,16 @@ export function SnapshotUpdateDialog({ onCancel }: Props) {
 
   return null
 }
+
+/**
+ * Build the merge prompt shown when a user chooses to merge a pending
+ * snapshot update into the main context. Restored as a stub — the full
+ * implementation was removed with the snapshot-update flow.
+ */
+export function buildMergePrompt(agentType: string, memory: unknown): string {
+  const memoryText =
+    typeof memory === 'string'
+      ? memory
+      : JSON.stringify(memory ?? null, null, 2)
+  return `Merge the saved ${agentType} agent memory into the conversation:\n\n${memoryText}`
+}

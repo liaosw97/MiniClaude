@@ -10,6 +10,7 @@ import {
   type ModelKey,
 } from './configs.js'
 import { getCurrentAdapter } from 'src/services/api/protocol/registry.js'
+import { type APIProvider } from './providers.js'
 
 /**
  * Maps each model version to its provider-specific model ID string.
@@ -84,7 +85,7 @@ export function getModelStrings(): ModelStrings {
   const ms = getModelStringsState()
   if (ms === null) {
     initModelStrings()
-    return applyModelOverrides(getBuiltinModelStrings(getCurrentAdapter().protocolType))
+    return applyModelOverrides(getBuiltinModelStrings(getCurrentAdapter().protocolType as APIProvider))
   }
   return applyModelOverrides(ms)
 }

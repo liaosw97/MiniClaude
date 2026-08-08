@@ -1,5 +1,7 @@
 // OAuth stub - functionality removed
 
+import type { OAuthTokens } from './types.js'
+
 export class OAuthService {
   static getInstance() {
     return new OAuthService()

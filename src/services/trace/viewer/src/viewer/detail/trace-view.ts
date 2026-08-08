@@ -167,14 +167,6 @@ export function renderTraceDetail(entry: TraceEntry | null): void {
 
   // 初始化格式切换
   initFormatSwitcher(container)
-
-  // 初始化 JSON 树交互（如果是 pretty 格式）
-  if (state.format === 'pretty') {
-    const content = container.querySelector('.trace-view-content')
-    if (content) {
-      initJsonTreeInteraction(content as HTMLElement)
-    }
-  }
 }
 
 /**

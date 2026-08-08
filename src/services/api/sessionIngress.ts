@@ -1,10 +1,17 @@
 // Stub file — session ingress removed (Anthropic cloud-only feature)
 
-export async function appendSessionLog(): Promise<boolean> {
+export async function appendSessionLog(
+  _sessionId: string,
+  _entry: unknown,
+  _url: string,
+): Promise<boolean> {
   return true
 }
 
-export async function getSessionLogs(): Promise<unknown[]> {
+export async function getSessionLogs(
+  _sessionId: string,
+  _url: string,
+): Promise<unknown[]> {
   return []
 }
 

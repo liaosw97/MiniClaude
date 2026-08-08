@@ -11,8 +11,8 @@ export function getOAuthHeaders(): Record<string, string> {
   return {}
 }
 
-export function prepareApiRequest(url: string, options?: any): any {
-  return { url, options }
+export function prepareApiRequest(_url?: string, _options?: any): any {
+  return { url: _url, options: _options }
 }
 
 export async function fetchSession(sessionId: string): Promise<CodeSession | null> {

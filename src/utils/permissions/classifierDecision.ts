@@ -24,6 +24,9 @@ import { YOLO_CLASSIFIER_TOOL_NAME } from './yoloClassifier.js'
 // Ant-only tool names: conditional require so Bun can DCE these in external builds.
 // Gates mirror tools.ts. Keeps the tool name strings out of cli.js.
 /* eslint-disable @typescript-eslint/no-require-imports */
+const TEAM_CREATE_TOOL_NAME = 'TeamCreate'
+const SEND_MESSAGE_TOOL_NAME = 'SendMessage'
+
 const TERMINAL_CAPTURE_TOOL_NAME = feature('TERMINAL_PANEL')
   ? null as unknown as string
   : null

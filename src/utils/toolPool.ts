@@ -62,11 +62,5 @@ export function mergeAndFilterTools(
   const byName = (a: Tool, b: Tool) => a.name.localeCompare(b.name)
   const tools = [...builtIn.sort(byName), ...mcp.sort(byName)]
 
-  if (feature('COORDINATOR_MODE') && coordinatorModeModule) {
-    if (coordinatorModeModule.isCoordinatorMode()) {
-      return applyCoordinatorToolFilter(tools)
-    }
-  }
-
   return tools
 }

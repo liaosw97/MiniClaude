@@ -5,6 +5,7 @@ import { getGlobalConfig } from './config.js'
 import { isEnvTruthy } from './envUtils.js'
 import { getCanonicalName } from './model/model.js'
 import { getModelCapability } from './model/modelCapabilities.js'
+import { resolveAntModel } from './model/antModels.js'
 import { getCurrentAdapter } from 'src/services/api/protocol/registry.js'
 
 // Model context window size (200k tokens for all models right now)

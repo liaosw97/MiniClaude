@@ -35,7 +35,8 @@ import type { Root } from './ink.js';
 import { launchRepl } from './replLauncher.js';
 import { hasGrowthBookEnvOverride, initializeGrowthBook, refreshGrowthBookAfterAuthChange } from './services/analytics/growthbook.js';
 import { fetchBootstrapData } from './services/api/bootstrap.js';
-import { parseFileSpecs } from './services/api/filesApi.js';
+import { parseFileSpecs, downloadSessionFiles, type DownloadResult, type FilesApiConfig } from './services/api/filesApi.js';
+import { discoverAssistantSessions } from './assistant/sessionDiscovery.js';
 import { prefetchPassesEligibility } from './services/api/referral.js';
 import { prefetchOfficialMcpUrls } from './services/mcp/officialRegistry.js';
 import type { McpSdkServerConfig, McpServerConfig, ScopedMcpServerConfig } from './services/mcp/types.js';
@@ -623,8 +624,6 @@ export async function main() {
         process.argv = [process.argv[0]!, process.argv[1]!, 'open', ccUrl, ...stripped];
       } else {
         // Interactive: strip cc:// URL and flags, run main command
-        _pendingConnect.url = parsed.serverUrl;
-        _pendingConnect.authToken = parsed.authToken;
         const stripped = rawCliArgs.filter((_, i) => i !== ccIdx);
         const dspIdx = stripped.indexOf('--dangerously-skip-permissions');
         if (dspIdx !== -1) {
@@ -2268,7 +2267,7 @@ async function run(): Promise<CommanderCommand> {
       // in managed settings). Runs after onboarding so managed settings and
       // login state are fully loaded.
       const orgValidation = await validateForceLoginOrg();
-      if (!orgValidation.valid) {
+      if (orgValidation.valid === false) {
         await exitWithError(root, orgValidation.message);
       }
     }
@@ -2580,7 +2579,7 @@ async function run(): Promise<CommanderCommand> {
       profileCheckpoint('before_validateForceLoginOrg');
       // Validate org restriction for non-interactive sessions
       const orgValidation = await validateForceLoginOrg();
-      if (!orgValidation.valid) {
+      if (orgValidation.valid === false) {
         process.stderr.write(orgValidation.message + '\n');
         process.exit(1);
       }
@@ -3171,7 +3170,6 @@ async function run(): Promise<CommanderCommand> {
         autoConnectIdeFlag: ide,
         mainThreadAgentDefinition,
         disableSlashCommands,
-        sshSession,
         thinkingConfig
       }, renderAndRun);
       return;

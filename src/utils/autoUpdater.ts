@@ -49,7 +49,7 @@ export async function getGcsDistTags(): Promise<NpmDistTags> {
   return { latest: '', stable: '' }
 }
 
-export function assertMinVersion(minVersion: string): void {
+export function assertMinVersion(): void {
   // No-op
 }
 

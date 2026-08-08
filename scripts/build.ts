@@ -153,13 +153,9 @@ function getTargetByName(name: string): { target: string; outfile: string } | nu
 const buildTime = new Date().toISOString()
 const version = dev ? getDevVersion(pkg.version) : pkg.version
 
-// 读取 viewer HTML 文件，嵌入到二进制中
-const viewerPath = join(import.meta.dirname, '..', 'src', 'services', 'trace', 'viewer', 'viewer.html')
-const dashboardPath = join(import.meta.dirname, '..', 'src', 'services', 'trace', 'viewer', 'dashboard.html')
-const viewerHtmlContent = (() => {
-  try { return { viewer: readFileSync(viewerPath, 'utf-8'), dashboard: readFileSync(dashboardPath, 'utf-8') } }
-  catch { return { viewer: '', dashboard: '' } }
-})()
+// viewer HTML 不通过命令行 --define 内联（Windows 命令行 32K 长度限制，HTML ~165KB 会触发 ENAMETOOLONG）。
+// 通过 dist/viewer/ 文件复制传递，运行时由 traceServer/traceCommands 从文件系统回退读取。
+const viewerHtmlContent = { viewer: '', dashboard: '' }
 
 // 构建单个目标平台
 function buildTarget(targetName: string, targetConfig: { target: string; outfile: string }) {

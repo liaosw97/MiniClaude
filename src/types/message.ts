@@ -256,9 +256,16 @@ export interface SystemFileSnapshotMessage extends SystemMessage {
 
 /** 压缩元数据 */
 export interface CompactMetadata {
-    /** 保留段信息 */
-    preservedSegment?: unknown;
+    /** 保留段信息（head/anchor/tail UUID 链，由 compact.ts annotateBoundaryWithPreservedSegment 写入） */
+    preservedSegment?: PreservedSegment;
     [key: string]: unknown;
+}
+
+/** 压缩保留段：head=keep[0]、anchor=keep[0] 前驱、tail=keep.at(-1) */
+export interface PreservedSegment {
+    headUuid: UUID;
+    anchorUuid: UUID;
+    tailUuid: UUID;
 }
 
 /** 折叠阅读搜索分组 */

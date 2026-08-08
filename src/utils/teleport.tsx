@@ -41,8 +41,18 @@ export async function validateGitState(): Promise<void> {
   // No-op
 }
 
-export async function validateSessionRepository(...args: any[]): Promise<void> {
-  // No-op
+export type RepoValidationResult = {
+  status: 'match' | 'mismatch' | 'not_in_repo' | 'no_repo_required' | 'error'
+  sessionRepo?: string
+  currentRepo?: string | null
+  sessionHost?: string
+  errorMessage?: string
+}
+
+export async function validateSessionRepository(
+  _sessionData?: unknown,
+): Promise<RepoValidationResult> {
+  return { status: 'no_repo_required' }
 }
 
 export async function archiveRemoteSession(...args: any[]): Promise<void> {

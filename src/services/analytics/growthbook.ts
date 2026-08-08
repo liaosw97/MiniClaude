@@ -63,7 +63,7 @@ export function onGrowthBookRefresh(_callback: () => void): () => void {
 
 export function initializeGrowthBook(): void {}
 
-export function hasGrowthBookEnvOverride(): boolean {
+export function hasGrowthBookEnvOverride(_name?: string): boolean {
   return false
 }
 
