@@ -46,7 +46,7 @@ interface OpenAIResponse {
 /**
  * Convert Claude Code message format to OpenAI format
  */
-function convertToOpenAIMessage(message: Message): OpenAIMessage {
+export function convertToOpenAIMessage(message: Message): OpenAIMessage {
   if (typeof message.content === 'string') {
     return {
       role: message.role === 'human' ? 'user' : message.role as 'system' | 'assistant',
