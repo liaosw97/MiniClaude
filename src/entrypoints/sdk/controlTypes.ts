@@ -1,4 +1,5 @@
 import type { InternalPermissionMode } from '../../types/permissions.js'
+import type { BetaRawMessageStreamEvent } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
 
 // Control protocol types for the SDK boundary.
 //
@@ -127,7 +128,11 @@ export type SDKControlResponse = {
 }
 
 export type SDKPartialAssistantMessage = {
-  type: 'assistant'
+  type: 'stream_event'
+  event: BetaRawMessageStreamEvent
+  parent_tool_use_id: string | null
+  uuid: string
+  session_id: string
   [key: string]: unknown
 }
 

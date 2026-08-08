@@ -1,5 +1,6 @@
-import type { BetaUsage } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs';
+import type { BetaUsage, BetaRawMessageStreamEvent } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs';
 import type { BetaContentBlockParam as ContentBlockParam } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs';
+import type { APIError } from '@anthropic-ai/sdk';
 import type { UUID } from 'crypto';
 import type { Progress } from '../Tool.js';
 import type { Attachment } from '../utils/attachments.js';
@@ -116,7 +117,7 @@ export interface SystemMessage extends MessageBase {
     toolUseID?: string;
     preventContinuation?: boolean;
     /** Present on compacted transcript headings. */
-    compactMetadata?: unknown;
+    compactMetadata?: CompactMetadata;
     /** Model used when this system message was generated. */
     model?: string;
     /** Flag for assistant-authored messages surfaced under system type. */
@@ -136,6 +137,11 @@ export interface SystemErrorApiMessage extends SystemMessage {
 export interface SystemAPIErrorMessage extends SystemMessage {
     subtype: 'api_error';
     level: 'error';
+    /** Raw SDK error payload (set by createSystemAPIErrorMessage). */
+    error?: APIError;
+    retryInMs?: number;
+    retryAttempt?: number;
+    maxRetries?: number;
     apiError?: {
         message?: string;
         type?: string;
@@ -315,13 +321,19 @@ export type NormalizedAssistantMessage<T = unknown> = AssistantMessage;
 
 /** 流式事件（宽松结构） */
 export type StreamEvent = {
-    type?: string;
+    type: 'stream_event';
+    /** Raw Anthropic SDK stream event (message_start / content_block_delta / ...). */
+    event: BetaRawMessageStreamEvent;
+    /** Time to first token, present on message_start events. */
+    ttftMs?: number;
     [key: string]: unknown;
 };
 
 /** 请求开始事件 */
-export type RequestStartEvent = StreamEvent & {
+export type RequestStartEvent = {
+    type: 'stream_request_start';
     requestId?: string;
+    [key: string]: unknown;
 };
 
 /** Stop hook 信息 */

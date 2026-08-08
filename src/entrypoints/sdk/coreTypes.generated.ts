@@ -1,3 +1,5 @@
+import type { BetaRawMessageStreamEvent } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs';
+
 export type PermissionMode = 'default' | 'acceptEdits' | 'bypassPermissions' | 'plan' | 'dontAsk';
 
 export type ExitReason = 'clear' | 'resume' | 'logout' | 'prompt_input_exit' | 'other' | 'bypass_permissions_disabled';
@@ -65,8 +67,9 @@ export type SDKAssistantMessageError =
     | 'max_output_tokens';
 
 export type SDKPartialAssistantMessage = SDKBaseMessage & {
-    type: 'assistant_partial';
-    delta?: string;
+    type: 'stream_event';
+    event: BetaRawMessageStreamEvent;
+    parent_tool_use_id: string | null;
 };
 
 export type SDKResultMessage = SDKBaseMessage & {
@@ -96,10 +99,16 @@ export type SDKToolProgressMessage = SDKBaseMessage & {
     data?: Record<string, unknown>;
 };
 
-export type SDKPermissionDenial = SDKBaseMessage & {
-    type: 'permission_denial';
-    mode?: PermissionMode;
-    toolName?: string;
+export type SDKPermissionDenial = {
+    tool_name: string;
+    tool_use_id: string;
+    tool_input: Record<string, unknown>;
+};
+
+export type SDKToolUseSummaryMessage = SDKBaseMessage & {
+    type: 'tool_use_summary';
+    summary: string;
+    preceding_tool_use_ids: string[];
 };
 
 export type SDKRateLimitInfo = {
@@ -462,11 +471,11 @@ export type SDKMessage =
     | SDKAssistantMessage
     | SDKCompactBoundaryMessage
     | SDKPartialAssistantMessage
-    | SDKPermissionDenial
     | SDKResultMessage
     | SDKStatusMessage
     | SDKSystemMessage
     | SDKToolProgressMessage
+    | SDKToolUseSummaryMessage
     | SDKUserMessage
     | SDKUserMessageReplay;
 

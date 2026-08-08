@@ -1,6 +1,6 @@
 import { feature } from 'bun:bundle'
 import type { ContentBlockParam } from '@anthropic-ai/sdk/resources/messages.mjs'
-import { randomUUID } from 'crypto'
+import { randomUUID, type UUID } from 'crypto'
 import last from 'lodash-es/last.js'
 import {
   getSessionId,
@@ -34,6 +34,7 @@ import { loadMemoryPrompt } from './memdir/memdir.js'
 import { hasAutoMemPathOverride } from './memdir/paths.js'
 import { query } from './query.js'
 import { categorizeRetryableAPIError } from './services/api/errors.js'
+import type { APIError } from '@anthropic-ai/sdk'
 import type { MCPServerConnection } from './services/mcp/types.js'
 import type { AppState } from './state/AppState.js'
 import { type Tools, type ToolUseContext, toolMatchesName } from './Tool.js'
@@ -591,7 +592,7 @@ export class QueryEngine {
           (msg.content.includes(`<${LOCAL_COMMAND_STDOUT_TAG}>`) ||
             msg.content.includes(`<${LOCAL_COMMAND_STDERR_TAG}>`))
         ) {
-          yield localCommandOutputToSDKAssistantMessage(msg.content, msg.uuid)
+          yield localCommandOutputToSDKAssistantMessage(msg.content, msg.uuid as UUID)
         }
 
         if (msg.type === 'system' && msg.subtype === 'compact_boundary') {
@@ -649,7 +650,7 @@ export class QueryEngine {
                 fileHistory: updater(prev.fileHistory),
               }))
             },
-            message.uuid,
+            message.uuid as UUID,
           )
         })
     }
@@ -947,8 +948,8 @@ export class QueryEngine {
               attempt: message.retryAttempt,
               max_retries: message.maxRetries,
               retry_delay_ms: message.retryInMs,
-              error_status: message.error.status ?? null,
-              error: categorizeRetryableAPIError(message.error),
+              error_status: (message.error as APIError | undefined)?.status ?? null,
+              error: categorizeRetryableAPIError(message.error as APIError),
               session_id: getSessionId(),
               uuid: message.uuid,
             }
@@ -960,8 +961,8 @@ export class QueryEngine {
           // Yield tool use summary messages to SDK
           yield {
             type: 'tool_use_summary' as const,
-            summary: message.summary,
-            preceding_tool_use_ids: message.precedingToolUseIds,
+            summary: message.summary as string,
+            preceding_tool_use_ids: message.precedingToolUseIds as string[],
             session_id: getSessionId(),
             uuid: message.uuid,
           }
