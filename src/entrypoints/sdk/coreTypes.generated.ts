@@ -118,7 +118,7 @@ export type SDKRateLimitInfo = {
 
 export type SDKUserMessage = SDKBaseMessage & {
     type: 'user';
-    message?: { content?: unknown };
+    message?: { role?: string; content?: unknown };
     parent_tool_use_id?: string | null;
     isSynthetic?: boolean;
     tool_use_result?: unknown;

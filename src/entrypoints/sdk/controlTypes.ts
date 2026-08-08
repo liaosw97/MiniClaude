@@ -121,10 +121,18 @@ export type SDKControlReloadPluginsResponse = {
   [key: string]: unknown
 }
 
+export type SDKControlResponsePayload = {
+  request_id?: string
+  subtype?: string
+  response?: unknown
+  error?: string
+  [key: string]: unknown
+}
+
 export type SDKControlResponse = {
   type: 'control_response'
   request_id?: string
-  response: Record<string, unknown>
+  response: SDKControlResponsePayload
 }
 
 export type SDKPartialAssistantMessage = {

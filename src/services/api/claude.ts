@@ -815,17 +815,17 @@ function getPreviousRequestIdFromMessages(messages: Message[]): string | undefin
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]!
     if (msg.type === 'assistant' && msg.requestId) {
-      return msg.requestId
+      return msg.requestId as string
     }
   }
   return undefined
 }
 
-function isMedia(block: BetaContentBlockParam): block is BetaImageBlockParam | BetaRequestDocumentBlock {
+function isMedia(block: { type?: string }): block is BetaImageBlockParam | BetaRequestDocumentBlock {
   return block.type === 'image' || block.type === 'document'
 }
 
-function isToolResult(block: BetaContentBlockParam): block is BetaToolResultBlockParam {
+function isToolResult(block: { type?: string }): block is BetaToolResultBlockParam {
   return block.type === 'tool_result'
 }
 
@@ -1030,7 +1030,7 @@ async function* queryModel(
     const { isCachedMicrocompactEnabled, isModelSupportedForCacheEditing, getCachedMCConfig } =
       await import('../compact/cachedMicrocompact.js')
     const betas = await import('src/constants/betas.js')
-    cacheEditingBetaHeader = betas.CACHE_EDITING_BETA_HEADER
+    cacheEditingBetaHeader = (betas as { CACHE_EDITING_BETA_HEADER?: string }).CACHE_EDITING_BETA_HEADER ?? ''
     const featureEnabled = isCachedMicrocompactEnabled()
     const modelSupported = isModelSupportedForCacheEditing(options.model)
     cachedMCEnabled = featureEnabled && modelSupported
@@ -1965,13 +1965,13 @@ async function* queryModel(
 
             const lastMsg = newMessages.at(-1)
             if (lastMsg) {
-              lastMsg.message.usage = usage
+              lastMsg.message.usage = usage as unknown as Partial<BetaUsage>
               lastMsg.message.stop_reason = stopReason
             }
 
             // Update cost
-            const costUSDForPart = calculateUSDCost(resolvedModel, usage)
-            costUSD += addToTotalSessionCost(costUSDForPart, usage, options.model)
+            const costUSDForPart = calculateUSDCost(resolvedModel, usage as unknown as BetaUsage)
+            costUSD += addToTotalSessionCost(costUSDForPart, usage as unknown as BetaUsage, options.model)
 
             const refusalMessage = getErrorMessageIfRefusal(part.delta.stop_reason, options.model)
             if (refusalMessage) {
@@ -2464,10 +2464,10 @@ async function* queryModel(
     // then yields, so tracking must be here to survive .return() at the yield.
     if (fallbackMessage) {
       const fallbackUsage = fallbackMessage.message.usage
-      usage = updateUsage(EMPTY_USAGE, fallbackUsage)
-      stopReason = fallbackMessage.message.stop_reason
-      const fallbackCost = calculateUSDCost(resolvedModel, fallbackUsage)
-      costUSD += addToTotalSessionCost(fallbackCost, fallbackUsage, options.model)
+      usage = updateUsage(EMPTY_USAGE, fallbackUsage as BetaMessageDeltaUsage)
+      stopReason = fallbackMessage.message.stop_reason as BetaStopReason | null
+      const fallbackCost = calculateUSDCost(resolvedModel, fallbackUsage as BetaUsage)
+      costUSD += addToTotalSessionCost(fallbackCost, fallbackUsage as BetaUsage, options.model)
     }
   }
 
@@ -2606,7 +2606,7 @@ export function updateUsage(
         }
       : {}),
     inference_geo: usage.inference_geo,
-    iterations: partUsage.iterations ?? usage.iterations,
+    iterations: (partUsage.iterations ?? usage.iterations) as string[],
     speed: (partUsage as BetaUsage).speed ?? usage.speed,
   }
 }
