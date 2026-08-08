@@ -16,7 +16,7 @@ import { ToolUseLoader } from '../../components/ToolUseLoader.js';
 import { Box, Text } from '../../ink.js';
 import { getDumpPromptsPath } from '../../services/api/dumpPrompts.js';
 import { findToolByName, type Tools } from '../../Tool.js';
-import type { Message, ProgressMessage } from '../../types/message.js';
+import type { AssistantMessage, Message, NormalizedUserMessage, ProgressMessage } from '../../types/message.js';
 import type { AgentToolProgress } from '../../types/tools.js';
 import { count } from '../../utils/array.js';
 import { getSearchOrReadFromContent, getSearchReadSummaryText } from '../../utils/collapseReadSearch.js';
@@ -52,6 +52,19 @@ function hasProgressMessage(data: Progress): data is AgentToolProgress {
  * For tool_result messages, uses the provided `toolUseByID` map to find the
  * corresponding tool_use block instead of relying on `normalizedMessages`.
  */
+/**
+ * SDK messages carry content as a string or content-block array; the
+ * hand-written SDK types keep it opaque (unknown), so narrow here.
+ */
+function getSdkContentBlocks(
+  msg: unknown,
+): Array<{ type?: string; tool_use_id?: string }> {
+  const content = (msg as { message?: { content?: unknown } }).message?.content;
+  return Array.isArray(content)
+    ? (content as Array<{ type?: string; tool_use_id?: string }>)
+    : [];
+}
+
 function getSearchOrReadInfo(progressMessage: ProgressMessage<Progress>, tools: Tools, toolUseByID: Map<string, ToolUseBlockParam>): {
   isSearch: boolean;
   isRead: boolean;
@@ -69,7 +82,7 @@ function getSearchOrReadInfo(progressMessage: ProgressMessage<Progress>, tools: 
 
   // Check tool_result (user message) - find corresponding tool use from the map
   if (message.type === 'user') {
-    const content = message.message.content[0];
+    const content = getSdkContentBlocks(message)[0];
     if (content?.type === 'tool_result') {
       const toolUse = toolUseByID.get(content.tool_use_id);
       if (toolUse) {
@@ -382,7 +395,7 @@ export function renderToolResultMessage(data: Output, progressMessagesForMessage
       inference_geo: null,
       iterations: null,
       speed: null
-    }
+    } as Parameters<typeof createAssistantMessage>[0]['usage']
   });
   return <Box flexDirection="column">
       {"external" === 'ant' && <MessageResponse>
@@ -474,7 +487,7 @@ export function renderToolUseProgressMessage(progressMessages: ProgressMessage<P
         return false;
       }
       const message = msg.data.message;
-      return message.message.content.some(content => content.type === 'tool_use');
+      return getSdkContentBlocks(message).some(content => content.type === 'tool_use');
     });
     const latestAssistant = progressMessages.findLast((msg): msg is ProgressMessage<AgentToolProgress> => hasProgressMessage(msg.data) && msg.data.message.type === 'assistant');
     let tokens = null;
@@ -522,7 +535,7 @@ export function renderToolUseProgressMessage(progressMessages: ProgressMessage<P
     if (!hasProgressMessage(data)) {
       return false;
     }
-    return data.message.message.content.some(content => content.type === 'tool_use');
+    return getSdkContentBlocks(data.message).some(content => content.type === 'tool_use');
   });
   const firstData = progressMessages[0]?.data;
   const prompt = firstData && hasProgressMessage(firstData) ? firstData.prompt : undefined;
@@ -539,7 +552,7 @@ export function renderToolUseProgressMessage(progressMessages: ProgressMessage<P
   const {
     lookups: subagentLookups,
     inProgressToolUseIDs: collapsedInProgressIDs
-  } = buildSubagentLookups(progressMessages.filter((pm): pm is ProgressMessage<AgentToolProgress> => hasProgressMessage(pm.data)).map(pm => pm.data));
+  } = buildSubagentLookups(progressMessages.filter((pm): pm is ProgressMessage<AgentToolProgress> => hasProgressMessage(pm.data)).map(pm => pm.data) as { message: AssistantMessage | NormalizedUserMessage }[]);
   return <MessageResponse>
       <Box flexDirection="column">
         <SubAgentProvider>
@@ -633,7 +646,7 @@ function calculateAgentStats(progressMessages: ProgressMessage<Progress>[]): {
       return false;
     }
     const message = msg.data.message;
-    return message.type === 'user' && message.message.content.some(content => content.type === 'tool_result');
+    return message.type === 'user' && getSdkContentBlocks(message).some(content => content.type === 'tool_result');
   });
   const latestAssistant = progressMessages.findLast((msg): msg is ProgressMessage<AgentToolProgress> => hasProgressMessage(msg.data) && msg.data.message.type === 'assistant');
   let tokens = null;
@@ -833,10 +846,10 @@ export function extractLastToolInfo(progressMessages: ProgressMessage<Progress>[
       return false;
     }
     const message = msg.data.message;
-    return message.type === 'user' && message.message.content.some(c => c.type === 'tool_result');
+    return message.type === 'user' && getSdkContentBlocks(message).some(c => c.type === 'tool_result');
   });
   if (lastToolResult?.data.message.type === 'user') {
-    const toolResultBlock = lastToolResult.data.message.message.content.find(c => c.type === 'tool_result');
+    const toolResultBlock = getSdkContentBlocks(lastToolResult.data.message).find(c => c.type === 'tool_result');
     if (toolResultBlock?.type === 'tool_result') {
       // Look up the corresponding tool_use — already indexed above
       const toolUseBlock = toolUseByID.get(toolResultBlock.tool_use_id);

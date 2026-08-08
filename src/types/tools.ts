@@ -95,6 +95,8 @@ export type TaskOutputProgress = ToolProgressData;
 
 export type AgentToolProgress = ToolProgressData & {
     message?: NormalizedMessage;
+    prompt?: string;
+    agentId?: string;
 };
 
 export type AgentProgress = EmulatedAgentProgress;
