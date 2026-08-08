@@ -3,6 +3,8 @@
 export type CodexTokens = {
   accessToken: string
   refreshToken: string
+  expiresAt?: number
+  accountId?: string
 }
 
 export function runCodexOAuthFlow(): Promise<null> {

@@ -1,6 +1,23 @@
 // OAuth stub - functionality removed
 
-export function getOauthProfileFromOauthToken(): Promise<null> {
+export type OAuthProfile = {
+  account: {
+    uuid: string
+    email?: string
+    display_name?: string
+    created_at?: string
+  }
+  organization: {
+    uuid: string
+    has_extra_usage_enabled?: boolean
+    billing_type?: string
+    subscription_created_at?: string
+  }
+}
+
+export function getOauthProfileFromOauthToken(
+  _accessToken?: string,
+): Promise<OAuthProfile | null> {
   return Promise.resolve(null)
 }
 

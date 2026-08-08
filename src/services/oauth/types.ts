@@ -1,12 +1,15 @@
 // OAuth stub - functionality removed
 // 类型按参考源码补齐（宽松结构）
 
+import type { OAuthProfile } from './getOauthProfile.js'
+
 export type OAuthTokens = {
   accessToken?: string
   refreshToken?: string
   expiresAt?: number
   scopes?: string[]
-  profile?: unknown
+  profile?: OAuthProfile
+  tokenAccount?: { uuid: string; emailAddress?: string; organizationUuid?: string }
   [key: string]: unknown
 }
 
