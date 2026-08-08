@@ -1,3 +1,3 @@
-export function getSentinelCategory() {
+export function getSentinelCategory(_bundleId: string): null {
   return null
 }

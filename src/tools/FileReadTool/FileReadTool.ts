@@ -1159,7 +1159,7 @@ export async function readImageWithTokenBudget(
         const sharp = ((sharpModule as unknown as {
           default?: typeof sharpModule
         }).default ??
-          sharpModule) as typeof sharpModule
+          sharpModule) as unknown as typeof import('sharp')
 
         const fallbackBuffer = await sharp(imageBuffer)
           .resize(400, 400, {

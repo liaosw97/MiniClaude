@@ -473,6 +473,9 @@ export const PowerShellTool = buildTool({
             toolUseID: `ps-progress-${progressCounter++}`,
             data: {
               type: 'powershell_progress',
+              partial: false,
+              chunk: progress.output,
+              index: 0,
               output: progress.output,
               fullOutput: progress.fullOutput,
               elapsedTimeSeconds: progress.elapsedTimeSeconds,

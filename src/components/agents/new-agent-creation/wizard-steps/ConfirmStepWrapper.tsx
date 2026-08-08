@@ -3,7 +3,10 @@ import React, { type ReactNode, useCallback, useState } from 'react';
 import { type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS, logEvent } from 'src/services/analytics/index.js';
 import { useSetAppState } from 'src/state/AppState.js';
 import type { Tools } from '../../../../Tool.js';
-import type { AgentDefinition } from '../../../../tools/AgentTool/loadAgentsDir.js';
+import type {
+  AgentDefinition,
+  CustomAgentDefinition,
+} from '../../../../tools/AgentTool/loadAgentsDir.js';
 import { getActiveAgentsFromList } from '../../../../tools/AgentTool/loadAgentsDir.js';
 import { editFileInEditor } from '../../../../utils/promptEditor.js';
 import { useWizard } from '../../../wizard/index.js';
@@ -31,7 +34,9 @@ export function ConfirmStepWrapper({
       await saveAgentToFile(wizardData.location!, wizardData.finalAgent.agentType, wizardData.finalAgent.whenToUse, wizardData.finalAgent.tools, wizardData.finalAgent.getSystemPrompt(), true, wizardData.finalAgent.color, wizardData.finalAgent.model, wizardData.finalAgent.memory);
       setAppState(state => {
         if (!wizardData.finalAgent) return state;
-        const allAgents = state.agentDefinitions.allAgents.concat(wizardData.finalAgent);
+        const allAgents = state.agentDefinitions.allAgents.concat(
+          wizardData.finalAgent as CustomAgentDefinition,
+        );
         return {
           ...state,
           agentDefinitions: {

@@ -19,3 +19,7 @@ export function getTeammateModeSnapshot(...args: any[]): any {
 export function getTeammateModeFromSnapshot(...args: any[]): any {
   return null
 }
+
+export function captureTeammateModeSnapshot(...args: any[]): any {
+  return null
+}

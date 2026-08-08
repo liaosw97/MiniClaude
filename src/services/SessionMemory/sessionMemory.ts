@@ -172,7 +172,7 @@ export function shouldExtractMemory(messages: Message[]): boolean {
   if (shouldExtract) {
     const lastMessage = messages[messages.length - 1]
     if (lastMessage?.uuid) {
-      lastMemoryMessageUuid = lastMessage.uuid
+      lastMemoryMessageUuid = lastMessage.uuid as string
     }
     return true
   }
@@ -489,7 +489,7 @@ function updateLastSummarizedMessageIdIfSafe(messages: Message[]): void {
   if (!hasToolCallsInLastAssistantTurn(messages)) {
     const lastMessage = messages[messages.length - 1]
     if (lastMessage?.uuid) {
-      setLastSummarizedMessageId(lastMessage.uuid)
+      setLastSummarizedMessageId(lastMessage.uuid as string)
     }
   }
 }

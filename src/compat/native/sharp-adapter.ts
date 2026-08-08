@@ -1,4 +1,4 @@
-type SharpConstructor = typeof import('sharp')['default']
+type SharpConstructor = typeof import('sharp')
 let sharpModule: SharpConstructor | null | undefined = undefined
 
 async function getSharp(): Promise<SharpConstructor | null> {

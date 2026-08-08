@@ -1,4 +1,10 @@
-import type { TaskStateBase } from '../../Task.js'
+import type { Task, TaskStateBase } from '../../Task.js'
+
+export const LocalWorkflowTask: Task = {
+  name: 'LocalWorkflowTask',
+  type: 'local_workflow',
+  async kill() {},
+}
 
 export type LocalWorkflowTaskState = TaskStateBase & {
   type: 'local_workflow'

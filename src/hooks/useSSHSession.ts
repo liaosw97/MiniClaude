@@ -107,7 +107,8 @@ export function useSSHSession({
           behavior: 'ask',
           message:
             request.description ?? `${request.tool_name} requires permission`,
-          suggestions: request.permission_suggestions,
+          suggestions: request.permission_suggestions as unknown as
+            PermissionAskDecision['suggestions'],
           blockedPath: request.blocked_path,
         }
 
@@ -116,7 +117,7 @@ export function useSSHSession({
           tool,
           description:
             request.description ?? `${request.tool_name} requires permission`,
-          input: request.input,
+          input: request.input as Record<string, unknown>,
           toolUseContext: {} as ToolUseConfirm['toolUseContext'],
           toolUseID: request.tool_use_id,
           permissionResult,

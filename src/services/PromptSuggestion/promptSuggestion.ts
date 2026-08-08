@@ -334,7 +334,7 @@ export async function generateSuggestion(
   const firstAssistantMsg = result.messages.find(m => m.type === 'assistant')
   const generationRequestId =
     firstAssistantMsg?.type === 'assistant'
-      ? (firstAssistantMsg.requestId ?? null)
+      ? ((firstAssistantMsg.requestId as string | null) ?? null)
       : null
 
   for (const msg of result.messages) {

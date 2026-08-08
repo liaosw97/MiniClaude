@@ -29,7 +29,7 @@ export function renderDetail(sessionId: string): void {
 
   setSelectedSession(sessionId)
 
-  detail.style.display = 'block'
+  (detail as HTMLElement).style.display = 'block'
   detail.innerHTML = `
     <div class="detail-header">
       <button class="back-btn" id="detail-back">← Back</button>

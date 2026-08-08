@@ -6,4 +6,8 @@ export type EnvironmentResource = any
 export async function fetchEnvironments(): Promise<EnvironmentResource[]> {
   return []
 }
-export async function createDefaultCloudEnvironment(): Promise<EnvironmentResource | null> { return null }
+export async function createDefaultCloudEnvironment(
+  _environmentName?: string,
+): Promise<EnvironmentResource | null> {
+  return null
+}

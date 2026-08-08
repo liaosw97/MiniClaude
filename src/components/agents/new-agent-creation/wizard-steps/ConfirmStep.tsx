@@ -6,7 +6,10 @@ import { useKeybinding } from '../../../../keybindings/useKeybinding.js';
 import { isAutoMemoryEnabled } from '../../../../memdir/paths.js';
 import type { Tools } from '../../../../Tool.js';
 import { getMemoryScopeDisplay } from '../../../../tools/AgentTool/agentMemory.js';
-import type { AgentDefinition } from '../../../../tools/AgentTool/loadAgentsDir.js';
+import type {
+  AgentDefinition,
+  CustomAgentDefinition,
+} from '../../../../tools/AgentTool/loadAgentsDir.js';
 import { truncateToWidth } from '../../../../utils/format.js';
 import { getAgentModelDisplay } from '../../../../utils/model/agent.js';
 import { ConfigurableShortcutHint } from '../../../ConfigurableShortcutHint.js';
@@ -36,7 +39,7 @@ export function ConfirmStep(t0) {
   const {
     goBack,
     wizardData
-  } = useWizard();
+  } = useWizard<AgentWizardData>();
   let t1;
   if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
     t1 = {
@@ -67,7 +70,9 @@ export function ConfirmStep(t0) {
     t2 = $[3];
   }
   const handleKeyDown = t2;
-  const agent = wizardData.finalAgent;
+  const agent = wizardData.finalAgent as
+    | Omit<CustomAgentDefinition, 'location'>
+    | undefined;
   let T0;
   let T1;
   let t10;

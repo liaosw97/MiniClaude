@@ -48,8 +48,11 @@ export async function sendSandboxPermissionResponseViaMailbox(...args: any[]): P
 
 export type PermissionResponse = {
   requestId: string
-  decision: 'allow' | 'deny' | 'ask'
+  decision: 'approved' | 'denied'
+  timestamp?: string
   reason?: string
+  feedback?: string
   updatedInput?: Record<string, unknown>
+  permissionUpdates?: unknown[]
   [key: string]: unknown
 }

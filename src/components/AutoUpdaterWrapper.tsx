@@ -13,6 +13,11 @@ export type AutoUpdaterResult = {
 
 type Props = {
   isUpdating: boolean
+  onChangeIsUpdating: (isUpdating: boolean) => void
+  onAutoUpdaterResult: (autoUpdaterResult: AutoUpdaterResult) => void
+  autoUpdaterResult: AutoUpdaterResult | null
+  showSuccessMessage: boolean
+  verbose: boolean
   onUpdateResult?: (result: AutoUpdaterResult) => void
 }
 

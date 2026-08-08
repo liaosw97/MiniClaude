@@ -1,5 +1,8 @@
 import { getMainThreadAgentType } from '../bootstrap/state.js'
-import type { HookResultMessage } from '../types/message.js'
+import type {
+  HookResultMessage,
+  ProgressMessage,
+} from '../types/message.js'
 import { createAttachmentMessage } from './attachments.js'
 import { logForDebugging } from './debug.js'
 import { withDiagnosticsTiming } from './diagLogs.js'
@@ -139,7 +142,7 @@ export async function processSessionStartHooks(
     forceSyncExecution,
   )) {
     if (hookResult.message) {
-      hookMessages.push(hookResult.message)
+      hookMessages.push(hookResult.message as HookResultMessage)
     }
     if (
       hookResult.additionalContexts &&
@@ -207,7 +210,7 @@ export async function processSetupHooks(
     forceSyncExecution,
   )) {
     if (hookResult.message) {
-      hookMessages.push(hookResult.message)
+      hookMessages.push(hookResult.message as HookResultMessage)
     }
     if (
       hookResult.additionalContexts &&

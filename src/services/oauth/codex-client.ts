@@ -7,6 +7,8 @@ export type CodexTokens = {
   accountId?: string
 }
 
-export function runCodexOAuthFlow(): Promise<null> {
+export function runCodexOAuthFlow(
+  _onUrl?: (url: string) => void,
+): Promise<CodexTokens | null> {
   return Promise.resolve(null)
 }

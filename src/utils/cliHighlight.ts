@@ -18,7 +18,8 @@ export type CliHighlight = {
 // faulted in.
 let cliHighlightPromise: Promise<CliHighlight | null> | undefined
 
-let loadedGetLanguage: typeof import('highlight.js').getLanguage | undefined
+type HighlightJsModule = typeof import('highlight.js')
+let loadedGetLanguage: HighlightJsModule['default']['getLanguage'] | undefined
 
 async function loadCliHighlight(): Promise<CliHighlight | null> {
   try {

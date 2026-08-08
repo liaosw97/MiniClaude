@@ -266,6 +266,7 @@ export interface CompactMetadata {
     preservedSegment?: PreservedSegment;
     trigger?: 'manual' | 'auto';
     preTokens?: number;
+    preCompactDiscoveredTools?: string[];
     [key: string]: unknown;
 }
 
@@ -405,6 +406,7 @@ export interface AttributionSnapshotMessage extends SystemMessage {
 export interface GroupedToolUseMessage extends Omit<AssistantMessage, 'type'> {
     type: 'grouped_tool_use';
     messages: AssistantMessage[];
+    toolName?: string;
     toolUseID?: string;
     isGrouped?: boolean;
     /** Tool results (normalized user messages carrying tool_result content). */

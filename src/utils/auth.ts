@@ -919,7 +919,7 @@ export function getSubscriptionType(): SubscriptionType | null {
     return null
   }
 
-  return oauthTokens.subscriptionType ?? null
+  return (oauthTokens.subscriptionType as string | undefined) ?? null
 }
 
 export function isMaxSubscriber(): boolean {
@@ -954,7 +954,7 @@ export function getRateLimitTier(): string | null {
     return null
   }
 
-  return oauthTokens.rateLimitTier ?? null
+  return (oauthTokens.rateLimitTier as string | undefined) ?? null
 }
 
 export function getSubscriptionName(): string {

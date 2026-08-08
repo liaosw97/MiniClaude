@@ -553,7 +553,9 @@ export function buildMissedTaskNotification(missed: CronTask[]): string {
     // Use a fence one longer than any backtick run in the prompt so a
     // prompt containing ``` cannot close the fence early and un-wrap the
     // trailing text (CommonMark fence-matching rule).
-    const longestRun = (t.prompt.match(/`+/g) ?? []).reduce(
+    const matchResult = t.prompt.match(/`+/g)
+    const matches: string[] = matchResult ?? []
+    const longestRun = matches.reduce(
       (max, run) => Math.max(max, run.length),
       0,
     )

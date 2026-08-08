@@ -16,7 +16,7 @@ import { stripDisplayTags } from '../utils/displayTags.js';
 import { createUserMessage, extractTag, isEmptyMessageText, isSyntheticMessage, isToolUseResultMessage } from '../utils/messages.js';
 import { type OptionWithDescription, Select } from './CustomSelect/select.js';
 import { Spinner } from './Spinner.js';
-function isTextBlock(block: ContentBlockParam): block is TextBlockParam {
+function isTextBlock(block: { type?: string }): block is TextBlockParam {
   return block.type === 'text';
 }
 import * as path from 'path';
@@ -293,7 +293,7 @@ export function MessageSelector({
         if (userMessage.uuid !== currentUUID) {
           const canRestore = fileHistoryCanRestore(fileHistory, userMessage.uuid as UUID);
           const nextUserMessage = messageOptions.at(itemIndex + 1);
-          const diffStats_0 = canRestore ? computeDiffStatsBetweenMessages(messages, userMessage.uuid, nextUserMessage?.uuid !== currentUUID ? nextUserMessage?.uuid : undefined) : undefined;
+          const diffStats_0 = canRestore ? computeDiffStatsBetweenMessages(messages, userMessage.uuid as UUID, nextUserMessage?.uuid !== currentUUID ? (nextUserMessage?.uuid as UUID) : undefined) : undefined;
           if (diffStats_0 !== undefined) {
             setFileHistoryMetadata(prev_1 => ({
               ...prev_1,

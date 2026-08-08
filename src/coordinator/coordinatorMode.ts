@@ -17,6 +17,10 @@ export function matchSessionMode(_mode?: string): string | undefined {
   return undefined
 }
 
+export function getCoordinatorSystemPrompt(): string {
+  return ''
+}
+
 export function getCoordinatorUserContext(
   _mcpClients: ReadonlyArray<unknown>,
   _scratchpadDir?: string,

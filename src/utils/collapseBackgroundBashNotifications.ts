@@ -15,7 +15,9 @@ function isCompletedBackgroundBash(
   msg: RenderableMessage,
 ): msg is NormalizedUserMessage {
   if (msg.type !== 'user') return false
-  const content = msg.message.content[0]
+  const content = msg.message.content[0] as
+    | { type?: string; text?: string }
+    | undefined
   if (content?.type !== 'text') return false
   if (!content.text.includes(`<${TASK_NOTIFICATION_TAG}`)) return false
   // Only collapse successful completions — failed/killed stay visible individually.

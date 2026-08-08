@@ -64,6 +64,15 @@ export type NotebookErrorOutput = {
     traceback?: string[];
 };
 
+/** Raw output of a single cell (alias for readability in utils/notebook.ts). */
+export type NotebookCellOutput = NotebookOutput;
+
+/** Extracted image from notebook cell output (used by cellOutputToToolResult). */
+export type NotebookOutputImage = {
+    image_data: string;
+    media_type: 'image/png' | 'image/jpeg';
+};
+
 /** Processed cell representation used for tool results (from utils/notebook.ts). */
 export type NotebookCellSource = {
     cellType: 'code' | 'markdown' | 'raw';

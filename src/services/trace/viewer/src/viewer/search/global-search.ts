@@ -218,7 +218,7 @@ export function openGlobalSearch(): void {
   const input = $('#global-search-input') as HTMLInputElement | null
 
   if (overlay) {
-    overlay.style.display = 'block'
+    (overlay as HTMLElement).style.display = 'block'
   }
 
   if (input) {
@@ -236,7 +236,7 @@ export function closeGlobalSearch(): void {
   const overlay = $('#global-search-overlay')
 
   if (overlay) {
-    overlay.style.display = 'none'
+    (overlay as HTMLElement).style.display = 'none'
   }
 
   clearGlobalSearch()

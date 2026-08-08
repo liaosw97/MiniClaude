@@ -108,7 +108,9 @@ export async function getAnthropicClient({
   // shim 完全替代 buildFetch —— CCH 签名 / CLIENT_REQUEST_ID 注入仅 first-party 路径生效。
   const resolvedFetch =
     getCurrentAdapter().protocolType !== 'anthropic'
-      ? createOpenAIFetchAdapter({ fetchOverride: fetchOverride ?? undefined })
+      ? createOpenAIFetchAdapter({
+          fetchOverride: (fetchOverride ?? undefined) as typeof fetch,
+        })
       : buildFetch(fetchOverride, source)
 
   const ARGS = {
@@ -120,7 +122,7 @@ export async function getAnthropicClient({
       forAnthropicAPI: true,
     }) as ClientOptions['fetchOptions'],
     ...(resolvedFetch && {
-      fetch: resolvedFetch,
+      fetch: resolvedFetch as typeof fetch,
     }),
   }
   // ── Codex (OpenAI) provider via fetch adapter ─────────────────────

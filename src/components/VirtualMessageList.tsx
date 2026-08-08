@@ -16,7 +16,7 @@ const HEADROOM = 3;
 import { logForDebugging } from '../utils/debug.js';
 import { sleep } from '../utils/sleep.js';
 import { renderableSearchText } from '../utils/transcriptSearch.js';
-import { isNavigableMessage, type MessageActionsNav, type MessageActionsState, type NavigableMessage, stripSystemReminders, toolCallOf } from './messageActions.js';
+import { isNavigableMessage, type MessageActionsNav, type MessageActionsState, type NavigableMessage, type NavigableType, stripSystemReminders, toolCallOf } from './messageActions.js';
 
 // Fallback extractor: lower + cache here for callers without the
 // Messages.tsx tool-lookup path (tests, static contexts). Messages.tsx
@@ -146,7 +146,9 @@ function computeStickyPromptText(msg: RenderableMessage): string | null {
   let raw: string | null = null;
   if (msg.type === 'user') {
     if (msg.isMeta || msg.isVisibleInTranscriptOnly) return null;
-    const block = msg.message.content[0];
+    const block = msg.message.content[0] as
+      | { type?: string; text?: string }
+      | undefined;
     if (block?.type !== 'text') return null;
     raw = block.text;
   } else if (msg.type === 'attachment' && msg.attachment.type === 'queued_command' && msg.attachment.commandMode !== 'task-notification' && !msg.attachment.isMeta) {
@@ -344,8 +346,8 @@ export function VirtualMessageList({
   }, [getItemHeight, messages]);
   useImperativeHandle(cursorNavRef, (): MessageActionsNav => {
     const select = (m: NavigableMessage) => setCursor?.({
-      uuid: m.uuid,
-      msgType: m.type,
+      uuid: m.uuid as string,
+      msgType: m.type as NavigableType,
       expanded: false,
       toolName: toolCallOf(m)?.name
     });

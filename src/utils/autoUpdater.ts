@@ -25,11 +25,11 @@ export async function getLatestVersionFromGcs(): Promise<string | null> {
   return null
 }
 
-export function getMaxVersion(current: string, latest: string | null): string {
-  return current
+export async function getMaxVersion(): Promise<string | undefined> {
+  return undefined
 }
 
-export function getMaxVersionMessage(current: string, latest: string | null): string | null {
+export function getMaxVersionMessage(): string | null {
   return null
 }
 

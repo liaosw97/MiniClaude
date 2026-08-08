@@ -351,7 +351,7 @@ export function initExtractMemories(): void {
       )
       const lastMessage = messages.at(-1)
       if (lastMessage?.uuid) {
-        lastMemoryMessageUuid = lastMessage.uuid
+        lastMemoryMessageUuid = lastMessage.uuid as string
       }
       logEvent('tengu_extract_memories_skipped_direct_write', {
         message_count: newMessageCount,
@@ -431,7 +431,7 @@ export function initExtractMemories(): void {
       // reconsidered on the next extraction.
       const lastMessage = messages.at(-1)
       if (lastMessage?.uuid) {
-        lastMemoryMessageUuid = lastMessage.uuid
+        lastMemoryMessageUuid = lastMessage.uuid as string
       }
 
       const writtenPaths = extractWrittenPaths(result.messages)

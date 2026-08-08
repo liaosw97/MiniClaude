@@ -1,5 +1,16 @@
 // Stub file - Assistant command has been removed
 
+import type { FC } from 'react'
+
+export const NewInstallWizard = null as unknown as FC<{
+  defaultDir: string
+  onInstalled: (dir: string) => void
+  onCancel: () => void
+  onError: (message: string) => void
+}>
+
+export const computeDefaultInstallDir = async (): Promise<string> => ''
+
 export default {
   type: 'local-jsx' as const,
   name: 'assistant',

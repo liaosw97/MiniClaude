@@ -440,7 +440,7 @@ export const BRIDGE_SAFE_COMMANDS: Set<Command> = new Set(
     compact, // Shrink context — useful mid-session from a phone
     clear, // Wipe transcript
     files, // List tracked files
-  ].filter((c): c is Command => c !== null),
+  ].filter(c => c !== null) as Command[],
 )
 
 /**

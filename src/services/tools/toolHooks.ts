@@ -484,7 +484,14 @@ export async function* runPreToolUseHooks(
     )) {
       try {
         if (result.message) {
-          yield { type: 'message', message: { message: result.message } }
+          yield {
+            type: 'message',
+            message: {
+              message: result.message as
+                | AttachmentMessage
+                | ProgressMessage<HookProgress>,
+            },
+          }
         }
         if (result.blockingError) {
           const denialMessage = getPreToolHookBlockingMessage(

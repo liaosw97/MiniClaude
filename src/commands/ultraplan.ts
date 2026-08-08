@@ -13,5 +13,8 @@ export default {
   type: 'local-jsx',
   name: 'ultraplan',
   description: '',
-  load: () => Promise.resolve({ default: null }),
+  load: () =>
+    Promise.resolve({
+      call: async () => null,
+    }),
 } satisfies import("../commands.js").Command

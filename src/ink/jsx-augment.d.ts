@@ -21,6 +21,13 @@ declare module 'react' {
         rawWidth?: number
         rawHeight?: number
       }
+      'ink-box': {
+        children?: React.ReactNode
+        style?: unknown
+        ref?: unknown
+        stickyScroll?: boolean
+        [key: string]: unknown
+      }
     }
   }
 }

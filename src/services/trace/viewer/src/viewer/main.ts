@@ -123,7 +123,7 @@ function initCommonUi(): void {
   initI18n(i18nData)
   if (isI18nEmpty()) {
     const langSelect = document.getElementById('lang-select')
-    if (langSelect) langSelect.style.display = 'none'
+    if (langSelect) (langSelect as HTMLElement).style.display = 'none'
   } else {
     renderLangSelect('lang-select')
   }
@@ -253,8 +253,8 @@ function updateLiveStatus(status: SSEStatus): void {
 function showMainArea(): void {
   const mainArea = $('#main-area')
   const dropZone = $('#drop-zone')
-  if (mainArea) mainArea.style.display = 'flex'
-  if (dropZone) dropZone.style.display = 'none'
+  if (mainArea) (mainArea as HTMLElement).style.display = 'flex'
+  if (dropZone) (dropZone as HTMLElement).style.display = 'none'
 }
 
 /**

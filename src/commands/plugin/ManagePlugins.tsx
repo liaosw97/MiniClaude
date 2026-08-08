@@ -976,8 +976,8 @@ export function ManagePlugins({
             id: failedItem.id,
             name: failedItem.name,
             marketplace: failedItem.marketplace,
-            errors: failedItem.errors,
-            scope: failedItem.scope
+            errors: (failedItem.errors ?? []) as PluginError[],
+            scope: failedItem.scope as PersistablePluginScope
           }
         });
         hasAutoNavigated.current = true;
@@ -1165,9 +1165,9 @@ export function ManagePlugins({
       const mergedSettings_0 = getSettings_DEPRECATED();
       const currentPending = pendingToggles.get(pluginId_4);
       const isEnabled_0 = mergedSettings_0?.enabledPlugins?.[pluginId_4] !== false;
-      const pluginScope_0 = item_7.scope;
+      const pluginScope_0 = item_7.scope as string;
       const isBuiltin_0 = pluginScope_0 === 'builtin';
-      if (isBuiltin_0 || isInstallableScope(pluginScope_0)) {
+      if (isBuiltin_0 || isInstallableScope(pluginScope_0 as PersistablePluginScope)) {
         const newPending = new Map(pendingToggles);
         // Omit scope — see handleSingleOperation's enable/disable comment.
         if (currentPending) {
@@ -1228,7 +1228,7 @@ export function ManagePlugins({
           marketplace: item_8.marketplace,
           reason: item_8.reason,
           text: item_8.text,
-          flaggedAt: item_8.flaggedAt
+          flaggedAt: item_8.flaggedAt as string
         }
       });
       setProcessError(null);
@@ -1239,8 +1239,8 @@ export function ManagePlugins({
           id: item_8.id,
           name: item_8.name,
           marketplace: item_8.marketplace,
-          errors: item_8.errors,
-          scope: item_8.scope
+          errors: (item_8.errors ?? []) as PluginError[],
+          scope: item_8.scope as PersistablePluginScope
         }
       });
       setDetailsMenuIndex(0);
@@ -1248,7 +1248,7 @@ export function ManagePlugins({
     } else if (item_8?.type === 'mcp') {
       setViewState({
         type: 'mcp-detail',
-        client: item_8.client
+        client: item_8.client as MCPServerConnection
       });
       setProcessError(null);
     }

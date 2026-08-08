@@ -8,11 +8,14 @@ export function shouldProcessRateLimits(_isSubscriber: boolean): boolean {
   return false
 }
 
-export function checkMockRateLimitError(): null {
+export function checkMockRateLimitError(
+  _model?: string,
+  _wasFastModeActive?: boolean,
+): null {
   return null
 }
 
-export function isMockRateLimitError(): boolean {
+export function isMockRateLimitError(_error?: unknown): boolean {
   return false
 }
 

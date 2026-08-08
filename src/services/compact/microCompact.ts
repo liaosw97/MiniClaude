@@ -1,5 +1,5 @@
 import { feature } from 'bun:bundle'
-import type { ToolResultBlockParam } from '@anthropic-ai/sdk/resources/index.mjs'
+import type { BetaToolResultBlockParam } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
 import type { QuerySource } from '../../constants/querySource.js'
 import type { ToolUseContext } from '../../Tool.js'
 import { FILE_EDIT_TOOL_NAME } from '../../tools/FileEditTool/constants.js'
@@ -135,7 +135,7 @@ export function resetMicrocompactState(): void {
 }
 
 // Helper to calculate tool result tokens
-function calculateToolResultTokens(block: ToolResultBlockParam): number {
+function calculateToolResultTokens(block: BetaToolResultBlockParam): number {
   if (!block.content) {
     return 0
   }
@@ -488,7 +488,7 @@ function maybeTimeBasedMicrocompact(
     return {
       ...message,
       message: { ...message.message, content: newContent },
-    }
+    } as Message
   })
 
   if (tokensSaved === 0) {

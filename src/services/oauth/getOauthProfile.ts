@@ -6,6 +6,8 @@ export type OAuthProfile = {
     email?: string
     display_name?: string
     created_at?: string
+    has_claude_max?: boolean
+    has_claude_pro?: boolean
   }
   organization: {
     uuid: string
@@ -21,6 +23,6 @@ export function getOauthProfileFromOauthToken(
   return Promise.resolve(null)
 }
 
-export function getOauthProfileFromApiKey(): Promise<null> {
+export function getOauthProfileFromApiKey(): Promise<OAuthProfile | null> {
   return Promise.resolve(null)
 }

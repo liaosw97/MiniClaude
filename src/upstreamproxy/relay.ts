@@ -40,11 +40,12 @@ type WebSocketLike = Pick<
   | 'onmessage'
   | 'onerror'
   | 'onclose'
-  | 'send'
   | 'close'
   | 'readyState'
   | 'binaryType'
->
+> & {
+  send(data: string | ArrayBufferLike | Blob | ArrayBufferView): void
+}
 
 // Envoy per-request buffer cap. Week-1 Datadog payloads won't hit this, but
 // design for it so git-push doesn't need a relay rewrite.

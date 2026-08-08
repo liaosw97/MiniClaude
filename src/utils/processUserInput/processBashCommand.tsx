@@ -5,7 +5,11 @@ import { BashModeProgress } from 'src/components/BashModeProgress.js';
 import type { SetToolJSXFn } from 'src/Tool.js';
 import { BashTool } from 'src/tools/BashTool/BashTool.js';
 import type { AttachmentMessage, SystemMessage, UserMessage } from 'src/types/message.js';
-import type { ShellProgress } from 'src/types/tools.js';
+import type {
+  BashProgress,
+  PowerShellProgress,
+  ShellProgress,
+} from 'src/types/tools.js';
 import { logEvent } from '../../services/analytics/index.js';
 import { errorMessage, ShellError } from '../errors.js';
 import { createSyntheticUserCaveatMessage, createUserInterruptionMessage, createUserMessage, prepareUserContent } from '../messages.js';
@@ -53,7 +57,7 @@ export async function processBashCommand(inputString: string, precedingInputBloc
 
     // Progress UI — shared across both shell backends (both emit ShellProgress)
     const onProgress = (progress: {
-      data: ShellProgress;
+      data: ShellProgress | BashProgress | PowerShellProgress;
     }) => {
       setToolJSX({
         jsx: <>

@@ -20,6 +20,7 @@ export function getFeatureValue_DEPRECATED<T>(
 export function getFeatureValue_CACHED_WITH_REFRESH<T>(
   _featureName: string,
   defaultValue: T,
+  _refreshMs?: number,
 ): T {
   return defaultValue
 }

@@ -309,7 +309,12 @@ export function roughTokenCountEstimationForMessage(message: {
     const userMessages = normalizeAttachmentForAPI(message.attachment)
     let total = 0
     for (const userMsg of userMessages) {
-      total += roughTokenCountEstimationForContent(userMsg.message.content)
+      total += roughTokenCountEstimationForContent(
+        userMsg.message.content as
+          | string
+          | Anthropic.ContentBlock[]
+          | Anthropic.ContentBlockParam[],
+      )
     }
     return total
   }
@@ -360,7 +365,12 @@ function roughTokenCountEstimationForBlock(
     return 2000
   }
   if (block.type === 'tool_result') {
-    return roughTokenCountEstimationForContent(block.content)
+    return roughTokenCountEstimationForContent(
+      block.content as
+        | string
+        | Anthropic.ContentBlock[]
+        | Anthropic.ContentBlockParam[],
+    )
   }
   if (block.type === 'tool_use') {
     // input is the JSON the model generated — arbitrarily large (bash

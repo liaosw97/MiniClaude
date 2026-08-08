@@ -31,7 +31,11 @@ export function createComputerUseMcpServer(
   }
 }
 
-export function bindSessionContext() {
+export function bindSessionContext(
+  _hostAdapter?: unknown,
+  _coordinateMode?: unknown,
+  _ctx?: unknown,
+) {
   return async () => ({
     is_error: true,
     content: [

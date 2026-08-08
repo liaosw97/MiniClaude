@@ -151,7 +151,12 @@ export function ExitPlanModePermissionRequest({
   const options = useMemo(() => buildPlanApprovalOptions({
     showClearContext,
     showUltraplan,
-    usedPercent: showClearContext ? getContextUsedPercent(usage, mode) : null,
+    usedPercent: showClearContext
+      ? getContextUsedPercent(
+          usage as { input_tokens: number },
+          mode,
+        )
+      : null,
     isAutoModeAvailable,
     isBypassPermissionsModeAvailable,
     onFeedbackChange: setPlanFeedback

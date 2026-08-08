@@ -151,10 +151,10 @@ export async function clearConversation({
               }
             }
             if ('abortController' in task) {
-              task.abortController?.abort()
+              ;(task.abortController as { abort(): void } | undefined)?.abort()
             }
             if ('unregisterCleanup' in task) {
-              task.unregisterCleanup?.()
+              ;(task.unregisterCleanup as (() => void) | undefined)?.()
             }
           }
         } catch (error) {

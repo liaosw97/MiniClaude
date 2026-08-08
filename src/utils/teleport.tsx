@@ -26,7 +26,7 @@ export async function teleportResumeCodeSession(...args: any[]): Promise<any> {
 
 export async function checkOutTeleportedSessionBranch(
   ...args: any[]
-): Promise<{ branchError?: string }> {
+): Promise<{ branchName?: string; branchError?: string }> {
   throw new Error('Teleport functionality has been removed')
 }
 

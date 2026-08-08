@@ -250,7 +250,7 @@ function processResponse(response: PermissionResponse): boolean {
     const updatedInput = response.updatedInput
     callback.onAllow(updatedInput, permissionUpdates)
   } else {
-    callback.onReject(response.feedback)
+    callback.onReject(response.feedback as string | undefined)
   }
 
   return true

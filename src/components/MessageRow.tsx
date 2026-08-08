@@ -73,7 +73,7 @@ export function hasContentAfterIndex(messages: RenderableMessage[], index: numbe
     }
     // Tool results arrive while the collapsed group is still being built
     if (msg?.type === 'user') {
-      const content = msg.message.content[0];
+      const content = msg.message.content[0] as { type?: string } | undefined;
       if (content?.type === 'tool_result') {
         continue;
       }
@@ -81,7 +81,11 @@ export function hasContentAfterIndex(messages: RenderableMessage[], index: numbe
     // Collapsible grouped_tool_use messages arrive transiently before being
     // merged into the current collapsed group on the next render cycle
     if (msg?.type === 'grouped_tool_use') {
-      const firstInput = msg.messages[0]?.message.content[0]?.input;
+      const firstInput = (
+        msg.messages[0]?.message.content[0] as
+          | { input?: unknown }
+          | undefined
+      )?.input;
       if (getToolSearchOrReadInfo(msg.toolName, firstInput, tools).isCollapsible) {
         continue;
       }

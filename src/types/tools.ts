@@ -104,7 +104,6 @@ export type ToolProgressData =
     | SdkWorkflowProgress
     | REPLToolProgress;
 
-export type REPLToolProgress = ToolProgressData;
 export type TaskOutputProgress = ToolProgressData;
 
 export type AgentToolProgress = ToolProgressData & {

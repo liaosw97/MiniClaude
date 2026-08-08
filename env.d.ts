@@ -6,6 +6,8 @@ declare const MACRO: {
   FEEDBACK_CHANNEL?: string
   ISSUES_EXPLAINER?: string
   VERSION_CHANGELOG?: string
+  VIEWER_HTML?: string
+  DASHBOARD_HTML?: string
 }
 
 declare module '*.node' {

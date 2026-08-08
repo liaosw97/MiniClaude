@@ -196,7 +196,8 @@ export function Feedback({
 
     // Extract last assistant message ID from messages array
     const lastAssistantMessage = getLastAssistantMessage(messages);
-    const lastAssistantMessageId = lastAssistantMessage?.requestId ?? null;
+    const lastAssistantMessageId =
+      (lastAssistantMessage?.requestId as string | null | undefined) ?? null;
     const [diskTranscripts, rawTranscriptJsonl] = await Promise.all([loadAllSubagentTranscriptsFromDisk(), loadRawTranscriptJsonl()]);
     const teammateTranscripts = extractTeammateTranscriptsFromTasks(backgroundTasks);
     const subagentTranscripts = {

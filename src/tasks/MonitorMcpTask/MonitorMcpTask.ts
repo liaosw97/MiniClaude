@@ -1,4 +1,10 @@
-import type { TaskStateBase } from '../../Task.js'
+import type { Task, TaskStateBase } from '../../Task.js'
+
+export const MonitorMcpTask: Task = {
+  name: 'MonitorMcpTask',
+  type: 'monitor_mcp',
+  async kill() {},
+}
 
 export type MonitorMcpTaskState = TaskStateBase & {
   type: 'monitor_mcp'

@@ -67,7 +67,9 @@ function processOutput(output: NotebookCellOutput) {
     case 'display_data':
       return {
         output_type: output.output_type,
-        text: processOutputText(output.data?.['text/plain']),
+        text: processOutputText(
+          output.data?.['text/plain'] as string | string[] | undefined,
+        ),
         image: output.data && extractImage(output.data),
       }
     case 'error':
@@ -144,7 +146,11 @@ function cellOutputToToolResult(output: NotebookCellSourceOutput) {
       type: 'image',
       source: {
         data: output.image.image_data,
-        media_type: output.image.media_type,
+        media_type: output.image.media_type as
+          | 'image/png'
+          | 'image/jpeg'
+          | 'image/gif'
+          | 'image/webp',
         type: 'base64',
       },
     })

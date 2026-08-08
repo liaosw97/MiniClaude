@@ -1,5 +1,8 @@
-import type { BetaToolUseBlock } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
-import type { ToolResultBlockParam } from '@anthropic-ai/sdk/resources/messages/messages.mjs'
+import type {
+  BetaContentBlockParam,
+  BetaToolResultBlockParam,
+  BetaToolUseBlock,
+} from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
 import type { Tools } from '../Tool.js'
 import type {
   GroupedToolUseMessage,
@@ -105,12 +108,15 @@ export function applyGrouping(
 
   for (const msg of messages) {
     if (msg.type === 'user') {
-      for (const content of msg.message.content) {
+      for (const content of msg.message.content as BetaContentBlockParam[]) {
         if (
           content.type === 'tool_result' &&
           groupedToolUseIds.has(content.tool_use_id)
         ) {
-          resultsByToolUseId.set(content.tool_use_id, msg)
+          resultsByToolUseId.set(
+            content.tool_use_id,
+            msg as NormalizedUserMessage,
+          )
         }
       }
     }
@@ -163,8 +169,8 @@ export function applyGrouping(
 
     // Skip user messages whose tool_results are all grouped
     if (msg.type === 'user') {
-      const toolResults = msg.message.content.filter(
-        (c): c is ToolResultBlockParam => c.type === 'tool_result',
+      const toolResults = (msg.message.content as BetaContentBlockParam[]).filter(
+        (c): c is BetaToolResultBlockParam => c.type === 'tool_result',
       )
       if (toolResults.length > 0) {
         const allGrouped = toolResults.every(tr =>

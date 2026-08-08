@@ -86,14 +86,14 @@ export function registerTask(task: TaskState, setAppState: SetAppState): void {
     // in messages and isn't on disk yet).
     const merged =
       existing && 'retain' in existing
-        ? {
+        ? ({
             ...task,
             retain: existing.retain,
             startTime: existing.startTime,
             messages: existing.messages,
             diskLoaded: existing.diskLoaded,
             pendingMessages: existing.pendingMessages,
-          }
+          } as TaskState)
         : task
     return { ...prev, tasks: { ...prev.tasks, [task.id]: merged } }
   })
@@ -135,7 +135,10 @@ export function evictTerminalTask(
     // 'retain' in task narrows to LocalAgentTaskState (the only type with
     // that field); evictAfter is optional so 'evictAfter' in task would
     // miss tasks that haven't had it set yet.
-    if ('retain' in task && (task.evictAfter ?? Infinity) > Date.now()) {
+    if (
+      'retain' in task &&
+      ((task.evictAfter as number | undefined) ?? Infinity) > Date.now()
+    ) {
       return prev
     }
     const { [taskId]: _, ...remainingTasks } = prev.tasks
@@ -238,7 +241,10 @@ export function applyTaskOffsetsAndEvictions(
       if (!fresh || !isTerminalTaskStatus(fresh.status) || !fresh.notified) {
         continue
       }
-      if ('retain' in fresh && (fresh.evictAfter ?? Infinity) > Date.now()) {
+      if (
+        'retain' in fresh &&
+        ((fresh.evictAfter as number | undefined) ?? Infinity) > Date.now()
+      ) {
         continue
       }
       delete newTasks[id]

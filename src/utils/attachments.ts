@@ -997,9 +997,9 @@ export async function getAttachments(
   clearTimeout(timeoutId)
   // Defensive: a getter leaking [undefined] crashes .map(a => a.type) below.
   return [
-    ...userAttachmentResults.flat(),
-    ...threadAttachmentResults.flat(),
-    ...mainThreadAttachmentResults.flat(),
+    ...(userAttachmentResults.flat() as Attachment[]),
+    ...(threadAttachmentResults.flat() as Attachment[]),
+    ...(mainThreadAttachmentResults.flat() as Attachment[]),
   ].filter(a => a !== undefined && a !== null)
 }
 
@@ -2777,7 +2777,8 @@ export function extractAtMentionedFiles(content: string): string[] {
   }
 
   // Extract regular mentions
-  const regularMatchArray = content.match(regularAtMentionRegex) || []
+  const regularMatchArray: string[] =
+    content.match(regularAtMentionRegex) ?? []
   regularMatchArray.forEach(match => {
     const filename = match.slice(match.indexOf('@') + 1)
     // Don't include if it starts with a quote (already handled as quoted)

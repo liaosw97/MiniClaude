@@ -9,11 +9,14 @@ export function getRateLimitErrorMessage(
   return null
 }
 
-export function getRateLimitWarning(): string | null {
+export function getRateLimitWarning(
+  _claudeAiLimits?: unknown,
+  _model?: string,
+): string | null {
   return null
 }
 
-export function getUsingOverageText(): string {
+export function getUsingOverageText(_claudeAiLimits?: unknown): string {
   return ''
 }
 
