@@ -1,4 +1,5 @@
 // biome-ignore-all assist/source/organizeImports: ANT-ONLY import markers must not be reordered
+import type { UUID } from 'crypto'
 import type {
   ToolResultBlockParam,
   ToolUseBlock,
@@ -141,7 +142,7 @@ function* yieldMissingToolResultBlocks(
           },
         ],
         toolUseResult: errorMessage,
-        sourceToolAssistantUUID: assistantMessage.uuid,
+        sourceToolAssistantUUID: assistantMessage.uuid as UUID,
       })
     }
   }
@@ -596,7 +597,7 @@ async function* queryLoop(
           toolUseContext.agentId ?? config.sessionId,
           undefined,
           {},
-          dumpPromptsFetch
+          dumpPromptsFetch as typeof globalThis.fetch
         )
       : undefined
 

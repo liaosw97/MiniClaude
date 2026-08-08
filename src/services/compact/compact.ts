@@ -1008,9 +1008,9 @@ export async function partialCompactConversation(
     // a logicalParentUuid pointing at one. Both directions skip them.
     const lastPreCompactUuid =
       direction === 'up_to'
-        ? allMessages.slice(0, pivotIndex).findLast(m => m.type !== 'progress')
-            ?.uuid
-        : messagesToKeep.at(-1)?.uuid
+        ? (allMessages.slice(0, pivotIndex).findLast(m => m.type !== 'progress')
+            ?.uuid as UUID | undefined)
+        : (messagesToKeep.at(-1)?.uuid as UUID | undefined)
     const boundaryMarker = createCompactBoundaryMessage(
       'manual',
       preCompactTokenCount ?? 0,
@@ -1077,8 +1077,8 @@ export async function partialCompactConversation(
     // 'from': prefix-preserving → boundary; 'up_to': suffix → last summary
     const anchorUuid =
       direction === 'up_to'
-        ? (summaryMessages.at(-1)?.uuid ?? boundaryMarker.uuid)
-        : boundaryMarker.uuid
+        ? ((summaryMessages.at(-1)?.uuid ?? boundaryMarker.uuid) as UUID)
+        : (boundaryMarker.uuid as UUID)
     return {
       boundaryMarker: annotateBoundaryWithPreservedSegment(
         boundaryMarker,
@@ -1327,7 +1327,7 @@ async function streamCompactSummary({
       const streamIter = streamingGen[Symbol.asyncIterator]()
       let next = await streamIter.next()
 
-      while (!next.done) {
+      while (next.done === false) {
         const event = next.value
 
         if (

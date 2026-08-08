@@ -201,8 +201,8 @@ export async function* handleStopHooks(
       if (result.message) {
         yield result.message
         // Track toolUseID from progress messages and count hooks
-        if (result.message.type === 'progress' && result.message.toolUseID) {
-          stopHookToolUseID = result.message.toolUseID
+        if (result.message.type === 'progress' && (result.message as { toolUseID?: string }).toolUseID) {
+          stopHookToolUseID = (result.message as { toolUseID?: string }).toolUseID as string
           hookCount++
           // Extract hook command and prompt text from progress data
           const progressData = result.message.data as HookProgress
@@ -366,9 +366,9 @@ export async function* handleStopHooks(
           if (result.message) {
             if (
               result.message.type === 'progress' &&
-              result.message.toolUseID
+              (result.message as { toolUseID?: string }).toolUseID
             ) {
-              teammateHookToolUseID = result.message.toolUseID
+              teammateHookToolUseID = (result.message as { toolUseID?: string }).toolUseID as string
             }
             yield result.message
           }
@@ -409,8 +409,8 @@ export async function* handleStopHooks(
 
       for await (const result of teammateIdleGenerator) {
         if (result.message) {
-          if (result.message.type === 'progress' && result.message.toolUseID) {
-            teammateHookToolUseID = result.message.toolUseID
+          if (result.message.type === 'progress' && (result.message as { toolUseID?: string }).toolUseID) {
+            teammateHookToolUseID = (result.message as { toolUseID?: string }).toolUseID as string
           }
           yield result.message
         }
