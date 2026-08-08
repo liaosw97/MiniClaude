@@ -69,7 +69,7 @@ export function analyzeContext(messages: Message[]): TokenStats {
     } else {
       content.forEach(block =>
         processBlock(
-          block,
+          block as ContentBlockParam | BetaContentBlock | ContentBlock,
           msg,
           stats,
           toolIdsToToolNames,

@@ -890,7 +890,11 @@ async function approximateMessageTokens(
     if (msg.type === 'assistant') {
       processAssistantMessage(msg, breakdown)
     } else if (msg.type === 'user') {
-      processUserMessage(msg, breakdown, toolUseIdToName)
+      processUserMessage(
+        msg as UserMessage | NormalizedUserMessage,
+        breakdown,
+        toolUseIdToName,
+      )
     } else if (msg.type === 'attachment') {
       processAttachment(msg, breakdown)
     }

@@ -101,7 +101,7 @@ export class ExitPlanModeScanner {
   ingest(newEvents: SDKMessage[]): ScanResult {
     for (const m of newEvents) {
       if (m.type === 'assistant') {
-        for (const block of m.message.content) {
+        for (const block of m.message.content as Array<{ type: string }>) {
           if (block.type !== 'tool_use') continue
           const tu = block as ToolUseBlock
           if (tu.name === EXIT_PLAN_MODE_V2_TOOL_NAME) {
@@ -109,11 +109,17 @@ export class ExitPlanModeScanner {
           }
         }
       } else if (m.type === 'user') {
-        const content = m.message.content
+        const content = m.message.content as unknown
         if (!Array.isArray(content)) continue
-        for (const block of content) {
-          if (block.type === 'tool_result') {
-            this.results.set(block.tool_use_id, block)
+        for (const block of content as Array<{
+          type: string
+          tool_use_id?: string
+        }>) {
+          if (block.type === 'tool_result' && block.tool_use_id) {
+            this.results.set(
+              block.tool_use_id,
+              block as unknown as ToolResultBlockParam,
+            )
           }
         }
       } else if (m.type === 'result' && m.subtype !== 'success') {

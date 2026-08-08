@@ -77,8 +77,7 @@ export interface SdkWorkflowProgress {
     type: 'sdk_workflow_progress';
     status: string;
     message?: string;
-    progress?: number;
-    total?: number;
+    progress?: number;    total?: number;
 }
 
 /**
@@ -93,6 +92,12 @@ export interface REPLToolProgress {
     toolName: string;
 }
 
+export interface TaskWaitingProgress {
+    type: 'waiting_for_task';
+    taskDescription: string;
+    taskType: string;
+}
+
 export type ToolProgressData =
     | BashProgress
     | PowerShellProgress
@@ -102,6 +107,7 @@ export type ToolProgressData =
     | SkillToolProgress
     | MCPProgress
     | SdkWorkflowProgress
+    | TaskWaitingProgress
     | REPLToolProgress;
 
 export type TaskOutputProgress = ToolProgressData;

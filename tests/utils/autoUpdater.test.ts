@@ -21,9 +21,8 @@ describe('autoUpdater (stub)', () => {
     expect(await getLatestVersionFromGcs()).toBeNull()
   })
 
-  it('getMaxVersion → 返回 current', () => {
-    expect(getMaxVersion('1.0.0', '2.0.0')).toBe('1.0.0')
-    expect(getMaxVersion('1.0.0', null)).toBe('1.0.0')
+  it('getMaxVersion → undefined (kill-switch 未配置)', async () => {
+    expect(await getMaxVersion()).toBeUndefined()
   })
 
   it('getMaxVersionMessage → null', () => {

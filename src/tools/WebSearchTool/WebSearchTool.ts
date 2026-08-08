@@ -274,7 +274,7 @@ export const WebSearchTool = buildTool({
 
     for await (const event of queryStream) {
       if (event.type === 'assistant') {
-        allContentBlocks.push(...event.message.content)
+        allContentBlocks.push(...(event.message.content as BetaContentBlock[]))
         continue
       }
 

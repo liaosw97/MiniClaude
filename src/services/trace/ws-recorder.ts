@@ -80,7 +80,7 @@ export function wrapWebSocket(ws: WebSocket | null, _url?: string): WebSocket | 
   if (!ws || typeof ws.send !== 'function') return null
 
   const originalSend = ws.send.bind(ws)
-  ws.send = function (data: string | ArrayBuffer | ArrayBufferView): void {
+  ws.send = function (data: string | Blob | BufferSource): void {
     const str = typeof data === 'string' ? data : '[binary]'
     recordMessage('sent', str)
     return originalSend(data)

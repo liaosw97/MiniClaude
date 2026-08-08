@@ -87,7 +87,6 @@ async function buildJs(entrypoint: string): Promise<string> {
     target: 'browser',
     format: 'esm',
     minify: false,
-    bundle: true,
   })
 
   if (!result.success) {

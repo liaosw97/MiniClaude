@@ -29,7 +29,8 @@ export function renderDetail(sessionId: string): void {
 
   setSelectedSession(sessionId)
 
-  (detail as HTMLElement).style.display = 'block'
+  const detailEl = detail as HTMLElement
+  detailEl.style.display = 'block'
   detail.innerHTML = `
     <div class="detail-header">
       <button class="back-btn" id="detail-back">← Back</button>
@@ -71,7 +72,7 @@ export function renderDetail(sessionId: string): void {
 export function clearDetail(): void {
   const detail = $('#detail')
   if (detail) {
-    detail.style.display = 'none'
+    ;(detail as HTMLElement).style.display = 'none'
     detail.innerHTML = ''
   }
 }

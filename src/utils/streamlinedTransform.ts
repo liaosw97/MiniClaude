@@ -141,7 +141,7 @@ export function createStreamlinedTransformer(): (
         const content = (message as { message?: { content?: unknown } })
           .message?.content as unknown[] | undefined
         const text = Array.isArray(content)
-          ? extractTextContent(content, '\n').trim()
+          ? extractTextContent(content as Array<{ type: string }>, '\n').trim()
           : ''
 
         // Accumulate tool counts from this message

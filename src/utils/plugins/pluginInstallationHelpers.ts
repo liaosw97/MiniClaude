@@ -407,7 +407,7 @@ export async function installResolvedPlugin({
     getEnabledPluginIdsForScope(settingSource),
     allowedCrossMarketplaces,
   )
-  if (!resolution.ok) {
+  if (resolution.ok === false) {
     return { ok: false, reason: 'resolution-failed', resolution }
   }
 

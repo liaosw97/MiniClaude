@@ -46,7 +46,9 @@ export function collapseHookSummaries(
           preventedContinuation: group.some(m => m.preventedContinuation),
           hasOutput: group.some(m => m.hasOutput),
           // Parallel tool calls' hooks overlap; max is closest to wall-clock.
-          totalDurationMs: Math.max(...group.map(m => m.totalDurationMs ?? 0)),
+          totalDurationMs: Math.max(
+            ...group.map(m => (m.totalDurationMs as number | undefined) ?? 0),
+          ),
         })
       }
     } else {

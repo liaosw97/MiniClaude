@@ -201,7 +201,7 @@ export function expandWebSocketResponseEntries(
     if (!body?.events) return entry
 
     // 聚合 WebSocket 事件
-    const aggregated = aggregateWSEvents(body.events)
+    const aggregated = aggregateWSEvents(body.events as WSEvent[])
     const { status, body: newBody, usage } = wsResponseToTraceResponse(aggregated)
 
     return {

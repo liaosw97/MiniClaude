@@ -1,4 +1,5 @@
 import type { ToolResultBlockParam } from '@anthropic-ai/sdk/resources/index.mjs';
+import type { AssistantMessage, NormalizedUserMessage } from '../../types/message.js';
 import * as React from 'react';
 import { SubAgentProvider } from 'src/components/CtrlOToExpand.js';
 import { FallbackToolUseErrorMessage } from 'src/components/FallbackToolUseErrorMessage.js';
@@ -77,7 +78,7 @@ export function renderToolUseProgressMessage(progressMessages: ProgressMessage<P
   const hiddenCount = progressMessages.length - displayedMessages.length;
   const {
     inProgressToolUseIDs
-  } = buildSubagentLookups(progressMessages.map(pm => pm.data));
+  } = buildSubagentLookups(progressMessages.map(pm => pm.data as { message: AssistantMessage | NormalizedUserMessage }));
   return <MessageResponse>
       <Box flexDirection="column">
         <SubAgentProvider>

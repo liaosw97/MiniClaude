@@ -387,7 +387,7 @@ async function loadFile(file: File): Promise<void> {
 
   if (shouldUseLazyLoading(lines.length)) {
     // 懒加载模式
-    const stubs = buildStubListFromFile(file)
+    const stubs = await buildStubListFromFile(file)
     state.entries = stubs.map(s => ({
       request_id: s.request_id,
       turn: s.turn,

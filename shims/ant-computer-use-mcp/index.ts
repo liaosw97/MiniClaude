@@ -5,15 +5,16 @@ export const DEFAULT_GRANT_FLAGS = {
 
 export const API_RESIZE_PARAMS = {}
 
-export function targetImageSize(width: number, height: number) {
-  return [width, height] as const
+export function targetImageSize(
+  width: number,
+  height: number,
+  _resizeParams?: unknown,
+): [number, number] {
+  return [width, height]
 }
 
 export function buildComputerUseTools(
-  _capabilities: {
-    hostBundleId: string
-    [key: string]: unknown
-  },
+  _capabilities: Record<string, unknown>,
   _coordinateMode: string,
   _installedAppNames?: string[],
 ) {
@@ -66,8 +67,20 @@ export type CuPermissionRequest = Record<string, unknown>
 export type CuPermissionResponse = Record<string, unknown>
 export type CuCallToolResult = {
   is_error?: boolean
-  content?: Array<{ type: string; text?: string }>
+  content?: Array<{
+    type: string
+    text?: string
+    mimeType?: string
+    data?: string
+  }>
   telemetry?: Record<string, unknown>
 }
 export type ComputerUseSessionContext = Record<string, unknown>
-export type ComputerExecutor = Record<string, unknown>
+export type ComputerExecutor = {
+  capabilities: {
+    hostBundleId: string
+    [key: string]: unknown
+  }
+  listInstalledApps(): Promise<InstalledApp[]>
+  [key: string]: unknown
+}

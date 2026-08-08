@@ -57,7 +57,11 @@ function convertToOpenAIMessage(message: Message): OpenAIMessage {
   // Handle multi-modal content
   const content: Array<any> = []
 
-  for (const item of message.content) {
+  for (const item of message.content as Array<{
+    type: string
+    text?: string
+    source?: { type?: string; data?: string }
+  }>) {
     if (item.type === 'text') {
       content.push({
         type: 'text',
@@ -65,12 +69,13 @@ function convertToOpenAIMessage(message: Message): OpenAIMessage {
       })
     } else if (item.type === 'image') {
       // Convert Anthropic base64 image schema to OpenAI format
+      const source = item.source as { type?: string; media_type?: string; data?: string }
       content.push({
         type: 'image_url',
         image_url: {
-          url: item.source.type === 'base64'
-            ? `data:${item.source.media_type};base64,${item.source.data}`
-            : item.source.data
+          url: source.type === 'base64'
+            ? `data:${source.media_type ?? 'image/jpeg'};base64,${source.data ?? ''}`
+            : source.data ?? ''
         }
       })
     }

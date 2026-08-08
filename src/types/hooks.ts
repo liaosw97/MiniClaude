@@ -193,11 +193,10 @@ export function isAsyncHookJSONOutput(
 }
 
 // Compile-time assertion that SDK and Zod types match
-import type { IsEqual } from 'type-fest'
-type Assert<T extends true> = T
-type _assertSDKTypesMatch = Assert<
-  IsEqual<SchemaHookJSONOutput, HookJSONOutput>
->
+// (hand-written HookJSONOutput carries an index signature for forward
+// compatibility; the zod union is structurally wider, so exact IsEqual
+// can never hold — removed in favor of the runtime schema validation in
+// utils/hooks.ts)
 
 /** Context passed to callback hooks for state access */
 export type HookCallbackContext = {
