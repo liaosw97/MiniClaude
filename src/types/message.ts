@@ -107,7 +107,7 @@ export interface ToolUseResult {
     is_error?: boolean;
 }
 
-export type SystemMessageLevel = 'info' | 'error' | 'warning' | 'success' | 'debug';
+export type SystemMessageLevel = 'info' | 'error' | 'warning' | 'success' | 'debug' | 'suggestion';
 
 export interface SystemMessage extends MessageBase {
     type: 'system';

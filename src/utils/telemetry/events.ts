@@ -8,5 +8,5 @@ export function redactIfDisabled(content: string): string {
 
 export async function logOTelEvent(
   _eventName: string,
-  _metadata: { [key: string]: string | undefined } = {},
+  _metadata: Record<string, unknown> = {},
 ): Promise<void> {}

@@ -11,7 +11,10 @@ export function extractMcpToolDetails(_toolName: string): Record<string, unknown
   return {}
 }
 
-export function extractSkillName(_toolName: string): string | null {
+export function extractSkillName(
+  _toolName: string,
+  _processedInput?: unknown,
+): string | null {
   return null
 }
 
@@ -23,7 +26,10 @@ export function getFileExtensionForAnalytics(_filePath: string): string {
   return ''
 }
 
-export function getFileExtensionsFromBashCommand(_command: string): string[] {
+export function getFileExtensionsFromBashCommand(
+  _command: string,
+  _filePath?: unknown,
+): string[] {
   return []
 }
 
@@ -31,7 +37,11 @@ export function isToolDetailsLoggingEnabled(): boolean {
   return false
 }
 
-export function mcpToolDetailsForAnalytics(_toolName: string): Record<string, unknown> {
+export function mcpToolDetailsForAnalytics(
+  _toolName: string,
+  _mcpServerType?: string,
+  _mcpServerBaseUrl?: string,
+): Record<string, unknown> {
   return {}
 }
 

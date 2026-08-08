@@ -1,4 +1,5 @@
 import { feature } from 'bun:bundle'
+import type { UUID } from 'crypto'
 import type {
   ContentBlockParam,
   ToolResultBlockParam,
@@ -357,7 +358,7 @@ export async function* runToolUse(
     }
   }
   const messageId = assistantMessage.message.id
-  const requestId = assistantMessage.requestId
+  const requestId = assistantMessage.requestId as string | undefined
   const mcpServerType = getMcpServerType(
     toolName,
     toolUseContext.options.mcpClients,
@@ -365,7 +366,7 @@ export async function* runToolUse(
   const mcpServerBaseUrl = getMcpServerBaseUrlFromToolName(
     toolName,
     toolUseContext.options.mcpClients,
-  )
+  ) as ReturnType<typeof getLoggingSafeMcpBaseUrl>
 
   // Check if the tool exists
   if (!tool) {
@@ -406,7 +407,7 @@ export async function* runToolUse(
           },
         ],
         toolUseResult: `Error: No such tool available: ${toolName}`,
-        sourceToolAssistantUUID: assistantMessage.uuid,
+        sourceToolAssistantUUID: assistantMessage.uuid as UUID,
       }),
     }
     return
@@ -448,7 +449,7 @@ export async function* runToolUse(
         message: createUserMessage({
           content: [content],
           toolUseResult: CANCEL_MESSAGE,
-          sourceToolAssistantUUID: assistantMessage.uuid,
+          sourceToolAssistantUUID: assistantMessage.uuid as UUID,
         }),
       }
       return
@@ -485,7 +486,7 @@ export async function* runToolUse(
           },
         ],
         toolUseResult: detailedError,
-        sourceToolAssistantUUID: assistantMessage.uuid,
+        sourceToolAssistantUUID: assistantMessage.uuid as UUID,
       }),
     }
   }
@@ -686,7 +687,7 @@ async function checkPermissionsAndCallTool(
             },
           ],
           toolUseResult: `Error: ${hardDenyMessage}`,
-          sourceToolAssistantUUID: assistantMessage.uuid,
+          sourceToolAssistantUUID: assistantMessage.uuid as UUID,
         }),
       },
     ]
@@ -754,7 +755,7 @@ async function checkPermissionsAndCallTool(
             },
           ],
           toolUseResult: `InputValidationError: ${parsedInput.error.message}`,
-          sourceToolAssistantUUID: assistantMessage.uuid,
+          sourceToolAssistantUUID: assistantMessage.uuid as UUID,
         }),
       },
     ]
@@ -807,7 +808,7 @@ async function checkPermissionsAndCallTool(
             },
           ],
           toolUseResult: `Error: ${isValidCall.message}`,
-          sourceToolAssistantUUID: assistantMessage.uuid,
+          sourceToolAssistantUUID: assistantMessage.uuid as UUID,
         }),
       },
     ]
@@ -935,7 +936,7 @@ async function checkPermissionsAndCallTool(
           message: createUserMessage({
             content: [createToolResultStopMessage(toolUseID)],
             toolUseResult: `Error: ${stopReason}`,
-            sourceToolAssistantUUID: assistantMessage.uuid,
+            sourceToolAssistantUUID: assistantMessage.uuid as UUID,
           }),
         })
         return resultingMessages
@@ -1147,7 +1148,7 @@ async function checkPermissionsAndCallTool(
         content: messageContent,
         imagePasteIds: rejectImageIds,
         toolUseResult: `Error: ${errorMessage}`,
-        sourceToolAssistantUUID: assistantMessage.uuid,
+        sourceToolAssistantUUID: assistantMessage.uuid as UUID,
       }),
     })
 
@@ -1405,7 +1406,7 @@ async function checkPermissionsAndCallTool(
         fileExtension = getFileExtensionsFromBashCommand(
           bashInput.command,
           bashInput._simulatedSedEdit?.filePath,
-        )
+        ).join(', ')
       }
     }
 
@@ -1543,7 +1544,7 @@ async function checkPermissionsAndCallTool(
               ? undefined
               : toolUseResult,
           mcpMeta: toolUseContext.agentId ? undefined : mcpMeta,
-          sourceToolAssistantUUID: assistantMessage.uuid,
+          sourceToolAssistantUUID: assistantMessage.uuid as UUID,
         }),
         contextModifier: toolContextModifier
           ? {
@@ -1811,7 +1812,7 @@ async function checkPermissionsAndCallTool(
                 McpToolCallError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
               ? error.mcpMeta
               : undefined,
-          sourceToolAssistantUUID: assistantMessage.uuid,
+          sourceToolAssistantUUID: assistantMessage.uuid as UUID,
         }),
       },
       ...hookMessages,
