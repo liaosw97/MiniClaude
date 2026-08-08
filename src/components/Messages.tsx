@@ -52,7 +52,7 @@ import type { JumpHandle } from './VirtualMessageList.js';
 // and pegs CPU at 100%. Memo on agentDefinitions so a new messages array
 // doesn't invalidate the logo subtree. LogoV2/StatusNotices internally
 // subscribe to useAppState/useSettings for their own updates.
-const LogoHeader = React.memo(function LogoHeader(t0) {
+const LogoHeader = React.memo(function LogoHeader(t0: { agentDefinitions: AgentDefinitionsResult }) {
   const $ = _c(3);
   const {
     agentDefinitions
@@ -313,7 +313,7 @@ export type SliceAnchor = {
 
 /** Exported for testing. Mutates anchorRef when the window needs to advance. */
 export function computeSliceStart(collapsed: ReadonlyArray<{
-  uuid: string;
+  uuid?: unknown;
 }>, anchorRef: {
   current: SliceAnchor;
 }, cap = MAX_MESSAGES_WITHOUT_VIRTUALIZATION, step = MESSAGE_CAP_STEP): number {
@@ -330,7 +330,7 @@ export function computeSliceStart(collapsed: ReadonlyArray<{
   const msgAtStart = collapsed[start];
   if (msgAtStart && (anchor?.uuid !== msgAtStart.uuid || anchor.idx !== start)) {
     anchorRef.current = {
-      uuid: msgAtStart.uuid,
+      uuid: msgAtStart.uuid as string,
       idx: start
     };
   } else if (!msgAtStart && anchor) {
@@ -408,7 +408,7 @@ const MessagesImpl = ({
           }
         }
       } else if (msg?.type === 'user') {
-        const hasToolResult = msg.message.content.some(block => block.type === 'tool_result');
+        const hasToolResult = (msg.message.content as Array<{ type?: string }>).some(block => block.type === 'tool_result');
         if (!hasToolResult) {
           // Reached a previous user turn so don't show stale thinking from before
           return 'no-thinking';
@@ -425,7 +425,7 @@ const MessagesImpl = ({
     for (let i_0 = normalizedMessages.length - 1; i_0 >= 0; i_0--) {
       const msg_0 = normalizedMessages[i_0];
       if (msg_0?.type === 'user') {
-        const content_0 = msg_0.message.content;
+        const content_0 = msg_0.message.content as Array<{ type?: string; text?: string }>;
         // Check if any text content is bash output
         for (const block_0 of content_0) {
           if (block_0.type === 'text') {
@@ -511,7 +511,7 @@ const MessagesImpl = ({
     // SendUserFile delivers a file without replacement text, so dropping
     // assistant text for file-only turns would leave the user with no context.
     const dropTextToolNames = [BRIEF_TOOL_NAME].filter((n_0): n_0 is string => n_0 !== null);
-    const briefFiltered = briefToolNames.length > 0 && !isTranscriptMode ? isBriefOnly ? filterForBriefTool(messagesToShowNotTruncated, briefToolNames) : dropTextToolNames.length > 0 ? dropTextInBriefTurns(messagesToShowNotTruncated, dropTextToolNames) : messagesToShowNotTruncated : messagesToShowNotTruncated;
+    const briefFiltered = briefToolNames.length > 0 && !isTranscriptMode ? isBriefOnly ? filterForBriefTool(messagesToShowNotTruncated as any[], briefToolNames) : dropTextToolNames.length > 0 ? dropTextInBriefTurns(messagesToShowNotTruncated as any[], dropTextToolNames) : messagesToShowNotTruncated : messagesToShowNotTruncated;
     const messagesToShow = shouldTruncate ? briefFiltered.slice(-MAX_MESSAGES_TO_SHOW_IN_TRANSCRIPT_MODE) : briefFiltered;
     const hasTruncatedMessages = shouldTruncate && briefFiltered.length > MAX_MESSAGES_TO_SHOW_IN_TRANSCRIPT_MODE;
     const {
@@ -538,7 +538,7 @@ const MessagesImpl = ({
     // renderRange is first: the chunked export path slices the
     // post-grouping array so each chunk gets correct tool-call grouping.
     const capApplies = !virtualScrollRuntimeGate && !disableRenderCap;
-    const sliceStart = capApplies ? computeSliceStart(collapsed_0, sliceAnchorRef) : 0;
+    const sliceStart = capApplies ? computeSliceStart(collapsed_0 as unknown as ReadonlyArray<{ uuid?: unknown }>, sliceAnchorRef) : 0;
     return renderRange ? collapsed_0.slice(renderRange[0], renderRange[1]) : sliceStart > 0 ? collapsed_0.slice(sliceStart) : collapsed_0;
   }, [collapsed_0, renderRange, virtualScrollRuntimeGate, disableRenderCap]);
   const streamingToolUseIDs = useMemo(() => new Set(streamingToolUses.map(__0 => __0.contentBlock.id)), [streamingToolUses]);
@@ -548,8 +548,8 @@ const MessagesImpl = ({
   // chars of the source message uuid, so this matches any block from it).
   const dividerBeforeIndex = useMemo(() => {
     if (!unseenDivider) return -1;
-    const prefix = unseenDivider.firstUnseenUuid.slice(0, 24);
-    return renderableMessages.findIndex(m => m.uuid.slice(0, 24) === prefix);
+    const prefix = (unseenDivider.firstUnseenUuid as string).slice(0, 24);
+    return renderableMessages.findIndex(m => (m.uuid as string).slice(0, 24) === prefix);
   }, [unseenDivider, renderableMessages]);
   const selectedIdx = useMemo(() => {
     if (!cursor) return -1;
@@ -586,7 +586,7 @@ const MessagesImpl = ({
       return b != null && isAdvisorBlock(b) && b.type === 'advisor_tool_result' && b.content.type === 'advisor_result';
     }
     if (msg_6.type !== 'user') return false;
-    const b_0 = msg_6.message.content[0];
+    const b_0 = (msg_6.message.content as Array<{ type?: string; tool_use_id?: string; is_error?: boolean }>)[0];
     if (b_0?.type !== 'tool_result' || b_0.is_error || !msg_6.toolUseResult) return false;
     const name = lookupsRef.current.toolUseByToolUseID.get(b_0.tool_use_id)?.name;
     const tool = name ? findToolByName(tools, name) : undefined;
@@ -723,7 +723,7 @@ const MessagesImpl = ({
 /** Key for click-to-expand: tool_use_id where available (so tool_use + its
  *  tool_result expand together), else uuid for groups/thinking. */
 function expandKey(msg: RenderableMessage): string {
-  return (msg.type === 'assistant' || msg.type === 'user' ? getToolUseID(msg) : null) ?? msg.uuid;
+  return (msg.type === 'assistant' || msg.type === 'user' ? getToolUseID(msg) : null) ?? (msg.uuid as string);
 }
 
 // Custom comparator to prevent unnecessary re-renders during streaming.
