@@ -31,7 +31,7 @@ export function GroupedToolUseContent({
     for (const content of resultMsg.message.content) {
       if (content.type === 'tool_result') {
         resultsByToolUseId.set(content.tool_use_id, {
-          param: content,
+          param: content as ToolResultBlockParam,
           output: resultMsg.toolUseResult
         });
       }

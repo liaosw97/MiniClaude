@@ -167,7 +167,7 @@ export interface SystemScheduledTaskFireMessage extends SystemMessage {
 export interface SystemStopHookSummaryMessage extends SystemMessage {
     subtype: 'stop_hook_summary';
     hookCount: number;
-    hookInfos: unknown[];
+    hookInfos: StopHookInfo[];
     hookErrors: string[];
     preventedContinuation: boolean;
     stopReason?: string;
@@ -270,15 +270,45 @@ export interface PreservedSegment {
 
 /** 折叠阅读搜索分组 */
 export interface CollapsedReadSearchGroup {
+    type: 'collapsed_read_search';
+    searchCount: number;
+    readCount: number;
+    listCount: number;
+    replCount: number;
+    memorySearchCount: number;
+    memoryReadCount: number;
+    memoryWriteCount: number;
+    readFilePaths?: string[];
+    searchArgs?: string[];
+    latestDisplayHint?: string;
+    messages: NormalizedMessage[];
+    displayMessage?: NormalizedMessage;
+    uuid?: string;
+    timestamp?: string;
+    teamMemorySearchCount?: number;
+    teamMemoryReadCount?: number;
+    teamMemoryWriteCount?: number;
+    mcpCallCount?: number;
+    mcpServerNames?: string[];
+    bashCount?: number;
+    gitOpBashCount?: number;
+    commits?: Array<{ kind: string; sha: string }>;
+    pushes?: Array<{ branch: string }>;
+    branches?: Array<{ action: string; ref: string }>;
+    prs?: Array<{ action: string; number: number; url?: string }>;
+    hookTotalMs?: number;
+    hookCount?: number;
+    hookInfos?: StopHookInfo[];
+    relevantMemories?: Array<{ path: string; content: string }>;
     toolUses?: NormalizedAssistantMessage[];
     [key: string]: unknown;
 }
 
 /** 可折叠消息（UI 折叠展示） */
-export type CollapsibleMessage = MessageBase & {
-    type: string;
-    collapsed?: boolean;
-};
+export type CollapsibleMessage =
+  | AssistantMessage
+  | UserMessage
+  | GroupedToolUseMessage
 
 /** 标准化 assistant 消息 */
 export type NormalizedAssistantMessage<T = unknown> = AssistantMessage;
@@ -297,6 +327,7 @@ export type RequestStartEvent = StreamEvent & {
 /** Stop hook 信息 */
 export type StopHookInfo = {
     hookName?: string;
+    durationMs?: number;
     [key: string]: unknown;
 };
 
@@ -362,6 +393,8 @@ export interface GroupedToolUseMessage extends Omit<AssistantMessage, 'type'> {
     messages: AssistantMessage[];
     toolUseID?: string;
     isGrouped?: boolean;
+    /** Tool results (normalized user messages carrying tool_result content). */
+    results?: NormalizedUserMessage[];
     // MessageBase's index signature makes Omit drop explicit props;
     // restore message so `.message.content` stays typed.
     message: SDKAssistantMessage;
@@ -384,15 +417,14 @@ export interface NormalizedUserMessage extends UserMessage {
     normalized?: boolean;
 }
 
-export interface NormalizedMessage extends MessageBase {
-    type: string;
-    subtype?: string;
-    level?: SystemMessageLevel;
-    toolUseResult?: unknown;
-    toolUseResults?: ToolUseResult[];
-    message?: SDKBaseMessage;
-    [key: string]: unknown;
-}
+export type NormalizedMessage =
+  | NormalizedUserMessage
+  | NormalizedAssistantMessage
+  | ProgressMessage
+  | SystemMessage
+  | AttachmentMessage
+  | GroupedToolUseMessage
+  | CollapsedReadSearchGroup
 
 export type RenderableMessage = NormalizedMessage;
 

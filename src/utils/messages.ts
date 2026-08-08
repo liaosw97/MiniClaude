@@ -738,8 +738,13 @@ export function normalizeMessages(
 export function normalizeMessages(
   messages: (AssistantMessage | UserMessage)[],
 ): (NormalizedAssistantMessage | NormalizedUserMessage)[]
+export function normalizeMessages(
+  messages: NormalizedMessage[],
+): NormalizedMessage[]
 export function normalizeMessages(messages: Message[]): NormalizedMessage[]
-export function normalizeMessages(messages: Message[]): NormalizedMessage[] {
+export function normalizeMessages(
+  messages: (Message | NormalizedMessage)[],
+): NormalizedMessage[] {
   // isNewChain tracks whether we need to generate new UUIDs for messages when normalizing.
   // When a message has multiple content blocks, we split it into multiple messages,
   // each with a single content block. When this happens, we need to generate new UUIDs
@@ -828,12 +833,13 @@ type ToolUseRequestMessage = NormalizedAssistantMessage & {
 }
 
 export function isToolUseRequestMessage(
-  message: Message,
+  message: Message | NormalizedMessage,
 ): message is ToolUseRequestMessage {
+  const m = message as Message
   return (
-    message.type === 'assistant' &&
+    m.type === 'assistant' &&
     // Note: stop_reason === 'tool_use' is unreliable -- it's not always set correctly
-    message.message.content.some(_ => _.type === 'tool_use')
+    m.message.content.some(_ => _.type === 'tool_use')
   )
 }
 
@@ -854,19 +860,9 @@ export function isToolUseResultMessage(
 
 // Re-order, to move result messages to be after their tool use messages
 export function reorderMessagesInUI(
-  messages: (
-    | NormalizedUserMessage
-    | NormalizedAssistantMessage
-    | AttachmentMessage
-    | SystemMessage
-  )[],
+  messages: NormalizedMessage[],
   syntheticStreamingToolUseMessages: NormalizedAssistantMessage[],
-): (
-  | NormalizedUserMessage
-  | NormalizedAssistantMessage
-  | AttachmentMessage
-  | SystemMessage
-)[] {
+): NormalizedMessage[] {
   // Maps tool use ID to its related messages
   const toolUseGroups = new Map<
     string,
@@ -955,12 +951,7 @@ export function reorderMessagesInUI(
   }
 
   // Second pass: reconstruct the message list in the correct order
-  const result: (
-    | NormalizedUserMessage
-    | NormalizedAssistantMessage
-    | AttachmentMessage
-    | SystemMessage
-  )[] = []
+  const result: NormalizedMessage[] = []
   const processedToolUses = new Set<string>()
 
   for (const message of messages) {
@@ -1030,18 +1021,19 @@ export function reorderMessagesInUI(
 }
 
 function isHookAttachmentMessage(
-  message: Message,
+  message: Message | NormalizedMessage,
 ): message is AttachmentMessage<HookAttachment> {
+  const m = message as Message
   return (
-    message.type === 'attachment' &&
-    (message.attachment.type === 'hook_blocking_error' ||
-      message.attachment.type === 'hook_cancelled' ||
-      message.attachment.type === 'hook_error_during_execution' ||
-      message.attachment.type === 'hook_non_blocking_error' ||
-      message.attachment.type === 'hook_success' ||
-      message.attachment.type === 'hook_system_message' ||
-      message.attachment.type === 'hook_additional_context' ||
-      message.attachment.type === 'hook_stopped_continuation')
+    m.type === 'attachment' &&
+    (m.attachment.type === 'hook_blocking_error' ||
+      m.attachment.type === 'hook_cancelled' ||
+      m.attachment.type === 'hook_error_during_execution' ||
+      m.attachment.type === 'hook_non_blocking_error' ||
+      m.attachment.type === 'hook_success' ||
+      m.attachment.type === 'hook_system_message' ||
+      m.attachment.type === 'hook_additional_context' ||
+      m.attachment.type === 'hook_stopped_continuation')
   )
 }
 

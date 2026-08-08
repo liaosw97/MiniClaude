@@ -17,6 +17,7 @@ import { TOOL_SEARCH_TOOL_NAME } from '../tools/ToolSearchTool/prompt.js'
 import type {
   CollapsedReadSearchGroup,
   CollapsibleMessage,
+  NormalizedMessage,
   RenderableMessage,
   StopHookInfo,
   SystemStopHookSummaryMessage,
@@ -497,10 +498,10 @@ export function hasAnyToolInProgress(
  */
 export function getDisplayMessageFromCollapsed(
   message: CollapsedReadSearchGroup,
-): Exclude<CollapsibleMessage, { type: 'grouped_tool_use' }> {
+): NormalizedMessage {
   const firstMsg = message.displayMessage
   if (firstMsg.type === 'grouped_tool_use') {
-    return firstMsg.displayMessage
+    return firstMsg.displayMessage as NormalizedMessage
   }
   return firstMsg
 }
@@ -896,7 +897,7 @@ export function collapseReadSearchGroups(
       // Absorb PreToolUse hook summaries into the group instead of deferring
       currentGroup.hookCount += msg.hookCount
       currentGroup.hookTotalMs +=
-        msg.totalDurationMs ??
+        (msg.totalDurationMs as number | undefined) ??
         msg.hookInfos.reduce((sum, h) => sum + (h.durationMs ?? 0), 0)
       currentGroup.hookInfos.push(...msg.hookInfos)
     } else if (
