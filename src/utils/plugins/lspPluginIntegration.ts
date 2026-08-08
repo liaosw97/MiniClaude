@@ -125,10 +125,7 @@ export async function loadPluginLspServers(
  * Load LSP servers from manifest declaration (handles multiple formats).
  */
 async function loadLspServersFromManifest(
-  declaration:
-    | string
-    | Record<string, LspServerConfig>
-    | Array<string | Record<string, LspServerConfig>>,
+  declaration: unknown,
   pluginPath: string,
   pluginName: string,
   errors: PluginError[],
@@ -199,10 +196,12 @@ async function loadLspServersFromManifest(
       }
     } else {
       // Inline configs
-      for (const [serverName, config] of Object.entries(decl)) {
+      for (const [serverName, config] of Object.entries(
+        decl as Record<string, unknown>,
+      )) {
         const result = LspServerConfigSchema().safeParse(config)
         if (result.success) {
-          servers[serverName] = result.data
+          servers[serverName] = result.data as unknown as LspServerConfig
         } else {
           const errorMsg = `LSP config validation failed for inline server "${serverName}" in plugin ${pluginName}: ${result.error.message}`
           logError(new Error(errorMsg))
@@ -277,7 +276,9 @@ export function resolvePluginLspEnvironment(
 
   // Resolve workspaceFolder if present
   if (resolved.workspaceFolder) {
-    resolved.workspaceFolder = resolveValue(resolved.workspaceFolder)
+    resolved.workspaceFolder = resolveValue(
+      resolved.workspaceFolder as string,
+    )
   }
 
   // Log missing variables if any were found

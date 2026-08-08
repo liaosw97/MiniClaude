@@ -29,7 +29,7 @@ export function invalidateOverageCreditGrantCache(): void {}
 
 export async function refreshOverageCreditGrantCache(): Promise<void> {}
 
-export function formatGrantAmount(): string | null {
+export function formatGrantAmount(_info: OverageCreditGrantInfo): string | null {
   return null
 }
 

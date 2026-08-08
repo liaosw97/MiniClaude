@@ -76,24 +76,27 @@ export class DirectConnectSessionManager {
         if (!isStdoutMessage(raw)) {
           continue
         }
-        const parsed = raw
+        const parsed = raw as StdoutMessage & {
+          request?: { subtype?: string; [key: string]: unknown }
+          request_id?: string
+        }
 
         // Handle control requests (permission requests)
         if (parsed.type === 'control_request') {
-          if (parsed.request.subtype === 'can_use_tool') {
+          if (parsed.request?.subtype === 'can_use_tool') {
             this.callbacks.onPermissionRequest(
-              parsed.request,
-              parsed.request_id,
+              parsed.request as SDKControlPermissionRequest,
+              parsed.request_id as string,
             )
           } else {
             // Send an error response for unrecognized subtypes so the
             // server doesn't hang waiting for a reply that never comes.
             logForDebugging(
-              `[DirectConnect] Unsupported control request subtype: ${parsed.request.subtype}`,
+              `[DirectConnect] Unsupported control request subtype: ${parsed.request?.subtype}`,
             )
             this.sendErrorResponse(
-              parsed.request_id,
-              `Unsupported control request subtype: ${parsed.request.subtype}`,
+              parsed.request_id as string,
+              `Unsupported control request subtype: ${parsed.request?.subtype}`,
             )
           }
           continue
@@ -106,9 +109,12 @@ export class DirectConnectSessionManager {
           parsed.type !== 'control_cancel_request' &&
           parsed.type !== 'streamlined_text' &&
           parsed.type !== 'streamlined_tool_use_summary' &&
-          !(parsed.type === 'system' && parsed.subtype === 'post_turn_summary')
+          !(
+            parsed.type === 'system' &&
+            (parsed as { subtype?: string }).subtype === 'post_turn_summary'
+          )
         ) {
-          this.callbacks.onMessage(parsed)
+          this.callbacks.onMessage(parsed as SDKMessage)
         }
       }
     })

@@ -19,7 +19,7 @@ import {
   modelSupportsEffort,
 } from '../../utils/effort.js'
 import { env } from '../../utils/env.js'
-import { cacheKeys } from '../../utils/fileStateCache.js'
+import { FileStateCache, cacheKeys } from '../../utils/fileStateCache.js'
 import { getWorktreeCount } from '../../utils/git.js'
 import {
   detectRunningIDEsCached,
@@ -76,14 +76,14 @@ async function isMarketplacePluginRelevant(
   if (isPluginInstalled(`${pluginName}@${OFFICIAL_MARKETPLACE_NAME}`)) {
     return false
   }
-  const { bashTools } = context ?? {}
+  const { bashTools } = (context ?? {}) as { bashTools?: Set<string> }
   if (signals.cli && bashTools?.size) {
     if (signals.cli.some(cmd => bashTools.has(cmd))) {
       return true
     }
   }
   if (signals.filePath && context?.readFileState) {
-    const readFiles = cacheKeys(context.readFileState)
+    const readFiles = cacheKeys(context.readFileState as FileStateCache)
     if (readFiles.some(fp => signals.filePath!.test(fp))) {
       return true
     }

@@ -1,3 +1,3 @@
-export function SnipBoundaryMessage() {
+export function SnipBoundaryMessage(_props: { message?: unknown }) {
   return null
 }

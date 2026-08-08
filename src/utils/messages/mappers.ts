@@ -1,4 +1,4 @@
-import type { BetaContentBlock } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
+import type { BetaContentBlockParam } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
 import { randomUUID, type UUID } from 'crypto'
 import { getSessionId } from 'src/bootstrap/state.js'
 import {
@@ -36,7 +36,7 @@ export function toInternalMessages(
             uuid: message.uuid,
             requestId: undefined,
             timestamp: new Date().toISOString(),
-          } as Message,
+          } as unknown as Message,
         ]
       case 'user':
         return [
@@ -51,7 +51,7 @@ export function toInternalMessages(
       case 'system':
         // Handle compact boundary messages
         if (message.subtype === 'compact_boundary') {
-          const compactMsg = message
+          const compactMsg = message as SDKCompactBoundaryMessage
           return [
             {
               type: 'system',
@@ -104,9 +104,9 @@ export function fromSDKCompactMetadata(
     preTokens: meta.pre_tokens,
     ...(seg && {
       preservedSegment: {
-        headUuid: seg.head_uuid,
-        anchorUuid: seg.anchor_uuid,
-        tailUuid: seg.tail_uuid,
+        headUuid: seg.head_uuid as UUID,
+        anchorUuid: seg.anchor_uuid as UUID,
+        tailUuid: seg.tail_uuid as UUID,
       },
     }),
   }
@@ -163,13 +163,17 @@ export function toSDKMessages(messages: Message[]): SDKMessage[] {
         // not leak to the RC web UI.
         if (
           message.subtype === 'local_command' &&
-          (message.content.includes(`<${LOCAL_COMMAND_STDOUT_TAG}>`) ||
-            message.content.includes(`<${LOCAL_COMMAND_STDERR_TAG}>`))
+          (((message.content as string | undefined) ?? '').includes(
+            `<${LOCAL_COMMAND_STDOUT_TAG}>`,
+          ) ||
+            ((message.content as string | undefined) ?? '').includes(
+              `<${LOCAL_COMMAND_STDERR_TAG}>`,
+            ))
         ) {
           return [
             localCommandOutputToSDKAssistantMessage(
-              message.content,
-              message.uuid,
+              message.content as string,
+              message.uuid as UUID,
             ),
           ]
         }
@@ -265,7 +269,7 @@ function normalizeAssistantMessageForSDK(
     return message.message
   }
 
-  const normalizedContent = content.map((block): BetaContentBlock => {
+  const normalizedContent = content.map((block): BetaContentBlockParam => {
     if (block.type !== 'tool_use') {
       return block
     }

@@ -17,5 +17,9 @@ export type SubscriptionType = 'free' | 'pro' | 'team' | string | null
 export type BillingType = string
 export type OAuthProfileResponse = Record<string, unknown>
 export type ReferralEligibilityResponse = Record<string, unknown>
-export type ReferralRedemptionsResponse = Record<string, unknown>
+export type ReferralRedemptionsResponse = {
+  redemptions?: Array<{ redeemed?: boolean; date?: string }>
+  limit?: number
+  [key: string]: unknown
+}
 export type ReferrerRewardInfo = Record<string, unknown>

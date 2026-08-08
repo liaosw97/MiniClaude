@@ -4,7 +4,7 @@ export function processRateLimitHeaders<T>(headers: T): T {
   return headers
 }
 
-export function shouldProcessRateLimits(): boolean {
+export function shouldProcessRateLimits(_isSubscriber: boolean): boolean {
   return false
 }
 

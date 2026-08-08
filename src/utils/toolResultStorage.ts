@@ -560,13 +560,14 @@ function collectCandidatesFromMessage(message: Message): ToolResultCandidate[] {
   }
   return message.message.content.flatMap(block => {
     if (block.type !== 'tool_result' || !block.content) return []
-    if (isContentAlreadyCompacted(block.content)) return []
-    if (hasImageBlock(block.content)) return []
+    const content = block.content as ToolResultCandidate['content']
+    if (isContentAlreadyCompacted(content)) return []
+    if (hasImageBlock(content)) return []
     return [
       {
         toolUseId: block.tool_use_id,
-        content: block.content,
-        size: contentSize(block.content),
+        content,
+        size: contentSize(content),
       },
     ]
   })
@@ -721,7 +722,7 @@ function replaceToolResultContents(
             : { ...block, content: replacement }
         }),
       },
-    }
+    } as Message
   })
 }
 

@@ -264,6 +264,8 @@ export interface SystemFileSnapshotMessage extends SystemMessage {
 export interface CompactMetadata {
     /** 保留段信息（head/anchor/tail UUID 链，由 compact.ts annotateBoundaryWithPreservedSegment 写入） */
     preservedSegment?: PreservedSegment;
+    trigger?: 'manual' | 'auto';
+    preTokens?: number;
     [key: string]: unknown;
 }
 

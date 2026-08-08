@@ -9,5 +9,13 @@ export type LspServerConfig = {
   [key: string]: unknown
 }
 
-export type ScopedLspServerConfig = Record<string, unknown>
+export type ScopedLspServerConfig = LspServerConfig & {
+  name?: string
+  workspaceFolder?: string
+  maxRestarts?: number
+  startupTimeout?: number
+  shutdownTimeout?: number
+  restartOnCrash?: boolean
+  scope?: string
+}
 export type LspServerState = string

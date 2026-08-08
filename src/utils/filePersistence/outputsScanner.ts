@@ -10,7 +10,6 @@
 import * as fs from 'fs/promises'
 import * as path from 'path'
 import { logForDebugging } from '../debug.js'
-import type { EnvironmentKind } from '../teleport/environments.js'
 import type { TurnStartTime } from './types.js'
 
 /** Shared debug logger for file persistence modules */
@@ -22,7 +21,9 @@ export function logDebug(message: string): void {
  * Get the environment kind from CLAUDE_CODE_ENVIRONMENT_KIND.
  * Returns null if not set or not a recognized value.
  */
-export function getEnvironmentKind(): EnvironmentKind | null {
+export type FilePersistenceEnvironmentKind = 'byoc' | 'anthropic_cloud'
+
+export function getEnvironmentKind(): FilePersistenceEnvironmentKind | null {
   const kind = process.env.CLAUDE_CODE_ENVIRONMENT_KIND
   if (kind === 'byoc' || kind === 'anthropic_cloud') {
     return kind
@@ -64,12 +65,18 @@ export async function findModifiedFiles(
   outputsDir: string,
 ): Promise<string[]> {
   // Use recursive flag to get all entries in one call
-  let entries: Awaited<ReturnType<typeof fs.readdir>>
+  let entries: Array<{ isSymbolicLink(): boolean; isFile(): boolean; name: string; parentPath?: string; path?: string }>
   try {
-    entries = await fs.readdir(outputsDir, {
+    entries = (await fs.readdir(outputsDir, {
       withFileTypes: true,
       recursive: true,
-    })
+    })) as unknown as Array<{
+      isSymbolicLink(): boolean
+      isFile(): boolean
+      name: string
+      parentPath?: string
+      path?: string
+    }>
   } catch {
     // Directory doesn't exist or is not accessible
     return []

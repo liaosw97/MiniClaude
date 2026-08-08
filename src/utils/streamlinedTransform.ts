@@ -110,7 +110,8 @@ function accumulateToolUses(
   message: SDKAssistantMessage,
   counts: ToolCounts,
 ): void {
-  const content = message.message.content
+  const content = (message as { message?: { content?: unknown } }).message
+    ?.content as Array<{ type?: string; name?: string }> | undefined
   if (!Array.isArray(content)) {
     return
   }
@@ -137,13 +138,17 @@ export function createStreamlinedTransformer(): (
   ): StdoutMessage | null {
     switch (message.type) {
       case 'assistant': {
-        const content = message.message.content
+        const content = (message as { message?: { content?: unknown } })
+          .message?.content as unknown[] | undefined
         const text = Array.isArray(content)
           ? extractTextContent(content, '\n').trim()
           : ''
 
         // Accumulate tool counts from this message
-        accumulateToolUses(message, cumulativeCounts)
+        accumulateToolUses(
+          message as unknown as SDKAssistantMessage,
+          cumulativeCounts,
+        )
 
         if (text.length > 0) {
           // Text message: emit text only, reset counts

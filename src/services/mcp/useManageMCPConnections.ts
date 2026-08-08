@@ -24,7 +24,9 @@ const fetchMcpSkillsForClient = feature('MCP_SKILLS')
       const cache = new Map<string, unknown>()
       const fn = (_client: unknown) => Promise.resolve([])
       fn.cache = cache
-      return fn as typeof import('../../skills/mcpSkills.js').fetchMcpSkillsForClient
+      return fn as typeof import('../../skills/mcpSkills.js').fetchMcpSkillsForClient & {
+        cache: Map<string, unknown>
+      }
     })()
   : null
 const clearSkillIndexCache = null

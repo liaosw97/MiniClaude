@@ -310,15 +310,17 @@ function getCollapsibleToolInfo(
   }
   if (msg.type === 'grouped_tool_use') {
     // For grouped tool uses, check the first message's input
-    const firstContent = msg.messages[0]?.message.content[0]
+    const firstContent = (msg.messages[0]?.message.content as unknown as
+      | Array<{ type?: string; input?: unknown; name?: string }>
+      | undefined)?.[0]
     const info = getSearchOrReadFromContent(
       firstContent
-        ? { type: 'tool_use', name: msg.toolName, input: firstContent.input }
+        ? { type: 'tool_use', name: msg.toolName as string, input: firstContent.input }
         : undefined,
       tools,
     )
     if (info && firstContent?.type === 'tool_use') {
-      return { name: msg.toolName, input: firstContent.input, ...info }
+      return { name: msg.toolName as string, input: firstContent.input, ...info }
     }
   }
   return null
@@ -355,10 +357,12 @@ function isNonCollapsibleToolUse(
     }
   }
   if (msg.type === 'grouped_tool_use') {
-    const firstContent = msg.messages[0]?.message.content[0]
+    const firstContent = (msg.messages[0]?.message.content as unknown as
+      | Array<{ type?: string; input?: unknown; name?: string }>
+      | undefined)?.[0]
     if (
       firstContent?.type === 'tool_use' &&
-      !isToolSearchOrRead(msg.toolName, firstContent.input, tools)
+      !isToolSearchOrRead(msg.toolName as string, firstContent.input, tools)
     ) {
       return true
     }
@@ -414,10 +418,12 @@ function isCollapsibleToolUse(
     )
   }
   if (msg.type === 'grouped_tool_use') {
-    const firstContent = msg.messages[0]?.message.content[0]
+    const firstContent = (msg.messages[0]?.message.content as unknown as
+      | Array<{ type?: string; input?: unknown; name?: string }>
+      | undefined)?.[0]
     return (
       firstContent?.type === 'tool_use' &&
-      isToolSearchOrRead(msg.toolName, firstContent.input, tools)
+      isToolSearchOrRead(msg.toolName as string, firstContent.input, tools)
     )
   }
   return false
@@ -432,7 +438,10 @@ function isCollapsibleToolResult(
   collapsibleToolUseIds: Set<string>,
 ): msg is CollapsibleMessage {
   if (msg.type === 'user') {
-    const toolResults = msg.message.content.filter(
+    const toolResults = (msg.message.content as Array<{
+      type?: string
+      tool_use_id?: string
+    }>).filter(
       (c): c is { type: 'tool_result'; tool_use_id: string } =>
         c.type === 'tool_result',
     )
@@ -562,7 +571,10 @@ function scanBashResultForGitOps(
   if (!out?.stdout && !out?.stderr) return
   // git push writes the ref update to stderr — scan both streams.
   const combined = (out.stdout ?? '') + '\n' + (out.stderr ?? '')
-  for (const c of msg.message.content) {
+  for (const c of msg.message.content as Array<{
+    type: 'tool_result'
+    tool_use_id: string
+  }>) {
     if (c.type !== 'tool_result') continue
     const command = group.bashCommands?.get(c.tool_use_id)
     if (!command) continue
@@ -718,7 +730,7 @@ function createCollapsedGroup(
     messages: group.messages,
     displayMessage: firstMsg,
     uuid: `collapsed-${firstMsg.uuid}` as UUID,
-    timestamp: firstMsg.timestamp,
+    timestamp: firstMsg.timestamp as string,
   }
   if (feature('TEAMMEM')) {
     result.teamMemorySearchCount = teamMemSearchCount

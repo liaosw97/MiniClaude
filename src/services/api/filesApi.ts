@@ -61,7 +61,11 @@ export async function uploadFile(): Promise<UploadResult> {
   return { path: '', error: 'Not available', success: false }
 }
 
-export async function uploadSessionFiles(): Promise<UploadResult[]> {
+export async function uploadSessionFiles(
+  _files: unknown[],
+  _config: unknown,
+  _concurrency: number,
+): Promise<UploadResult[]> {
   return []
 }
 

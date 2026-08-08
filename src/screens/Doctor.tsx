@@ -59,8 +59,8 @@ function DistTagsDisplay(t0) {
   const {
     promise
   } = t0;
-  const distTags = use(promise);
-  if (!distTags.latest) {
+  const distTags = use(promise) as { latest: string | null; stable: string | null } | undefined;
+  if (!distTags?.latest) {
     let t1;
     if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
       t1 = <Text dimColor={true}>└ Failed to fetch versions</Text>;

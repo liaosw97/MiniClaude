@@ -17,7 +17,7 @@ export function GroupedToolUseContent({
   inProgressToolUseIDs,
   shouldAnimate
 }: Props): React.ReactNode {
-  const tool = findToolByName(tools, message.toolName);
+  const tool = findToolByName(tools, message.toolName as string);
   if (!tool?.renderGroupedToolUse) {
     return null;
   }
@@ -27,8 +27,11 @@ export function GroupedToolUseContent({
     param: ToolResultBlockParam;
     output: unknown;
   }>();
-  for (const resultMsg of message.results) {
-    for (const content of resultMsg.message.content) {
+  for (const resultMsg of message.results ?? []) {
+    for (const content of resultMsg.message.content as Array<{
+      type?: string
+      tool_use_id?: string
+    }>) {
       if (content.type === 'tool_result') {
         resultsByToolUseId.set(content.tool_use_id, {
           param: content as ToolResultBlockParam,
@@ -38,7 +41,9 @@ export function GroupedToolUseContent({
     }
   }
   const toolUsesData = message.messages.map(msg => {
-    const content = msg.message.content[0];
+    const content = msg.message.content[0] as unknown as
+      | ToolUseBlockParam
+      | undefined
     const result = resultsByToolUseId.get(content.id);
     return {
       param: content as ToolUseBlockParam,

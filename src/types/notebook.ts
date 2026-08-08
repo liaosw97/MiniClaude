@@ -19,10 +19,12 @@ export type NotebookContent = {
     nbformat_minor?: number;
 };
 
+export type NotebookCellType = 'code' | 'markdown' | 'raw'
+
 /** A single cell in a Jupyter notebook. */
 export type NotebookCell = {
     id?: string;
-    cell_type: 'code' | 'markdown' | 'raw';
+    cell_type: NotebookCellType;
     source: string | string[];
     execution_count?: number | null;
     outputs?: NotebookOutput[];

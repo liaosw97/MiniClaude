@@ -50,7 +50,7 @@ export function FileEditToolDiff(props) {
   }
   return t2;
 }
-function DiffBody(t0) {
+function DiffBody(t0: { promise: Promise<DiffData>; file_path: string }) {
   const $ = _c(6);
   const {
     promise,
@@ -78,7 +78,7 @@ function DiffBody(t0) {
   }
   return t1;
 }
-function DiffFrame(t0) {
+function DiffFrame(t0: { children?: React.ReactNode; placeholder?: boolean }) {
   const $ = _c(5);
   const {
     children,

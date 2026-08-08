@@ -17,6 +17,7 @@ import {
 } from '../tools/FileReadTool/prompt.js'
 import { FILE_WRITE_TOOL_NAME } from '../tools/FileWriteTool/prompt.js'
 import type { Message } from '../types/message.js'
+import type { PermissionDecision } from '../types/permissions.js'
 import type { OrphanedPermission } from '../types/textInputTypes.js'
 import { logForDebugging } from './debug.js'
 import { isEnvTruthy } from './envUtils.js'
@@ -148,7 +149,10 @@ export function* normalizeMessage(message: Message): Generator<SDKMessage> {
                 timestamp: _.timestamp,
                 isSynthetic: _.isMeta || _.isVisibleInTranscriptOnly,
                 tool_use_result: _.mcpMeta
-                  ? { content: _.toolUseResult, ..._.mcpMeta }
+                  ? {
+                      content: _.toolUseResult,
+                      ...(_.mcpMeta as Record<string, unknown>),
+                    }
                   : _.toolUseResult,
               }
               break
@@ -202,17 +206,21 @@ export function* normalizeMessage(message: Message): Generator<SDKMessage> {
       break
     case 'user':
       for (const _ of normalizeMessages([message])) {
+        const userMsg = _ as import('../types/message.js').NormalizedUserMessage
         yield {
           type: 'user',
-          message: _.message,
+          message: userMsg.message,
           parent_tool_use_id: null,
           session_id: getSessionId(),
-          uuid: _.uuid,
-          timestamp: _.timestamp,
-          isSynthetic: _.isMeta || _.isVisibleInTranscriptOnly,
-          tool_use_result: _.mcpMeta
-            ? { content: _.toolUseResult, ..._.mcpMeta }
-            : _.toolUseResult,
+          uuid: userMsg.uuid,
+          timestamp: userMsg.timestamp,
+          isSynthetic: userMsg.isMeta || userMsg.isVisibleInTranscriptOnly,
+          tool_use_result: userMsg.mcpMeta
+            ? {
+                content: userMsg.toolUseResult,
+                ...(userMsg.mcpMeta as Record<string, unknown>),
+              }
+            : userMsg.toolUseResult,
         }
       }
       return
@@ -229,7 +237,7 @@ export async function* handleOrphanedPermission(
 ): AsyncGenerator<SDKMessage, void, unknown> {
   const persistSession = !isSessionPersistenceDisabled()
   const { permissionResult, assistantMessage } = orphanedPermission
-  const { toolUseID } = permissionResult
+  const toolUseID = (permissionResult as { toolUseID?: string }).toolUseID
 
   if (!toolUseID) {
     return
@@ -276,7 +284,7 @@ export async function* handleOrphanedPermission(
   }
 
   const canUseTool: CanUseToolFn = async () => ({
-    ...permissionResult,
+    ...(permissionResult as PermissionDecision<Record<string, unknown>>),
     decisionReason: {
       type: 'mode',
       mode: 'default' as const,

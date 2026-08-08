@@ -9,14 +9,24 @@ export function targetImageSize(width: number, height: number) {
   return [width, height] as const
 }
 
-export function buildComputerUseTools() {
+export function buildComputerUseTools(
+  _capabilities: {
+    hostBundleId: string
+    [key: string]: unknown
+  },
+  _coordinateMode: string,
+  _installedAppNames?: string[],
+) {
   return [] as Array<{ name: string }>
 }
 
-export function createComputerUseMcpServer() {
+export function createComputerUseMcpServer(
+  _adapter: unknown,
+  _coordinateMode?: string,
+) {
   return {
-    async connect() {},
-    setRequestHandler() {},
+    async connect(_transport?: unknown) {},
+    setRequestHandler(_schema?: unknown, _handler?: unknown) {},
     async close() {},
   }
 }

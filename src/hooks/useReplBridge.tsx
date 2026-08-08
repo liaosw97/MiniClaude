@@ -1,4 +1,6 @@
 import { feature } from 'bun:bundle';
+import type { UUID } from 'crypto';
+import type { ContentBlockParam } from '@anthropic-ai/sdk/resources/messages.mjs';
 import React, { useCallback, useEffect, useRef } from 'react';
 import { setMainLoopModelOverride } from '../bootstrap/state.js';
 import { type BridgePermissionCallbacks, type BridgePermissionResponse, isBridgePermissionResponse } from '../bridge/bridgePermissionCallbacks.js';
@@ -151,7 +153,7 @@ export function useReplBridge(messages: Message[], setMessages: (action: React.S
           // missing initReplBridge — it degrades into the existing
           // `!handle_0` failure branch instead.
           const initReplBridge = null as any;
-          const shouldShowAppUpgradeMessage = false;
+          const shouldShowAppUpgradeMessage = async () => false;
 
           // Assistant mode: perpetual bridge session — claude.ai shows one
           // continuous conversation across CLI restarts instead of a new
@@ -195,13 +197,15 @@ export function useReplBridge(messages: Message[], setMessages: (action: React.S
                 const sanitizeInboundWebhookContent = (c: string) => c;
                 sanitized = sanitizeInboundWebhookContent(fields.content);
               }
-              const content = await resolveAndPrepend(msg, sanitized);
+              const content = (await resolveAndPrepend(msg, sanitized)) as
+                | string
+                | ContentBlockParam[];
               const preview = typeof content === 'string' ? content.slice(0, 80) : `[${content.length} content blocks]`;
               logForDebugging(`[bridge:repl] Injecting inbound user message: ${preview}${uuid ? ` uuid=${uuid}` : ''}`);
               enqueue({
                 value: content,
                 mode: 'prompt' as const,
-                uuid,
+                uuid: uuid as UUID | undefined,
                 // skipSlashCommands stays true as defense-in-depth —
                 // processUserInputBase overrides it internally when bridgeOrigin
                 // is set AND the resolved command passes isBridgeSafeCommand.

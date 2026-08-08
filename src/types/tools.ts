@@ -10,6 +10,11 @@ export interface BashProgress {
     exitCode?: number;
     elapsedTimeSeconds?: number;
     totalLines?: number;
+    taskId?: string;
+    fullOutput?: string;
+    output?: string;
+    totalBytes?: number;
+    timeoutMs?: number;
 }
 
 export interface PowerShellProgress {
@@ -22,6 +27,11 @@ export interface PowerShellProgress {
     exitCode?: number;
     elapsedTimeSeconds?: number;
     totalLines?: number;
+    taskId?: string;
+    fullOutput?: string;
+    output?: string;
+    totalBytes?: number;
+    timeoutMs?: number;
 }
 
 export interface EmulatedAgentProgress {
@@ -54,9 +64,13 @@ export interface SkillToolProgress extends EmulatedAgentProgress {
 
 export interface MCPProgress {
     type: 'mcp_progress';
-    progress: number;
-    total: number;
+    status: 'started' | 'completed' | 'failed' | 'progress';
+    serverName: string;
+    toolName: string;
+    progress?: number;
+    total?: number;
     progressMessage?: string;
+    elapsedTimeMs?: number;
 }
 
 export interface SdkWorkflowProgress {

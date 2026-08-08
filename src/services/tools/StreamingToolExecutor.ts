@@ -1,4 +1,5 @@
 import type { ToolUseBlock } from '@anthropic-ai/sdk/resources/index.mjs'
+import type { UUID } from 'crypto'
 import {
   createUserMessage,
   REJECT_MESSAGE,
@@ -93,8 +94,8 @@ export class StreamingToolExecutor {
                 tool_use_id: block.id,
               },
             ],
-            toolUseResult: `Error: No such tool available: ${block.name}`,
-            sourceToolAssistantUUID: assistantMessage.uuid,
+            toolUseResult: `Error: No such tool available: ${block.name}` as unknown as never,
+            sourceToolAssistantUUID: assistantMessage.uuid as UUID,
           }),
         ],
       })
@@ -167,8 +168,8 @@ export class StreamingToolExecutor {
             tool_use_id: toolUseId,
           },
         ],
-        toolUseResult: 'User rejected tool use',
-        sourceToolAssistantUUID: assistantMessage.uuid,
+        toolUseResult: 'User rejected tool use' as unknown as never,
+        sourceToolAssistantUUID: assistantMessage.uuid as UUID,
       })
     }
     if (reason === 'streaming_fallback') {
@@ -182,8 +183,8 @@ export class StreamingToolExecutor {
             tool_use_id: toolUseId,
           },
         ],
-        toolUseResult: 'Streaming fallback - tool execution discarded',
-        sourceToolAssistantUUID: assistantMessage.uuid,
+        toolUseResult: 'Streaming fallback - tool execution discarded' as unknown as never,
+        sourceToolAssistantUUID: assistantMessage.uuid as UUID,
       })
     }
     const desc = this.erroredToolDescription
@@ -199,8 +200,8 @@ export class StreamingToolExecutor {
           tool_use_id: toolUseId,
         },
       ],
-      toolUseResult: msg,
-      sourceToolAssistantUUID: assistantMessage.uuid,
+      toolUseResult: msg as unknown as never,
+      sourceToolAssistantUUID: assistantMessage.uuid as UUID,
     })
   }
 

@@ -172,8 +172,10 @@ export function deserializeMessagesWithInterruptDetection(
     for (const msg of migratedMessages) {
       if (
         msg.type === 'user' &&
-        msg.permissionMode !== undefined &&
-        !validModes.has(msg.permissionMode)
+        (msg as { permissionMode?: string }).permissionMode !== undefined &&
+        !validModes.has(
+          (msg as { permissionMode?: string }).permissionMode as string,
+        )
       ) {
         msg.permissionMode = undefined
       }
@@ -188,13 +190,13 @@ export function deserializeMessagesWithInterruptDetection(
     // during resume. These occur when streaming yields separate messages per content
     // block and interleaved user messages prevent proper merging by message.id.
     const filteredThinking = filterOrphanedThinkingOnlyMessages(
-      filteredToolUses,
+      filteredToolUses as unknown as Message[],
     ) as NormalizedMessage[]
 
     // Filter out assistant messages with only whitespace text content.
     // This can happen when model outputs "\n\n" before thinking, user cancels mid-stream.
     const filteredMessages = filterWhitespaceOnlyAssistantMessages(
-      filteredThinking,
+      filteredThinking as unknown as Message[],
     ) as NormalizedMessage[]
 
     const internalState = detectTurnInterruption(filteredMessages)
@@ -240,7 +242,7 @@ export function deserializeMessagesWithInterruptDetection(
       )
     }
 
-    return { messages: filteredMessages, turnInterruptionState }
+    return { messages: filteredMessages as Message[], turnInterruptionState }
   } catch (error) {
     logError(error as Error)
     throw error
@@ -316,7 +318,10 @@ function detectTurnInterruption(
       return { kind: 'interrupted_turn' }
     }
     // Plain text user prompt — CC hadn't started responding
-    return { kind: 'interrupted_prompt', message: lastMessage }
+    return {
+      kind: 'interrupted_prompt',
+      message: lastMessage as NormalizedUserMessage,
+    }
   }
 
   if (lastMessage.type === 'attachment') {
@@ -417,7 +422,7 @@ export async function loadMessagesFromJsonlPath(path: string): Promise<{
   let tip: (typeof byUuid extends Map<UUID, infer T> ? T : never) | null = null
   let tipTs = 0
   for (const m of byUuid.values()) {
-    if (m.isSidechain || !leafUuids.has(m.uuid)) continue
+    if (m.isSidechain || !leafUuids.has(m.uuid as UUID)) continue
     const ts = new Date(m.timestamp).getTime()
     if (ts > tipTs) {
       tipTs = ts

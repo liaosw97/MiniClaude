@@ -6,9 +6,10 @@ export interface BridgeState {}
 
 export interface ReplBridgeHandle {
   writeMessages(messages: unknown[]): void
+  writeSdkMessages(messages: unknown[]): void
   sendResult(): void
   bridgeSessionId: string
   sessionIngressUrl?: string
   environmentId: string
-  teardown(): Promise<void> | void
+  teardown(): Promise<void>
 }

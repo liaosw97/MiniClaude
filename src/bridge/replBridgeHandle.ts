@@ -1,1 +1,1 @@
-export function setReplBridgeHandle() {}
+export function setReplBridgeHandle(_handle: unknown) {}

@@ -682,13 +682,18 @@ export class WebSocketTransport implements Transport {
 
   private getControlMessageDetailLabel(message: StdoutMessage): string {
     if (message.type === 'control_request') {
-      const { request_id, request } = message
+      const { request_id, request } = message as StdoutMessage & {
+        request_id: string
+        request: { subtype: string; tool_name?: string }
+      }
       const toolName =
         request.subtype === 'can_use_tool' ? request.tool_name : ''
       return ` subtype=${request.subtype} request_id=${request_id}${toolName ? ` tool=${toolName}` : ''}`
     }
     if (message.type === 'control_response') {
-      const { subtype, request_id } = message.response
+      const { subtype, request_id } = (message as StdoutMessage & {
+        response: { subtype: string; request_id: string }
+      }).response
       return ` subtype=${subtype} request_id=${request_id}`
     }
     return ''

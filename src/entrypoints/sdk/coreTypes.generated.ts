@@ -92,6 +92,15 @@ export type SDKSystemMessage = SDKBaseMessage & {
 
 export type SDKCompactBoundaryMessage = SDKSystemMessage & {
     subtype: 'compact_boundary' | 'microcompact_boundary';
+    compact_metadata: {
+        trigger: 'manual' | 'auto';
+        pre_tokens: number;
+        preserved_segment?: {
+            head_uuid: string;
+            anchor_uuid: string;
+            tail_uuid: string;
+        };
+    };
 };
 
 export type SDKToolProgressMessage = SDKBaseMessage & {
@@ -112,8 +121,15 @@ export type SDKToolUseSummaryMessage = SDKBaseMessage & {
 };
 
 export type SDKRateLimitInfo = {
+    status: 'allowed' | 'allowed_warning' | 'rejected';
     remaining?: number;
     resetAt?: string;
+    resetsAt?: number;
+    rateLimitType?: string;
+    utilization?: number;
+    overageStatus?: 'allowed' | 'allowed_warning' | 'rejected';
+    overageResetsAt?: number;
+    overageDisabledReason?: string;
 };
 
 export type SDKUserMessage = SDKBaseMessage & {

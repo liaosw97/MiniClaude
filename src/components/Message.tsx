@@ -591,13 +591,15 @@ function AssistantMessageBlock(t0) {
 export function hasThinkingContent(m: {
   type: string;
   message?: {
-    content: Array<{
-      type: string;
-    }>;
+    content?: unknown;
   };
 }): boolean {
   if (m.type !== 'assistant' || !m.message) return false;
-  return m.message.content.some(b => b.type === 'thinking' || b.type === 'redacted_thinking');
+  return (
+    (m.message.content as Array<{ type?: string }> | undefined)?.some(
+      b => b.type === 'thinking' || b.type === 'redacted_thinking',
+    ) ?? false
+  );
 }
 
 /** Exported for testing */

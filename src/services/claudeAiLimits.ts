@@ -2,7 +2,10 @@
 
 type QuotaStatus = 'allowed' | 'allowed_warning' | 'rejected'
 
-export function getRateLimitErrorMessage(): string | null {
+export function getRateLimitErrorMessage(
+  _limits: ClaudeAILimits,
+  _model?: string,
+): string | null {
   return null
 }
 
@@ -49,7 +52,18 @@ export let currentLimits: ClaudeAILimits = {
   unifiedRateLimitFallbackAvailable: false,
 }
 
-export function getRawUtilization(): null {
+export type RawUtilization = {
+  five_hour: {
+    utilization: number
+    resets_at: string
+  }
+  seven_day: {
+    utilization: number
+    resets_at: string
+  }
+}
+
+export function getRawUtilization(): RawUtilization | null {
   return null
 }
 
