@@ -1,0 +1,21 @@
+{
+  "// MiniClaude 最简配置": "无 Provider 单模型场景：复制此文件到 ~/.claude/settings.json 并填入 API 密钥即可，无需任何删改。",
+  "// ~/.claude 路径": "Linux/macOS: ~/.claude/settings.json | Windows: C:\\Users\\<用户名>\\.claude\\settings.json",
+
+  "env": {
+    "ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic",
+    "ANTHROPIC_AUTH_TOKEN": "sk-your-api-key",
+    "ANTHROPIC_MODEL": "deepseek-v4-pro[1m]",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "deepseek-v4-pro[1m]",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "deepseek-v4-flash",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "deepseek-v4-flash",
+    "API_TIMEOUT_MS": "3000000",
+    "DISABLE_TELEMETRY": "1",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    "ENABLE_PROMPT_CACHING_1H": "true"
+  },
+  "model": "deepseek-v4-pro[1m]",
+  "effortLevel": "high",
+
+  "// 说明": "① env 全部直接生效（无 providers 就不存在覆盖问题）；② 模型列表档位读 ANTHROPIC_DEFAULT_*_MODEL，思考等级读 effortLevel；③ 权限 / MCP / 插件 / 界面等其它配置块与 settings.example.json 通用，按需合并即可。"
+}

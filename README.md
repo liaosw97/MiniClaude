@@ -101,15 +101,20 @@ MiniClaude 完全兼容 Claude Code 的配置体系，主推在 `~/.claude/setti
 
 **推荐：settings.json**
 
-复制模板并编辑：
+复制模板并编辑（两种模板任选）：
 
 ```bash
+# 无 Provider 最简版（单模型，复制即用）
+cp settings.minimal.example.json ~/.claude/settings.json
+
+# 多 Provider 热切换完整版（含 MCP、插件、权限等）
 cp settings.example.json ~/.claude/settings.json
+
 # Linux/macOS: ~/.claude/settings.json
 # Windows:     C:\Users\<用户名>\.claude\settings.json
 ```
 
-最简配置（DeepSeek 为例）：
+无 Provider 最简配置（DeepSeek V4 为例）：
 
 ```json
 {
@@ -122,7 +127,9 @@ cp settings.example.json ~/.claude/settings.json
 }
 ```
 
-详细模板见 [settings.example.json](settings.example.json)，包含多 Provider、MCP、插件、权限等完整配置。
+> DeepSeek V4 走官方 Anthropic 兼容端点（`/anthropic`），模型名：`deepseek-v4-pro[1m]`（Pro + 1M 上下文，长对话/大仓库）与 `deepseek-v4-flash`（轻量快速，适合子任务）。
+>
+> ⚠️ 多 Provider 热切换注意：顶层 `env` 优先（唯一真相源），`providers.<name>.env` 只**补缺不覆盖**——想让某个变量随 `/provider` 切换（如模型列表档位、思考等级），需写在 `providers.<name>.env` 里且顶层 `env` 不写同名 key（详见 [settings.example.json](settings.example.json)）。
 
 **备选：.env（开发模式）**
 

@@ -2,31 +2,44 @@
   "// MiniClaude 配置示例": "复制此文件到 ~/.claude/settings.json 并修改",
   "// ~/.claude 路径": "Linux/macOS: ~/.claude/settings.json | Windows: C:\\Users\\<用户名>\\.claude\\settings.json",
 
+  "// ━━━━━━━━━━━ 两种写法二选一 ━━━━━━━━━━━": "",
+  "// 写法一：无 Provider（最简）": "单模型、不用热切换的场景，直接用 settings.minimal.example.json——复制即用，无需删改。",
+  "// 写法二：多 Provider 热切换": "本文件（settings.example.json）——配置在下方 providers.<name>.env，切换 /provider 时自动注入。",
+  "// 两种写法的配置块（权限 / MCP / 插件 / 界面等）通用，按需合并。": "",
+
   "// ━━━━━━━━━━━ 环境变量与模型 ━━━━━━━━━━━": "",
+  "// ⚠️ env 覆盖规则（重要，先读这个）": "顶层 env 是'唯一真相源'——启动时无条件写入 process.env；providers.<name>.env 仅'补缺'（process.env 中不存在该 key 才注入），切换 provider 时先删上次注入的 key 再补缺。因此：① 顶层 env 已存在的 key，provider 级同名 key 永远不生效；② 想让配置随 /provider 切换（如模型列表档位、思考等级），必须把该 key 写进 providers env 且顶层 env 不写。",
   "env": {
-    "ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic",
-    "ANTHROPIC_AUTH_TOKEN": "sk-your-api-key-here",
-    "ANTHROPIC_MODEL": "deepseek-v4-pro[1m]",
     "API_TIMEOUT_MS": "3000000",
     "DISABLE_TELEMETRY": "1",
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
     "ENABLE_PROMPT_CACHING_1H": "true"
   },
+  "// 注意": "顶层 env 不写 ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN / ANTHROPIC_MODEL —— 这些按 provider 写在下方 providers.<name>.env 里，切换时自动注入。",
   "model": "deepseek-v4-pro[1m]",
   "defaultModels": {
     "sonnet": "deepseek-v4-flash",
     "haiku": "deepseek-v4-flash",
     "opus": "deepseek-v4-pro[1m]"
   },
-  "effort": "high",
+  "// defaultModels 说明": "未激活 provider 时的默认档位（sonnet/haiku/opus → 实际模型）；激活 provider 后以 provider.model（mainLoopModelOverride 最高优先级）和 provider 级 env 的 ANTHROPIC_DEFAULT_*_MODEL 为准。",
+  "effortLevel": "high",
+  "// effortLevel 说明": "全局默认思考等级（low/medium/high/max）；providers env 中的 CLAUDE_CODE_EFFORT_LEVEL 优先级更高，可随 provider 切换。",
+  "activeProvider": "deepseek",
+  "// activeProvider 说明": "启动时自动激活的 provider（不写则启动不注入任何 providers env，需手动 /provider 切换）。",
 
   "// ━━━━━━━━━━━ 多 Provider 热切换 ━━━━━━━━━━━": "",
+  "// providers env 说明": "切换时先清理上次注入的 key 再补缺注入新的 → provider 级 env 真正生效。注意：这些 key 不要出现在顶层 env。",
   "providers": {
     "deepseek": {
       "env": {
         "ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic",
         "ANTHROPIC_AUTH_TOKEN": "sk-your-deepseek-key",
-        "ANTHROPIC_MODEL": "deepseek-v4-pro[1m]"
+        "ANTHROPIC_MODEL": "deepseek-v4-pro[1m]",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL": "deepseek-v4-pro[1m]",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": "deepseek-v4-flash",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": "deepseek-v4-flash",
+        "CLAUDE_CODE_EFFORT_LEVEL": "high"
       },
       "model": "deepseek-v4-pro[1m]",
       "defaultModels": {
@@ -34,13 +47,17 @@
         "haiku": "deepseek-v4-flash",
         "opus": "deepseek-v4-pro[1m]"
       },
-      "description": "DeepSeek V4 - 便宜，纯文本"
+      "description": "DeepSeek V4 - 便宜，纯文本（官方 Anthropic 端点，thinking 原生支持）"
     },
     "kiro": {
       "env": {
         "ANTHROPIC_BASE_URL": "http://127.0.0.1:8765",
         "ANTHROPIC_AUTH_TOKEN": "sk-your-kiro-key",
-        "ANTHROPIC_MODEL": "claude-sonnet-4-6"
+        "ANTHROPIC_MODEL": "claude-sonnet-4-6",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-sonnet-4-6",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-4-6",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-sonnet-4-6",
+        "CLAUDE_CODE_EFFORT_LEVEL": "medium"
       },
       "model": "claude-sonnet-4-6",
       "defaultModels": {
@@ -106,6 +123,7 @@
     "cleanupPeriodDays": "会话保留天数，0 不保存",
     "outputStyle": "输出风格",
     "hooks": "生命周期钩子脚本",
-    "theme": "'dark' | 'light' | 'dark-daltonized'"
+    "theme": "'dark' | 'light' | 'dark-daltonized'",
+    "effortLevel": "全局默认思考等级（providers env 的 CLAUDE_CODE_EFFORT_LEVEL 可随 provider 覆盖）"
   }
 }
