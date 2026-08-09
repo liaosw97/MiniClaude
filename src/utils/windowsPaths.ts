@@ -22,11 +22,12 @@ function checkPathExists(path: string): boolean {
 }
 
 /**
- * Find an executable using where.exe on Windows
- * @param executable - The name of the executable to find
- * @returns The path to the executable or null if not found
+ * Find all matches of an executable using where.exe on Windows.
+ * Returns every candidate path (not just the first) so callers can pick
+ * a working one — where.exe may list multiple installs (e.g. a mingw64
+ * build before the standard cmd/ layout in PATH).
  */
-function findExecutable(executable: string): string | null {
+function findAllExecutables(executable: string): string[] {
   // For git, check common installation locations first
   if (executable === 'git') {
     const defaultLocations = [
@@ -39,7 +40,7 @@ function findExecutable(executable: string): string | null {
 
     for (const location of defaultLocations) {
       if (checkPathExists(location)) {
-        return location
+        return [location]
       }
     }
   }
@@ -56,6 +57,7 @@ function findExecutable(executable: string): string | null {
     const paths = result.split('\r\n').filter(Boolean)
     const cwd = getCwd().toLowerCase()
 
+    const candidates: string[] = []
     for (const candidatePath of paths) {
       // Normalize and compare paths to ensure we're not in current directory
       const normalizedPath = path.resolve(candidatePath).toLowerCase()
@@ -69,14 +71,37 @@ function findExecutable(executable: string): string | null {
         continue
       }
 
-      // Return the first valid path that's not in the current directory
-      return candidatePath
+      candidates.push(candidatePath)
     }
 
-    return null
+    return candidates
   } catch {
-    return null
+    return []
   }
+}
+
+/**
+ * 在 git.exe 所在目录附近逐级向上查找 Git 安装根目录下的 bash.exe。
+ * 兼容布局：
+ *   <root>\bin\bash.exe          (git.exe 在 <root>\cmd\ 或 <root>\bin\)
+ *   <root>\mingw64\bin\bash.exe  (git.exe 在 <root>\mingw64\bin\)
+ * 从 git.exe 目录向上最多 3 层，每层检查 bin/ 与 mingw64/bin/。
+ */
+function findBashPathNearGit(gitPath: string): string | null {
+  let dir = pathWin32.dirname(gitPath)
+  for (let depth = 0; depth < 3; depth++) {
+    const candidates = [
+      pathWin32.join(dir, 'bin', 'bash.exe'),
+      pathWin32.join(dir, 'mingw64', 'bin', 'bash.exe'),
+    ]
+    for (const bashPath of candidates) {
+      if (checkPathExists(bashPath)) {
+        return bashPath
+      }
+    }
+    dir = pathWin32.dirname(dir)
+  }
+  return null
 }
 
 /**
@@ -108,10 +133,12 @@ export const findGitBashPath = memoize((): string => {
     process.exit(1)
   }
 
-  const gitPath = findExecutable('git')
-  if (gitPath) {
-    const bashPath = pathWin32.join(gitPath, '..', '..', 'bin', 'bash.exe')
-    if (checkPathExists(bashPath)) {
+  // git.exe 可能位于 cmd/（标准布局）或 mingw64/bin/（PATH 中 mingw64 在前）等子目录，
+  // where.exe 返回的多个候选都要尝试。对每个候选逐级向上查找 bash.exe。
+  const gitPaths = findAllExecutables('git')
+  for (const gitPath of gitPaths) {
+    const bashPath = findBashPathNearGit(gitPath)
+    if (bashPath) {
       return bashPath
     }
   }
