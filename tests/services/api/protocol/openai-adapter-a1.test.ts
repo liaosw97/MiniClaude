@@ -441,6 +441,50 @@ describe('A1 unifiedToSdkStream thinking 块时序（用例 7）', () => {
     expect(out).toContain('stop:0')
   })
 
+  it('G1 补发：text 块 content_block_stop 位于 message_delta 之后（R6 前提）', async () => {
+    async function* source() {
+      yield { type: 'message_start', id: 'm1', model: 'deepseek-chat' }
+      yield { type: 'thinking', delta: '思考', signature: '' }
+      yield { type: 'text', delta: '答案' }
+      // OpenAI 流：finish_reason chunk 产生 message_delta（带 usage），此后流结束
+      yield { type: 'message_delta', stopReason: 'end_turn', usage: { inputTokens: 500, outputTokens: 100 } }
+    }
+    const events: Array<{ type: string; usage?: unknown }> = []
+    for await (const e of unifiedToSdkStream(source()) as AsyncIterable<any>) {
+      events.push({ type: e.type, usage: e.usage })
+    }
+    const types = events.map(e => e.type)
+    const deltaIdx = types.lastIndexOf('message_delta')
+    const stops = types
+      .map((t, i) => ({ t, i }))
+      .filter(x => x.t === 'content_block_stop')
+    expect(stops.length).toBe(2)
+    // thinking stop（A1 提前关闭）在 message_delta 前——该消息能收到 message_delta 写回
+    expect(stops[0].i).toBeLessThan(deltaIdx)
+    // text stop 由 G1 在流耗尽时补发，位于 message_delta 之后——
+    // claude.ts message_delta 分支的 newMessages.at(-1) 写回不到它 → R6 在
+    // message_stop 写回全部消息
+    expect(stops[1].i).toBeGreaterThan(deltaIdx)
+    // R2：message_delta 携带真实 usage（不丢失、不兑底）
+    expect(events[deltaIdx].usage).toEqual({ input_tokens: 500, output_tokens: 100 })
+  })
+
+  it('message_delta 无 usage：省略 usage 字段（R2 回归）', async () => {
+    async function* source() {
+      yield { type: 'message_start', id: 'm1', model: 'deepseek-chat' }
+      yield { type: 'text', delta: '答案' }
+      // 端点未返回 usage（旧 vLLM / include_usage 关闭）
+      yield { type: 'message_delta', stopReason: 'end_turn' }
+    }
+    const events: Array<{ type: string; usage?: unknown }> = []
+    for await (const e of unifiedToSdkStream(source()) as AsyncIterable<any>) {
+      events.push(e)
+    }
+    const delta = events.find(e => e.type === 'message_delta')
+    expect(delta).toBeTruthy()
+    expect(delta).not.toHaveProperty('usage')
+  })
+
   it('message_delta 补 cache 字段（A4 预验证）', async () => {
     async function* source() {
       yield { type: 'message_start', id: 'm1', model: 'deepseek-chat' }

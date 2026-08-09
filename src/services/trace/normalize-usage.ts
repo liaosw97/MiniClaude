@@ -27,13 +27,22 @@ export function normalizeUsage(usage: Record<string, unknown>): NormalizedUsage 
   }
 
   // OpenAI 格式: prompt_tokens, completion_tokens, total_tokens
+  // 缓存字段：prompt_tokens_details.cached_tokens（OpenAI 官方）/
+  // prompt_cache_hit_tokens（DeepSeek 等兼容端点）
   if ('prompt_tokens' in usage || 'completion_tokens' in usage) {
     const u = usage as any
+    const details = u.prompt_tokens_details ?? {}
+    const cacheRead =
+      typeof details.cached_tokens === 'number' && details.cached_tokens > 0
+        ? details.cached_tokens
+        : typeof u.prompt_cache_hit_tokens === 'number' && u.prompt_cache_hit_tokens > 0
+          ? u.prompt_cache_hit_tokens
+          : null
     return {
       input_tokens: u.prompt_tokens ?? null,
       output_tokens: u.completion_tokens ?? null,
       total_tokens: u.total_tokens ?? null,
-      cache_read_input_tokens: null,
+      cache_read_input_tokens: cacheRead,
       cache_creation_input_tokens: null,
     }
   }

@@ -194,6 +194,130 @@ describe('openai-fetch-adapter', () => {
     expect(text).toContain('event: message_stop')
   })
 
+  it('DeepSeek 部分缓存命中：input_tokens 扣除 prompt_cache_hit_tokens（A5 回归）', async () => {
+    const mock = await startMockServer(() => ({
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      body: sse([
+        textChunk('chatcmpl-7', 'deepseek-chat', 'Hello'),
+        {
+          ...textChunk('chatcmpl-7', 'deepseek-chat', undefined, 'stop'),
+          // DeepSeek usage 格式：prompt_cache_hit_tokens 是 prompt_tokens 的子集
+          usage: {
+            prompt_tokens: 2000,
+            completion_tokens: 500,
+            total_tokens: 2500,
+            prompt_cache_hit_tokens: 1500,
+            prompt_cache_miss_tokens: 500,
+          },
+        },
+      ]),
+    }))
+    servers.push(mock)
+
+    const adapter = new OpenAICompatibleAdapter({
+      baseURL: `${mock.url}/v1`,
+      apiKey: 'test-key',
+    })
+    const shim = createOpenAIFetchAdapter({ adapter })
+
+    const resp = await shim(
+      new Request('http://placeholder/v1/messages', {
+        method: 'POST',
+        body: anthropicStreamBody(),
+      }),
+    )
+    expect(resp.status).toBe(200)
+    const text = await resp.text()
+
+    // input_tokens = prompt_tokens − cache_hit（对齐 Anthropic 语义：不含缓存命中）
+    expect(text).toContain('"input_tokens":500')
+    expect(text).toContain('"output_tokens":500')
+    // 缓存命中单独计：cache_read_input_tokens = prompt_cache_hit_tokens
+    expect(text).toContain('"cache_read_input_tokens":1500')
+  })
+
+  it('DeepSeek 全缓存命中：input 与 cache 不再相同（cache==input 回归）', async () => {
+    const mock = await startMockServer(() => ({
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      body: sse([
+        textChunk('chatcmpl-8', 'deepseek-chat', 'Hello'),
+        {
+          ...textChunk('chatcmpl-8', 'deepseek-chat', undefined, 'stop'),
+          // 全部输入命中缓存（连续对话无上下文变化的常态）
+          usage: {
+            prompt_tokens: 2000,
+            completion_tokens: 100,
+            total_tokens: 2100,
+            prompt_cache_hit_tokens: 2000,
+            prompt_cache_miss_tokens: 0,
+          },
+        },
+      ]),
+    }))
+    servers.push(mock)
+
+    const adapter = new OpenAICompatibleAdapter({
+      baseURL: `${mock.url}/v1`,
+      apiKey: 'test-key',
+    })
+    const shim = createOpenAIFetchAdapter({ adapter })
+
+    const resp = await shim(
+      new Request('http://placeholder/v1/messages', {
+        method: 'POST',
+        body: anthropicStreamBody(),
+      }),
+    )
+    expect(resp.status).toBe(200)
+    const text = await resp.text()
+
+    // 全命中 → input=0（非缓存输入为 0），缓存单独计 2000 → UI 不再显示
+    // 「cache read == input」相同数值；context = 0 + 2000 = 真实总输入
+    expect(text).toContain('"input_tokens":0')
+    expect(text).toContain('"cache_read_input_tokens":2000')
+    expect(text).not.toContain('"cache_read_input_tokens":0')
+  })
+
+  it('端点不返回 usage：message_delta 省略 usage 字段，不兑底 {0,0}（A5 回归）', async () => {
+    const mock = await startMockServer(() => ({
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      // 旧 vLLM / include_usage 未开：无 usage chunk
+      body: sse([
+        textChunk('chatcmpl-9', 'deepseek-chat', 'Hello'),
+        textChunk('chatcmpl-9', 'deepseek-chat', undefined, 'stop'),
+      ]),
+    }))
+    servers.push(mock)
+
+    const adapter = new OpenAICompatibleAdapter({
+      baseURL: `${mock.url}/v1`,
+      apiKey: 'test-key',
+    })
+    const shim = createOpenAIFetchAdapter({ adapter })
+
+    const resp = await shim(
+      new Request('http://placeholder/v1/messages', {
+        method: 'POST',
+        body: anthropicStreamBody(),
+      }),
+    )
+    expect(resp.status).toBe(200)
+    const text = await resp.text()
+
+    // message_delta 存在但无 usage 字段（updateUsage(usage, undefined) 保留旧值，
+    // 不再用 {0,0} 覆盖已有统计）
+    const deltaLines = text.split('\n').filter(l => l.startsWith('data: '))
+    const messageDelta = deltaLines
+      .map(l => l.slice(6))
+      .map(l => { try { return JSON.parse(l) } catch { return null } })
+      .find(d => d?.type === 'message_delta')
+    expect(messageDelta).toBeTruthy()
+    expect(messageDelta).not.toHaveProperty('usage')
+  })
+
   it('工具调用流式：tool_calls chunks → tool_use content blocks + stop_reason tool_use', async () => {
     const mock = await startMockServer(() => ({
       status: 200,

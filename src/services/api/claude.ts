@@ -1740,7 +1740,7 @@ async function* queryModel(
           case 'message_start': {
             partialMessage = part.message
             ttftMs = Date.now() - start
-            usage = updateUsage(usage, part.message?.usage)
+            usage = updateUsage(usage, part.message?.usage, { openaiCompatible: !isAnthropic })
             // Capture research from message_start if available (internal only).
             // Always overwrite with the latest value.
             if (process.env.USER_TYPE === 'ant' && 'research' in (part.message as unknown as Record<string, unknown>)) {
@@ -1936,7 +1936,7 @@ async function* queryModel(
             break
           }
           case 'message_delta': {
-            usage = updateUsage(usage, part.usage)
+            usage = updateUsage(usage, part.usage, { openaiCompatible: !isAnthropic })
             // Capture research from message_delta if available (internal only).
             // Always overwrite with the latest value. Also write back to
             // already-yielded messages since message_delta arrives after
@@ -1963,10 +1963,17 @@ async function* queryModel(
             // captures the final values.
             stopReason = part.delta.stop_reason
 
-            const lastMsg = newMessages.at(-1)
-            if (lastMsg) {
-              lastMsg.message.usage = usage as unknown as Partial<BetaUsage>
-              lastMsg.message.stop_reason = stopReason
+            // 原生 Anthropic：message_delta 在所有 content_block_stop 之后到达，
+            // at(-1) 即最后一块——写回完整 usage（既有行为）。
+            // OpenAI 兼容路径：块在 G1 补发才关闭（message_delta 之后），此时
+            // at(-1) 只是提前关闭的 thinking——跳过写回，由 message_stop 统一
+            // 写回最后一块，避免 R6 的"写回全部"造成 stats/vcr 重复计数。
+            if (isAnthropic) {
+              const lastMsg = newMessages.at(-1)
+              if (lastMsg) {
+                lastMsg.message.usage = usage as unknown as Partial<BetaUsage>
+                lastMsg.message.stop_reason = stopReason
+              }
             }
 
             // Update cost
@@ -2007,8 +2014,29 @@ async function* queryModel(
             }
             break
           }
-          case 'message_stop':
+          case 'message_stop': {
+            // A5/R6（第三版）：重置非 at(-1) 消息为 {0,0}，再给 at(-1) 写完整 usage。
+            // - OpenAI 兼容路径：message_delta 已收窄为 isAnthropic（不污染 thinking），
+            //   重置是幂等防御（消息创建时继承 {0,0}）
+            // - 原生 Anthropic 路径：消息创建时展开 partialMessage 继承了 message_start
+            //   的真实 input usage（{input: X, output: 0}）→ stats.ts/vcr 逐条累加
+            //   input 会重复 N 倍（N=块数，R6 前既有问题）；重置为 {0,0} 修复
+            // - HUD：getCurrentUsage 取 at(-1)（最后关闭块）→ 完整 usage ✓
+            // - 下游聚合：1 × 完整值 + (N−1) × {0,0} = 不重复 ✓
+            // 属性替换（非对象替换）安全：transcript 队列持有 message.message 引用，
+            // 序列化时读 usage 属性 → 新值生效。
+            const lastMsg = newMessages.at(-1)
+            for (const msg of newMessages) {
+              if (msg !== lastMsg) {
+                msg.message.usage = { input_tokens: 0, output_tokens: 0 }
+              }
+            }
+            if (lastMsg) {
+              lastMsg.message.usage = usage as unknown as Partial<BetaUsage>
+              lastMsg.message.stop_reason = stopReason
+            }
             break
+          }
         }
 
         yield {
@@ -2464,7 +2492,9 @@ async function* queryModel(
     // then yields, so tracking must be here to survive .return() at the yield.
     if (fallbackMessage) {
       const fallbackUsage = fallbackMessage.message.usage
-      usage = updateUsage(EMPTY_USAGE, fallbackUsage as BetaMessageDeltaUsage)
+      usage = updateUsage(EMPTY_USAGE, fallbackUsage as BetaMessageDeltaUsage, {
+        openaiCompatible: !isAnthropic,
+      })
       stopReason = fallbackMessage.message.stop_reason as BetaStopReason | null
       const fallbackCost = calculateUSDCost(resolvedModel, fallbackUsage as BetaUsage)
       costUSD += addToTotalSessionCost(fallbackCost, fallbackUsage as BetaUsage, options.model)
@@ -2557,26 +2587,31 @@ export function cleanupStream(stream: Stream<BetaRawMessageStreamEvent> | undefi
  * are typically set in message_start and remain constant. message_delta events may send
  * explicit 0 values for these fields, which should not overwrite the values from message_start.
  * We only update these fields if they have a non-null, non-zero value.
+ *
+ * R7：按协议区分守卫语义。Anthropic 原生流 message_delta 发 0 = "未提供"（>0 守卫）；
+ * OpenAI 兼容流（openaiCompatible: true）的 message_delta 总是携带完整真实值，
+ * 0 是真实值（如全缓存命中 input=0），直接覆盖——否则会被守卫丢弃而保留旧值。
  */
 export function updateUsage(
   usage: Readonly<NonNullableUsage>,
   partUsage: BetaMessageDeltaUsage | undefined,
+  opts?: { openaiCompatible?: boolean },
 ): NonNullableUsage {
   if (!partUsage) {
     return { ...usage }
   }
+  const accepts = (v: number | null | undefined): v is number =>
+    opts?.openaiCompatible ? v !== null && v !== undefined : v !== null && v > 0
   return {
-    input_tokens:
-      partUsage.input_tokens !== null && partUsage.input_tokens > 0 ? partUsage.input_tokens : usage.input_tokens,
-    cache_creation_input_tokens:
-      partUsage.cache_creation_input_tokens !== null && partUsage.cache_creation_input_tokens > 0
-        ? partUsage.cache_creation_input_tokens
-        : usage.cache_creation_input_tokens,
-    cache_read_input_tokens:
-      partUsage.cache_read_input_tokens !== null && partUsage.cache_read_input_tokens > 0
-        ? partUsage.cache_read_input_tokens
-        : usage.cache_read_input_tokens,
-    output_tokens: partUsage.output_tokens ?? usage.output_tokens,
+    input_tokens: accepts(partUsage.input_tokens) ? partUsage.input_tokens : usage.input_tokens,
+    cache_creation_input_tokens: accepts(partUsage.cache_creation_input_tokens)
+      ? partUsage.cache_creation_input_tokens
+      : usage.cache_creation_input_tokens,
+    cache_read_input_tokens: accepts(partUsage.cache_read_input_tokens)
+      ? partUsage.cache_read_input_tokens
+      : usage.cache_read_input_tokens,
+    // A5：output 与 input 对齐（0 视为"未提供"保留旧值 / OpenAI 兼容路径 0 是真实值直接覆盖）
+    output_tokens: accepts(partUsage.output_tokens) ? partUsage.output_tokens : usage.output_tokens,
     server_tool_use: {
       web_search_requests: partUsage.server_tool_use?.web_search_requests ?? usage.server_tool_use.web_search_requests,
       web_fetch_requests: partUsage.server_tool_use?.web_fetch_requests ?? usage.server_tool_use.web_fetch_requests,
@@ -2594,15 +2629,15 @@ export function updateUsage(
     // cache_deleted_input_tokens: returned by the API when cache editing
     // deletes KV cache content, but not in SDK types. Kept off NonNullableUsage
     // so the string is eliminated from external builds by dead code elimination.
-    // Uses the same > 0 guard as other token fields to prevent message_delta
-    // from overwriting the real value with 0.
+    // Uses the same guard as other token fields to prevent message_delta
+    // from overwriting the real value with 0 (anthropic) / accept real 0 (openai).
     ...(feature('CACHED_MICROCOMPACT')
       ? {
-          cache_deleted_input_tokens:
-            (partUsage as unknown as { cache_deleted_input_tokens?: number }).cache_deleted_input_tokens != null &&
-            (partUsage as unknown as { cache_deleted_input_tokens: number }).cache_deleted_input_tokens > 0
-              ? (partUsage as unknown as { cache_deleted_input_tokens: number }).cache_deleted_input_tokens
-              : ((usage as unknown as { cache_deleted_input_tokens?: number }).cache_deleted_input_tokens ?? 0),
+          cache_deleted_input_tokens: accepts(
+            (partUsage as unknown as { cache_deleted_input_tokens?: number }).cache_deleted_input_tokens,
+          )
+            ? (partUsage as unknown as { cache_deleted_input_tokens: number }).cache_deleted_input_tokens
+            : ((usage as unknown as { cache_deleted_input_tokens?: number }).cache_deleted_input_tokens ?? 0),
         }
       : {}),
     inference_geo: usage.inference_geo,

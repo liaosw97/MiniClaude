@@ -246,10 +246,18 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
   ): Usage {
     if (!usage) return { inputTokens: 0, outputTokens: 0 }
     const raw = usage as unknown as Record<string, unknown>
+    // A5：Anthropic input_tokens 语义不含缓存命中——OpenAI prompt_tokens 包含
+    // cached_tokens（全部命中时 prompt_tokens == cached_tokens，UI 显示
+    // 「cache read == input」且输入统计虚高）。扣除缓存命中部分对齐 Anthropic 语义。
+    const cache = this.extractCacheTokens(raw, model)
     return {
-      inputTokens: usage.prompt_tokens || 0,
-      outputTokens: usage.completion_tokens || 0,
-      ...this.extractCacheTokens(raw, model),
+      inputTokens: Math.max(
+        (usage.prompt_tokens ?? 0) - (cache.cacheReadTokens ?? 0),
+        0,
+      ),
+      // 仅缺失才兑底（避免中途 usage-only chunk 缺 completion_tokens 时产出 0）
+      outputTokens: usage.completion_tokens ?? 0,
+      ...cache,
     }
   }
 

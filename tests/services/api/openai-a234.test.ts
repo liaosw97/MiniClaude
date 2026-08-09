@@ -776,7 +776,8 @@ describe('A4 usage 缓存统计（用例 17-20）', () => {
     expect(parsed.content[0]).toEqual({ type: 'thinking', thinking: 'thinking...', signature: '' })
     expect(parsed.content[1]).toEqual({ type: 'text', text: 'Answer' })
     expect(parsed.usage).toEqual({
-      input_tokens: 10,
+      // R1：input_tokens 不含缓存命中（10 − 6 cache hit = 4，对齐 Anthropic 语义）
+      input_tokens: 4,
       output_tokens: 4,
       cache_read_input_tokens: 6,
       cache_creation_input_tokens: 4,

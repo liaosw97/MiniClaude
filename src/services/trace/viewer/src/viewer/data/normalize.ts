@@ -88,12 +88,35 @@ export function isStreaming(request: ApiRequestBody | null | undefined): boolean
 
 /**
  * 提取 usage 统计
- * Anthropic: usage 字段
- * OpenAI: usage 字段
+ * Anthropic: usage 字段（input_tokens/output_tokens）
+ * OpenAI: usage 字段（prompt_tokens/completion_tokens）——防御性归一化为
+ * Anthropic 字段名，避免 Token Usage 面板按 input_tokens 读取时得到 undefined。
  */
 export function getUsage(response: ApiResponse | null | undefined): Usage | undefined {
   if (!response) return undefined
-  return response.usage
+  const usage = response.usage
+  if (!usage) return undefined
+  const u = usage as unknown as Record<string, unknown>
+  // 已是 Anthropic 字段（input_tokens 存在）或空对象 → 原样返回
+  if (typeof u.input_tokens === 'number' && typeof u.output_tokens === 'number') {
+    return usage
+  }
+  // OpenAI 兼容格式：prompt_tokens / completion_tokens（可能含缓存明细）
+  if (typeof u.prompt_tokens === 'number' || typeof u.completion_tokens === 'number') {
+    const details = (u.prompt_tokens_details ?? {}) as Record<string, unknown>
+    const cacheRead =
+      typeof details.cached_tokens === 'number' && details.cached_tokens > 0
+        ? details.cached_tokens
+        : typeof u.prompt_cache_hit_tokens === 'number' && u.prompt_cache_hit_tokens > 0
+          ? u.prompt_cache_hit_tokens
+          : undefined
+    return {
+      input_tokens: (u.prompt_tokens as number) ?? 0,
+      output_tokens: (u.completion_tokens as number) ?? 0,
+      ...(cacheRead !== undefined ? { cache_read_input_tokens: cacheRead } : {}),
+    }
+  }
+  return usage
 }
 
 /**

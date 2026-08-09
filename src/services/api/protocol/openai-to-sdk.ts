@@ -246,7 +246,9 @@ export type BetaRawMessageStreamEvent =
       type: 'message_delta'
       event: 'message_delta'
       delta: { stop_reason: string | null; stop_sequence: string | null }
-      usage: {
+      // A5：usage 可选——OpenAI 端点未返回 usage（include_usage 关闭/旧 vLLM）时
+      // 省略该字段，claude.ts updateUsage(usage, undefined) 保留旧值而非覆盖为 0
+      usage?: {
         input_tokens: number
         output_tokens: number
         cache_read_input_tokens?: number
@@ -394,20 +396,29 @@ export async function* unifiedToSdkStream(
       case 'message_delta': {
         // A4：补 cache 字段映射（cache_read_input_tokens / cache_creation_input_tokens，
         // claude.ts updateUsage :2561-2579 对 0/null 不覆盖，NaN 防护天然成立）
+        // A5：usage 缺失（include_usage 关闭 / 旧 vLLM 不返回 usage chunk）时省略
+        // usage 字段而非兜底 {0,0}——updateUsage 对 undefined 保留旧值，避免
+        // output_tokens 被 0 覆盖 / input 无法保留（兜底 0 会被 updateUsage 的
+        // `??` 分支清空真实输出统计）。
+        const u = event.usage
         yield {
           type: 'message_delta',
           event: 'message_delta',
           delta: { stop_reason: event.stopReason ?? null, stop_sequence: null },
-          usage: {
-            input_tokens: event.usage?.inputTokens ?? 0,
-            output_tokens: event.usage?.outputTokens ?? 0,
-            ...(event.usage?.cacheReadTokens !== undefined
-              ? { cache_read_input_tokens: event.usage.cacheReadTokens }
-              : {}),
-            ...(event.usage?.cacheCreationTokens !== undefined
-              ? { cache_creation_input_tokens: event.usage.cacheCreationTokens }
-              : {}),
-          },
+          ...(u
+            ? {
+                usage: {
+                  input_tokens: u.inputTokens ?? 0,
+                  output_tokens: u.outputTokens ?? 0,
+                  ...(u.cacheReadTokens !== undefined
+                    ? { cache_read_input_tokens: u.cacheReadTokens }
+                    : {}),
+                  ...(u.cacheCreationTokens !== undefined
+                    ? { cache_creation_input_tokens: u.cacheCreationTokens }
+                    : {}),
+                },
+              }
+            : {}),
         }
         break
       }
