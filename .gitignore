@@ -3,6 +3,7 @@ dist/
 /cli
 /cli-dev
 openclaw/
+key-*/
 
 # 构建产物
 *.exe
