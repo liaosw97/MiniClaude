@@ -4,10 +4,13 @@
  * 对于大数据集（>50 条记录），仅解析元数据构建 stub 条目，
  * 完整数据在用户选中时才懒加载。
  *
- * 优化内存使用和初始加载时间。
+ * 兼容两种输入格式（#21）：
+ * - 广播格式（已有 request_id 的 SSE 实时记录）→ 单条独立 stub
+ * - 持久化 TraceRecord（{type, timestamp, data}）→ 按 data.turn 分组配对为一条 stub
  */
 
 import type { TraceEntry } from '../../shared/types'
+import { adaptTraceRecords, isTraceRecord } from './adapt'
 
 // ─── 类型定义 ─────────────────────────────────────────────────────────────────
 
@@ -26,6 +29,8 @@ export interface StubEntry {
   lineIndex: number
   /** 原始 JSONL 内容（可选，用于小数据集内联） */
   raw?: string
+  /** 原始 JSONL 行集合（TraceRecord 按 turn 配对时含 request + response 两行） */
+  rawLines?: string[]
 }
 
 /** 懒加载状态 */
@@ -51,13 +56,34 @@ const state: LazyState = {
  * 从 JSONL 行构建 stub 条目
  *
  * 仅提取元数据字段，不解析完整的 request/response body。
- * 大幅减少内存占用和解析时间。
+ * 兼容广播格式与 TraceRecord 格式（#21）。
  */
 export function buildStubEntry(line: string, lineIndex: number): StubEntry | null {
   try {
     const entry = JSON.parse(line)
 
-    // 提取 request 元数据
+    // TraceRecord 格式（持久化）：{ type, timestamp, data: { body, turn, method, path, status } }
+    if (isTraceRecord(entry)) {
+      const data = entry.data ?? {}
+      const isResponse = entry.type === 'response'
+      const body = (data.body ?? {}) as any
+      const model = body.model ?? 'unknown'
+      return {
+        request_id: `hist-${data.turn ?? lineIndex}-${entry.timestamp}`,
+        turn: String(data.turn ?? ''),
+        timestamp: entry.timestamp ?? '',
+        model,
+        method: isResponse ? 'POST' : (data.method ?? 'POST'),
+        path: isResponse ? '' : (data.path ?? ''),
+        status: isResponse ? (data.status ?? 0) : 0,
+        duration_ms: 0,
+        transport: 'fetch',
+        lineIndex,
+        raw: line,
+      }
+    }
+
+    // 广播格式（实时 SSE 记录 / 旧文件）
     const request = entry.request ?? {}
     const response = entry.response ?? {}
 
@@ -81,6 +107,7 @@ export function buildStubEntry(line: string, lineIndex: number): StubEntry | nul
 
 /**
  * 从 JSONL 内容构建 stub 列表
+ * 广播格式行单独成 stub；TraceRecord 行按 data.turn 分组配对（request+response → 一条）
  */
 export function buildStubList(jsonlContent: string): StubEntry[] {
   const lines = jsonlContent.trim().split('\n')
@@ -89,14 +116,51 @@ export function buildStubList(jsonlContent: string): StubEntry[] {
   state.fullEntries.clear()
 
   const stubs: StubEntry[] = []
+  const groups = new Map<number, { records: any[]; rawLines: string[] }>()
+
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim()
     if (!line) continue
 
-    const stub = buildStubEntry(line, i)
-    if (stub) {
-      stubs.push(stub)
+    try {
+      const parsed = JSON.parse(line)
+      if (isTraceRecord(parsed) && typeof parsed.data?.turn === 'number') {
+        const turn = parsed.data.turn
+        if (!groups.has(turn)) groups.set(turn, { records: [], rawLines: [] })
+        groups.get(turn)!.records.push(parsed)
+        groups.get(turn)!.rawLines.push(line)
+      } else {
+        const stub = buildStubEntry(line, i)
+        if (stub) stubs.push(stub)
+      }
+    } catch {
+      // 无效 JSON 行跳过
     }
+  }
+
+  // TraceRecord 按 turn 分组构建 stub（与 adaptTraceRecords 的 request_id 公式一致）
+  const turns = [...groups.keys()].sort((a, b) => a - b)
+  for (const turn of turns) {
+    const g = groups.get(turn)!
+    const req = g.records.find(r => r.type === 'request')
+    const res = g.records.find(r => r.type === 'response')
+    const reqData = req?.data ?? {}
+    const resData = res?.data ?? {}
+    const reqBody = (reqData.body ?? {}) as any
+    const resBody = (resData.body ?? {}) as any
+    stubs.push({
+      request_id: req ? `hist-${turn}-${req.timestamp}` : `hist-${turn}-${res?.timestamp ?? ''}`,
+      turn: String(turn),
+      timestamp: res?.timestamp ?? req?.timestamp ?? '',
+      model: resBody.model ?? reqBody.model ?? 'unknown',
+      method: reqData.method ?? 'POST',
+      path: reqData.path ?? '',
+      status: resData.status ?? 0,
+      duration_ms: 0,
+      transport: 'fetch',
+      lineIndex: -1,
+      rawLines: g.rawLines,
+    })
   }
 
   state.stubs = stubs
@@ -116,7 +180,7 @@ export async function buildStubListFromFile(file: File): Promise<StubEntry[]> {
 /**
  * 获取完整条目（懒加载）
  *
- * 首次调用时解析原始 JSONL 行，后续调用返回缓存。
+ * 首次调用时解析原始 JSONL 行并经由 adaptTraceRecords 适配（#21），后续调用返回缓存。
  */
 export function getFullEntry(requestId: string): TraceEntry | null {
   // 已缓存
@@ -125,13 +189,19 @@ export function getFullEntry(requestId: string): TraceEntry | null {
 
   // 查找对应的 stub
   const stub = state.stubs.find(s => s.request_id === requestId)
-  if (!stub || !stub.raw) return null
+  if (!stub) return null
 
   // 解析完整条目
   try {
-    const fullEntry = JSON.parse(stub.raw) as TraceEntry
-    state.fullEntries.set(requestId, fullEntry)
-    return fullEntry
+    const lines = stub.rawLines && stub.rawLines.length > 0 ? stub.rawLines : (stub.raw ? [stub.raw] : [])
+    const records = lines.map(l => JSON.parse(l)).filter(Boolean)
+    const adapted = adaptTraceRecords(records)
+    const entry = adapted.find(e => e.request_id === requestId) ?? adapted[0] ?? null
+    if (entry) {
+      state.fullEntries.set(requestId, entry)
+      return entry
+    }
+    return null
   } catch {
     return null
   }

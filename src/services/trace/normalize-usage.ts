@@ -17,10 +17,13 @@ export function normalizeUsage(usage: Record<string, unknown>): NormalizedUsage 
   // Anthropic 格式: input_tokens, output_tokens, cache_read_input_tokens
   if ('input_tokens' in usage && 'output_tokens' in usage) {
     const u = usage as any
+    const hasIn = typeof u.input_tokens === 'number'
+    const hasOut = typeof u.output_tokens === 'number'
     return {
       input_tokens: u.input_tokens ?? null,
       output_tokens: u.output_tokens ?? null,
-      total_tokens: (u.input_tokens ?? 0) + (u.output_tokens ?? 0) || null,
+      // #28: input/output 均为 0 时应保留 0（0 || null 会吞掉 0-token 响应）
+      total_tokens: hasIn || hasOut ? (u.input_tokens ?? 0) + (u.output_tokens ?? 0) : null,
       cache_read_input_tokens: u.cache_read_input_tokens ?? null,
       cache_creation_input_tokens: u.cache_creation_input_tokens ?? null,
     }

@@ -9,6 +9,12 @@ export interface TraceRecord {
     body?: unknown
     headers?: Record<string, string>
     turn?: number
+    /** 请求方法（request 记录；持久化广播格式的 method，供历史数据回放） */
+    method?: string
+    /** 请求路径（request 记录） */
+    path?: string
+    /** HTTP 状态码（response 记录） */
+    status?: number
     usage?: {
       input_tokens: number
       output_tokens: number

@@ -139,7 +139,14 @@ function generateViewerBody(): string {
     <div id="position-indicator" class="position-indicator"></div>
     <div id="sidebar" class="sidebar"></div>
   </div>
-  <div id="detail" class="detail"></div>
+  <div id="detail-area" class="detail-area">
+    <div id="detail-tabs" class="detail-tabs" style="display:none">
+      <div class="detail-tab active" data-view="detail">Detail</div>
+      <div class="detail-tab" data-view="raw">Raw</div>
+    </div>
+    <div id="detail" class="detail"></div>
+    <div id="trace-view" class="trace-view" style="display:none"></div>
+  </div>
 </div>
 <div id="mobile-back-btn" class="mobile-back-btn" style="display:none">← Back</div>
 <div id="mobile-nav-bar" class="mobile-nav-bar" style="display:none">

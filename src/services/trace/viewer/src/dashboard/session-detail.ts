@@ -42,7 +42,7 @@ export function renderDetail(sessionId: string): void {
       </div>
     </div>
     <div class="viewer-frame-wrap">
-      <iframe src="/api/sessions/${encodeURIComponent(sessionId)}/html"></iframe>
+      <iframe src="/api/sessions/${encodeURIComponent(sessionId)}/html?embed=1"></iframe>
     </div>
   `
 

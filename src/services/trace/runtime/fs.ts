@@ -1,5 +1,5 @@
 // src/services/trace/runtime/fs.ts
-import { mkdir, appendFile, readFile, writeFile, unlink, readdir } from 'fs/promises'
+import { mkdir, appendFile, readFile, writeFile, unlink, readdir, rename } from 'fs/promises'
 import { existsSync } from 'fs'
 
 export interface FileSystem {
@@ -9,6 +9,7 @@ export interface FileSystem {
   mkdir(path: string, opts?: { recursive?: boolean }): Promise<void>
   readDir(path: string): Promise<string[]>
   unlink(path: string): Promise<void>
+  rename(oldPath: string, newPath: string): Promise<void>
   exists(path: string): Promise<boolean>
 }
 
@@ -23,6 +24,7 @@ export function createDefaultFileSystem(): FileSystem {
     async mkdir(path, opts) { await mkdir(path, opts || { recursive: true }) },
     async readDir(path) { return await readdir(path) },
     async unlink(path) { await unlink(path) },
+    async rename(oldPath, newPath) { await rename(oldPath, newPath) },
     async exists(path) { return existsSync(path) },
   }
 }
@@ -44,6 +46,7 @@ export function createDenoFileSystem(): FileSystem {
         return entries
       },
       async unlink(path) { await deno.remove(path) },
+      async rename(oldPath, newPath) { await deno.rename(oldPath, newPath) },
       async exists(path) { try { await deno.stat(path); return true } catch { return false } },
     }
   }

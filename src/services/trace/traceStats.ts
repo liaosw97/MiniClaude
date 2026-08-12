@@ -1,5 +1,6 @@
 import { getSessionTrace, readIndex, getTracesDir } from './traceStore.js'
 import { traceLogger } from './traceLogger.js'
+import { getRecordUsage, getRecordModel, getRecordStatusCode } from './record-access.js'
 import { join } from 'path'
 
 export interface GlobalStats {
@@ -29,17 +30,11 @@ export async function collectGlobalStats(configDir?: string): Promise<GlobalStat
   let totalRequests = 0
   let totalTokens = 0
   let totalCacheHits = 0
-  let totalResponseTime = 0
-  let sessionsWithTime = 0
 
   for (const s of sessions) {
     totalRequests += s.turns || 0
     totalTokens += (s.totalInputTokens || 0) + (s.totalOutputTokens || 0)
     totalCacheHits += s.cacheHits || 0
-    if (s.cacheHitRate !== undefined) {
-      totalResponseTime += s.cacheHitRate
-      sessionsWithTime++
-    }
   }
 
   return {
@@ -47,7 +42,8 @@ export async function collectGlobalStats(configDir?: string): Promise<GlobalStat
     totalRequests,
     totalTokens,
     cacheHitRate: totalRequests > 0 ? totalCacheHits / totalRequests : 0,
-    avgResponseTime: sessionsWithTime > 0 ? Math.round(totalResponseTime / sessionsWithTime) : 0,
+    // #4: SessionMetadata 无 responseTime 字段，cacheHitRate 也不是响应时间——该字段恒为 0
+    avgResponseTime: 0,
   }
 }
 
@@ -57,13 +53,17 @@ export async function collectSessionStats(sessionId: string, records?: any[]): P
   let errorCount = 0
 
   for (const r of (records || [])) {
-    const usage = r.normalized_usage || r.response?.body?.usage
+    // #1: 统一访问路径 data?.normalized_usage || data?.usage
+    const usage = getRecordUsage(r) as any
     if (usage) {
       totalTokens += (usage.input_tokens || 0) + (usage.output_tokens || 0)
     }
-    const model = r.response?.body?.model || 'unknown'
+    // #1: model 取自 data.body.model
+    const model = getRecordModel(r)
     modelDistribution[model] = (modelDistribution[model] || 0) + 1
-    if (r.response?.status && r.response.status >= 400) errorCount++
+    // #1: TraceRecord 无 status 字段，错误码在 data.error.statusCode（error 记录）
+    const status = getRecordStatusCode(r)
+    if (status !== undefined && status >= 400) errorCount++
   }
 
   return {
@@ -84,6 +84,8 @@ async function collectStatsFromJsonl(configDir?: string): Promise<GlobalStats> {
   let totalLines = 0
   let totalInput = 0
   let totalOutput = 0
+  let requestCount = 0
+  let totalCacheHits = 0
   const sessionIds = new Set<string>()
 
   try {
@@ -112,11 +114,15 @@ async function collectStatsFromJsonl(configDir?: string): Promise<GlobalStats> {
           for (const line of lines) {
             try {
               const parsed = JSON.parse(line)
-              const usage = parsed.normalized_usage || parsed.response?.body?.usage
+              // #1: 统一访问路径 data?.normalized_usage || data?.usage
+              const usage = parsed.data?.normalized_usage || parsed.data?.usage
               if (usage) {
                 totalInput += usage.input_tokens || 0
                 totalOutput += usage.output_tokens || 0
+                // #4: 请求命中缓存 = 响应的 cache_read_input_tokens > 0
+                if ((usage.cache_read_input_tokens || 0) > 0) totalCacheHits++
               }
+              if (parsed.type === 'request') requestCount++
             } catch {
               // skip individual parse errors
             }
@@ -134,7 +140,8 @@ async function collectStatsFromJsonl(configDir?: string): Promise<GlobalStats> {
     totalSessions: sessionIds.size,
     totalRequests: totalLines,
     totalTokens: totalInput + totalOutput,
-    cacheHitRate: 0,
+    // #4: cache 命中率 = 命中缓存的响应数 / 请求数（与索引路径语义一致）
+    cacheHitRate: requestCount > 0 ? totalCacheHits / requestCount : 0,
     avgResponseTime: 0,
   }
 }
@@ -180,7 +187,8 @@ export async function traceStats(sessionId?: string, configDir?: string): Promis
         `  总会话数: ${fallback.totalSessions}`,
         `  总请求数: ${fallback.totalRequests}`,
         `  总 Token 量: ${fallback.totalTokens}`,
-        `  (降级模式下 cache 命中率和平均响应时间不可用)`,
+        `  Cache 命中率: ${(fallback.cacheHitRate * 100).toFixed(1)}%`,
+        `  (降级模式下平均响应时间不可用)`,
         `  提示: 建议运行 trace reindex 修复索引`,
       ].join('\n')
     } catch (fallbackErr) {

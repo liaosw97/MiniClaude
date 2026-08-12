@@ -1,6 +1,7 @@
 // src/services/trace/index-lock.ts
 import { getFileSystem } from './runtime/fs.js'
 import { getIndexPath } from './traceStore.js'
+import { dirname } from 'path'
 
 // 内存锁 Map
 const locks = new Map<string, Promise<void>>()
@@ -91,7 +92,7 @@ export function stopPeriodicFlush(): void {
 }
 
 /**
- * 将脏缓存写入磁盘
+ * 将脏缓存写入磁盘（原子写：tmp + rename，避免并发写损坏）
  * 遍历所有缓存条目，按 key 确定各自路径写入
  */
 export async function flushCache(): Promise<void> {
@@ -102,12 +103,15 @@ export async function flushCache(): Promise<void> {
 
     const configDir = key === 'default' ? undefined : key
     const indexPath = getIndexPath(configDir)
-    const dir = indexPath.includes('\\') ? indexPath.substring(0, indexPath.lastIndexOf('\\')) : indexPath
+    // POSIX 路径不含反斜杠，必须用 dirname 计算目录（#23）
+    const dir = dirname(indexPath)
 
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         await fs.mkdir(dir, { recursive: true })
-        await fs.writeFile(indexPath, JSON.stringify(entry.data, null, 2))
+        const tmpPath = indexPath + '.tmp'
+        await fs.writeFile(tmpPath, JSON.stringify(entry.data, null, 2))
+        await fs.rename(tmpPath, indexPath)
         entry.dirty = false
         writeCount = 0
         break

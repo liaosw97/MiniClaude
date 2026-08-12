@@ -19,6 +19,7 @@ import i18nData from '../../viewer_i18n.json'
 
 // 数据层
 import { getMessages, extractSystem, getUsage, getResponseOutput } from './data/normalize'
+import { adaptTraceRecords } from './data/adapt'
 import { buildStubListFromFile, getFullEntry, getStubs, shouldUseLazyLoading } from './data/lazy'
 import { SSEManager, type SSEStatus } from './data/sse'
 
@@ -32,19 +33,27 @@ import { initSidebar, renderSidebar, selectEntry, selectNext, selectPrev, select
 // 详情面板
 import { initDetail, updateDetail, clearDetail } from './detail/panel'
 
+// 原始数据视图（#21: 接线 trace-view，进入打包入口）
+import { initTraceView, updateTraceView, clearTraceView } from './detail/trace-view'
+
 // Diff 系统
 import { diffRequest } from './diff/engine'
 import { renderStructuralDiff } from './diff/render'
 
 // ─── 类型定义 ─────────────────────────────────────────────────────────────────
 
-type ViewerMode = 'live' | 'embedded' | 'lazy' | 'file-drop'
+type ViewerMode = 'live' | 'embedded' | 'file-drop'
+
+type ViewMode = 'detail' | 'raw'
 
 interface ViewerState {
   mode: ViewerMode
   entries: TraceEntry[]
   selectedId: string | null
   sseManager: SSEManager | null
+  viewMode: ViewMode
+  /** 文件懒加载模式（>50 行）：stub 仅含元数据，点击时经 getFullEntry 取完整数据 */
+  lazyMode: boolean
 }
 
 // ─── 状态管理 ─────────────────────────────────────────────────────────────────
@@ -56,6 +65,8 @@ const state: ViewerState = {
   entries: [],
   selectedId: null,
   sseManager: null,
+  viewMode: 'detail',
+  lazyMode: false,
 }
 
 /**
@@ -89,11 +100,6 @@ function detectMode(): ViewerMode {
   // 嵌入数据模式（trace export 生成的 HTML）
   if (typeof (window as any)._traceData !== 'undefined') {
     return 'embedded'
-  }
-
-  // 懒加载模式（内嵌元数据）
-  if (typeof (window as any).EMBEDDED_TRACE_META !== 'undefined') {
-    return 'lazy'
   }
 
   // 实时模式（trace server 注入）
@@ -143,14 +149,14 @@ function initViewerPanels(): void {
     },
   })
 
+  // 初始化原始数据视图（#21）
+  initTraceView()
+
   // 初始化侧边栏
   initSidebar(state.entries, {
     onSelect: (requestId) => {
       state.selectedId = requestId
-      const entry = state.entries.find(e => e.request_id === requestId)
-      if (entry) {
-        updateDetail(entry)
-      }
+      renderSelectedEntry()
     },
   })
 
@@ -248,6 +254,78 @@ function updateLiveStatus(status: SSEStatus): void {
 }
 
 /**
+ * 解析条目：懒加载模式下 stub 只有元数据（body 为 null），
+ * 选中时经 getFullEntry 取完整数据并回填到 state.entries（#21 二次检查问题 2）
+ */
+function resolveEntry(requestId: string): TraceEntry | null {
+  const idx = state.entries.findIndex(e => e.request_id === requestId)
+  if (idx === -1) return null
+  const entry = state.entries[idx]
+
+  if (
+    state.lazyMode &&
+    entry.request?.body === null &&
+    entry.response?.body === null
+  ) {
+    const full = getFullEntry(requestId)
+    if (full) {
+      state.entries[idx] = full
+      return full
+    }
+  }
+  return entry
+}
+
+/**
+ * 渲染当前选中的条目（按视图模式：详情 / 原始数据）
+ */
+function renderSelectedEntry(): void {
+  const entry = resolveEntry(state.selectedId)
+  if (!entry) return
+  if (state.viewMode === 'raw') {
+    updateTraceView(entry)
+  } else {
+    updateDetail(entry)
+  }
+}
+
+/**
+ * 切换详情 / 原始数据视图（#21: trace-view 接线）
+ */
+function setViewMode(mode: ViewMode): void {
+  state.viewMode = mode
+
+  const tabs = $('#detail-tabs')
+  tabs?.querySelectorAll('.detail-tab').forEach(t => {
+    t.classList.toggle('active', (t as HTMLElement).dataset.view === mode)
+  })
+
+  const detail = $('#detail')
+  const traceView = $('#trace-view')
+  if (detail) (detail as HTMLElement).style.display = mode === 'detail' ? '' : 'none'
+  if (traceView) (traceView as HTMLElement).style.display = mode === 'raw' ? '' : 'none'
+
+  renderSelectedEntry()
+}
+
+/**
+ * 初始化详情/原始视图切换标签
+ */
+function initViewTabs(): void {
+  const tabs = $('#detail-tabs')
+  if (!tabs) return
+
+  tabs.addEventListener('click', (e) => {
+    const tab = (e.target as HTMLElement).closest('.detail-tab')
+    if (!tab) return
+    const view = (tab as HTMLElement).dataset.view
+    if (view === 'detail' || view === 'raw') {
+      setViewMode(view)
+    }
+  })
+}
+
+/**
  * 显示主区域
  */
 function showMainArea(): void {
@@ -255,6 +333,10 @@ function showMainArea(): void {
   const dropZone = $('#drop-zone')
   if (mainArea) (mainArea as HTMLElement).style.display = 'flex'
   if (dropZone) (dropZone as HTMLElement).style.display = 'none'
+
+  // 显示详情/原始视图标签（#21）
+  const tabs = $('#detail-tabs')
+  if (tabs) (tabs as HTMLElement).style.display = 'flex'
 }
 
 /**
@@ -281,7 +363,8 @@ async function loadHistoricalData(): Promise<TraceEntry[]> {
     }
 
     const traces = await tracesResponse.json()
-    return Array.isArray(traces) ? traces : []
+    // #21: TraceRecord → TraceEntry 适配（服务端返回持久化格式，viewer 需要广播格式）
+    return adaptTraceRecords(Array.isArray(traces) ? traces : [])
   } catch (error) {
     console.error('Failed to load historical data:', error)
     // 显示 UI 错误提示
@@ -386,7 +469,8 @@ async function loadFile(file: File): Promise<void> {
   const lines = text.trim().split('\n')
 
   if (shouldUseLazyLoading(lines.length)) {
-    // 懒加载模式
+    // 懒加载模式（stub 仅元数据；完整数据在选中时经 getFullEntry 加载）
+    state.lazyMode = true
     const stubs = await buildStubListFromFile(file)
     state.entries = stubs.map(s => ({
       request_id: s.request_id,
@@ -398,17 +482,20 @@ async function loadFile(file: File): Promise<void> {
       transport: s.transport,
     }))
   } else {
-    // 完整加载
-    state.entries = lines
-      .filter(line => line.trim())
-      .map(line => {
-        try {
-          return JSON.parse(line)
-        } catch {
-          return null
-        }
-      })
-      .filter(Boolean)
+    // 完整加载（#21: 统一走适配层，历史 TraceRecord 才能正确渲染）
+    state.lazyMode = false
+    state.entries = adaptTraceRecords(
+      lines
+        .filter(line => line.trim())
+        .map(line => {
+          try {
+            return JSON.parse(line)
+          } catch {
+            return null
+          }
+        })
+        .filter(Boolean)
+    )
   }
 
   if (state.entries.length === 0) {
@@ -461,25 +548,12 @@ async function initLiveMode(): Promise<void> {
 }
 
 /**
- * 初始化嵌入数据模式
+ * 初始化嵌入数据模式（#21: _traceData 为持久化 TraceRecord，需适配）
  */
 function initEmbeddedMode(): void {
   const data = (window as any)._traceData
   if (data && Array.isArray(data)) {
-    state.entries = data
-    showMainArea()
-    initViewerPanels()
-    renderSidebar()
-  }
-}
-
-/**
- * 初始化懒加载模式
- */
-function initLazyMode(): void {
-  const meta = (window as any).EMBEDDED_TRACE_META
-  if (meta && Array.isArray(meta)) {
-    state.entries = meta
+    state.entries = adaptTraceRecords(data)
     showMainArea()
     initViewerPanels()
     renderSidebar()
@@ -491,6 +565,7 @@ function initLazyMode(): void {
 function main(): void {
   initCommonUi()
   initKeyboardNavigation()
+  initViewTabs()
 
   const mode = detectMode()
   state.mode = mode
@@ -503,10 +578,6 @@ function main(): void {
 
     case 'embedded':
       initEmbeddedMode()
-      break
-
-    case 'lazy':
-      initLazyMode()
       break
 
     case 'file-drop':

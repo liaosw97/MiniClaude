@@ -3,9 +3,9 @@
  * 负责 JSONL 文件读写和会话索引管理
  */
 
-import { join, sep } from 'path'
+import { join, sep, dirname } from 'path'
 import { homedir } from 'os'
-import { mkdir, appendFile, readFile, writeFile } from 'fs/promises'
+import { mkdir, appendFile, readFile, writeFile, rename } from 'fs/promises'
 import { TRACES_DIR, INDEX_FILE, type TraceRecord, type TraceIndex, type SessionMetadata } from './types.js'
 import { traceLogger } from './traceLogger.js'
 import { withLock, createIndexCache, flushCache, incrementWriteCount } from './index-lock.js'
@@ -57,10 +57,14 @@ export async function readIndex(configDir?: string): Promise<TraceIndex> {
     const content = await readFile(indexPath, 'utf-8')
     const index = JSON.parse(content)
     indexCache.set(cacheKey, index)
+    // 缓存内容与磁盘一致，标记为干净，避免 flushCache 重复写盘（#8）
+    indexCache.markClean(cacheKey)
     return index
   } catch (error) {
     const empty: TraceIndex = { sessions: [] }
     indexCache.set(cacheKey, empty)
+    // #8: 读失败不代表需要落盘空索引——flushCache 可能用空索引覆盖磁盘上的真实索引
+    indexCache.markClean(cacheKey)
     return empty
   }
 }
@@ -68,80 +72,53 @@ export async function readIndex(configDir?: string): Promise<TraceIndex> {
 /**
  * 扫描所有 JSONL 文件重建 index.json
  * 用于启动时检测不一致或手动修复
+ * 与 CLI traceReindex 共用 scan.ts（#1/#29/#31/跨日期合并语义一致），
+ * 不再只取首个日期文件、不再用 Object.assign 覆盖扫描值
  */
 export async function reindex(configDir?: string): Promise<{ recovered: number; total: number }> {
   const tracesDir = getTracesDir(configDir)
-  const indexPath = getIndexPath(configDir)
 
   // 读取现有索引（如果存在）
   let existingIndex: TraceIndex
   try {
-    const content = await readFile(indexPath, 'utf-8')
+    const content = await readFile(getIndexPath(configDir), 'utf-8')
     existingIndex = JSON.parse(content)
   } catch {
     existingIndex = { sessions: [] }
   }
 
-  // 扫描 traces 目录下的所有 JSONL 文件
-  const sessionMap = new Map<string, SessionMetadata>()
+  // 扫描全部 JSONL（动态导入避免与 traceReindex 的静态依赖循环）
+  const { scanTraceFiles } = await import('./scan.js')
+  const { sessions } = await scanTraceFiles(tracesDir)
 
-  try {
-    const { readdir } = await import('fs/promises')
-    const dateDirs = await readdir(tracesDir, { withFileTypes: true })
-    for (const dateDir of dateDirs) {
-      if (!dateDir.isDirectory()) continue
-      const datePath = join(tracesDir, dateDir.name)
-      const files = await readdir(datePath)
-      for (const file of files) {
-        if (!file.endsWith('.jsonl')) continue
-        const sessionId = file.replace('.jsonl', '')
-        if (!sessionMap.has(sessionId)) {
-          sessionMap.set(sessionId, {
-            id: sessionId,
-            date: dateDir.name,
-            model: 'unknown',
-            startedAt: new Date().toISOString(),
-            lastActivity: new Date().toISOString(),
-            turns: 0,
-            lastTurn: 0,
-            totalInputTokens: 0,
-            totalOutputTokens: 0,
-          })
-        }
-      }
-    }
-  } catch {
-    // traces 目录不存在或无法读取
+  // 仅用旧索引回填扫描未覆盖的字段（不覆盖扫描值：跨日期/续传点/token 以磁盘为准）
+  const oldById = new Map(existingIndex.sessions.map(s => [s.id, s]))
+  for (const scanned of sessions.values()) {
+    const old = oldById.get(scanned.id)
+    if (!old) continue
+    if (scanned.model === 'unknown' && old.model !== 'unknown') scanned.model = old.model
   }
 
-  // 合并现有索引中的元数据（model、turns、tokens）
-  for (const existing of existingIndex.sessions) {
-    const existing_sessions_1 = sessionMap.get(existing.id)
-    if (existing_sessions_1) {
-      Object.assign(existing_sessions_1, existing)
-    }
-  }
-
-  const recoveredSessions = Array.from(sessionMap.values())
+  const recoveredSessions = Array.from(sessions.values())
     .sort((a, b) => new Date(b.lastActivity).getTime() - new Date(a.lastActivity).getTime())
 
   // 只有当有差异时才写回
   const changed = JSON.stringify(recoveredSessions) !== JSON.stringify(existingIndex.sessions)
   if (changed) {
     const newIndex: TraceIndex = { sessions: recoveredSessions }
-    await mkdir(getIndexPath(configDir).replace(/index\.json$/, ''), { recursive: true })
-    await writeFile(indexPath, JSON.stringify(newIndex, null, 2))
-    indexCache.set(configDir || 'default', newIndex)
+    // #8/#22: 复用 writeIndex（原子写 tmp+rename + 同步内存缓存并 markClean），
+    // 避免直接 writeFile 后缓存标脏导致 flushCache 双写/覆盖
+    await writeIndex(newIndex, configDir)
   }
 
   return {
-    recovered: recoveredSessions.length - existingIndex.sessions.length,
+    recovered: Math.max(0, recoveredSessions.length - existingIndex.sessions.length),
     total: recoveredSessions.length,
   }
 }
 
 /**
- * 写入 index.json
+ * 写入 index.json（原子写：tmp + rename，成功后标记缓存干净）
  * @param index 索引对象
  * @param configDir 配置目录路径
  */
@@ -150,11 +127,15 @@ export async function writeIndex(index: TraceIndex, configDir?: string): Promise
   indexCache.set(cacheKey, index)
 
   const indexPath = getIndexPath(configDir)
-  const dir = indexPath.substring(0, indexPath.lastIndexOf(sep))
+  const dir = dirname(indexPath)
 
   try {
     await mkdir(dir, { recursive: true })
-    await writeFile(indexPath, JSON.stringify(index, null, 2))
+    const tmpPath = indexPath + '.tmp'
+    await writeFile(tmpPath, JSON.stringify(index, null, 2))
+    await rename(tmpPath, indexPath)
+    // 已落盘，缓存不再脏，避免 flushCache 再次写盘（#8）
+    indexCache.markClean(cacheKey)
     incrementWriteCount()
   } catch (error) {
     traceLogger.error('Failed to write index', error)
@@ -187,14 +168,47 @@ export async function createSessionEntry(sessionId: string, model: string, confi
 }
 
 /**
+ * 确保会话条目存在于索引中（不存在则创建，已存在则仅在 model 有值时补全）
+ * 会话生命周期闭环（#3）：新会话首次请求时入索引，后续 updateSessionEntry 才能命中
+ */
+export async function ensureSessionEntry(sessionId: string, model: string, configDir?: string): Promise<void> {
+  await withLock(`session:${sessionId}`, async () => {
+    const index = await readIndex(configDir)
+    const existing = index.sessions.find(s => s.id === sessionId)
+
+    if (existing) {
+      // 补全模型名（首次请求可能未知，响应返回后回填）
+      if (model && model !== 'unknown' && existing.model !== model) {
+        existing.model = model
+        await writeIndex(index, configDir)
+      }
+      return
+    }
+
+    const entry: SessionMetadata = {
+      id: sessionId,
+      date: new Date().toISOString().split('T')[0],
+      model: model || 'unknown',
+      startedAt: new Date().toISOString(),
+      lastActivity: new Date().toISOString(),
+      turns: 0,
+      lastTurn: 0,
+      totalInputTokens: 0,
+      totalOutputTokens: 0
+    }
+    index.sessions.unshift(entry)
+    await writeIndex(index, configDir)
+  })
+}
+
+/**
  * 更新会话索引条目
- * @param sessionId 会话 ID
- * @param updates 更新数据
- * @param configDir 配置目录路径
+ * token 字段为**累加**语义（每次响应写入单次请求的增量，#2），
+ * turns / lastTurn 为覆盖语义（由 turnCounter 传入的绝对值）。
  */
 export async function updateSessionEntry(
   sessionId: string,
-  updates: Partial<Pick<SessionMetadata, 'turns' | 'lastTurn' | 'totalInputTokens' | 'totalOutputTokens' | 'lastActivity'>>,
+  updates: Partial<Pick<SessionMetadata, 'turns' | 'lastTurn' | 'totalInputTokens' | 'totalOutputTokens' | 'cacheHits' | 'lastActivity'>>,
   configDir?: string
 ): Promise<void> {
   await withLock(`session:${sessionId}`, async () => {
@@ -202,7 +216,21 @@ export async function updateSessionEntry(
     const session = index.sessions.find(s => s.id === sessionId)
 
     if (session) {
-      Object.assign(session, updates, { lastActivity: new Date().toISOString() })
+      // token 累加（读旧值 + 新值）
+      if (typeof updates.totalInputTokens === 'number') {
+        session.totalInputTokens = (session.totalInputTokens || 0) + updates.totalInputTokens
+      }
+      if (typeof updates.totalOutputTokens === 'number') {
+        session.totalOutputTokens = (session.totalOutputTokens || 0) + updates.totalOutputTokens
+      }
+      // #4: cacheHits 累加（每次响应 cache_read_input_tokens > 0 计 1 次命中）
+      if (typeof updates.cacheHits === 'number') {
+        session.cacheHits = (session.cacheHits || 0) + updates.cacheHits
+      }
+      // turns / lastTurn 覆盖（turnCounter 绝对值）
+      if (updates.turns !== undefined) session.turns = updates.turns
+      if (updates.lastTurn !== undefined) session.lastTurn = updates.lastTurn
+      session.lastActivity = new Date().toISOString()
       await writeIndex(index, configDir)
     }
   })
@@ -226,6 +254,13 @@ export async function listSessions(configDir?: string): Promise<SessionMetadata[
  * @param configDir 配置目录路径
  * @returns trace 记录数组
  */
+/**
+ * 获取会话的 trace 记录
+ * #7: 流式逐行读取，坏行跳过（单行损坏不影响整个会话）；避免大文件整读内存占用
+ * @param sessionId 会话 ID
+ * @param configDir 配置目录路径
+ * @returns trace 记录数组
+ */
 export async function getSessionTrace(sessionId: string, configDir?: string): Promise<TraceRecord[]> {
   const index = await readIndex(configDir)
   const session = index.sessions.find(s => s.id === sessionId)
@@ -235,12 +270,27 @@ export async function getSessionTrace(sessionId: string, configDir?: string): Pr
   }
 
   const filePath = getTraceFilePath(sessionId, session.date, configDir)
+  const records: TraceRecord[] = []
+
   try {
-    const content = await readFile(filePath, 'utf-8')
-    return content.trim().split('\n').filter(line => line).map(line => JSON.parse(line))
+    const { createReadStream } = await import('fs')
+    const { createInterface } = await import('readline')
+    const rl = createInterface({ input: createReadStream(filePath, { encoding: 'utf-8' }), crlfDelay: Infinity })
+    for await (const line of rl) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      try {
+        records.push(JSON.parse(trimmed))
+      } catch {
+        // 跳过损坏行（#7），不因单行损坏丢弃整个会话
+      }
+    }
   } catch (error) {
+    // 文件不存在或不可读
     return []
   }
+
+  return records
 }
 
 /**

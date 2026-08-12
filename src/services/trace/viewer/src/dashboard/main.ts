@@ -93,7 +93,8 @@ function initLiveRefresh(): void {
   events.onmessage = (event) => {
     try {
       const data = JSON.parse(event.data)
-      if (data.type === 'refresh' || data.type === 'record') {
+      // #24: 广播记录体带 type:'record'；兼容无 type 的旧广播（含 request_id 即视为新记录）
+      if (data.type === 'refresh' || data.type === 'record' || data.request_id) {
         loadSessions()
       }
     } catch {

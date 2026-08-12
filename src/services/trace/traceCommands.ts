@@ -5,10 +5,9 @@
 import { join, dirname } from 'path'
 import { fileURLToPath } from 'url'
 import { startTraceServer, openBrowser } from './traceServer.js'
-import { listSessions, getSessionTrace, getTraceFilePath } from './traceStore.js'
+import { listSessions, getSessionTrace, getTraceFilePath, readIndex, writeIndex } from './traceStore.js'
 import { traceLogger } from './traceLogger.js'
-import { existsSync, readFileSync, createReadStream } from 'fs'
-import { createInterface } from 'readline'
+import { existsSync, readFileSync, writeFileSync } from 'fs'
 
 // ESM 兼容：获取当前模块的 __dirname 等效值
 const _dirname = (() => {
@@ -48,7 +47,7 @@ export async function traceCommand(args: string[]): Promise<void> {
       await traceExportCmd(args)
       break
     case 'clean':
-      await traceClean(parseInt(args[1]) || 30)
+      await traceCleanCmd(args)
       break
     case 'list':
       await traceList()
@@ -119,6 +118,8 @@ async function traceView(filePath: string): Promise<void> {
 
   try {
     const server = await startTraceServer({
+      // trace view <file>: 根路径嵌入该文件，viewer 打开即展示文件内容（嵌入式模式）
+      viewFile: filePath,
       onPort: (port) => {
         console.log(`[trace] Viewer started at http://127.0.0.1:${port}`)
       }
@@ -130,63 +131,33 @@ async function traceView(filePath: string): Promise<void> {
   }
 }
 
-async function traceExport(filePath: string, outputPath?: string): Promise<void> {
-  if (!filePath) {
-    console.error('[trace] Error: Missing file path')
-    console.error('Usage: trace export <file> [-o output]')
-    process.exit(1)
-  }
-
-  if (!existsSync(filePath)) {
-    console.error(`[trace] Error: File not found: ${filePath}`)
-    process.exit(1)
-  }
-
-  const outputFile = outputPath || 'trace.html'
-  traceLogger.exportStarted(filePath)
-
-  try {
-    // 读取 viewer.html 模板（优先使用嵌入的宏）
-    let viewerHtml: string
-    const macroViewer = (typeof globalThis !== 'undefined' && (globalThis as any).MACRO_VIEWER_HTML) ?? ''
-    if (macroViewer) {
-      viewerHtml = macroViewer
-    } else {
-      const viewerPath = join(_dirname, 'viewer', 'viewer.html')
-      viewerHtml = readFileSync(viewerPath, 'utf-8')
-    }
-
-    // 流式读取 JSONL 文件，逐行收集记录并 base64 编码
-    const records: unknown[] = []
-    const fileStream = createReadStream(filePath, { encoding: 'utf-8' })
-    const rl = createInterface({ input: fileStream, crlfDelay: Infinity })
-
-    for await (const line of rl) {
-      const trimmed = line.trim()
-      if (trimmed) {
-        records.push(JSON.parse(trimmed))
+/**
+ * 解析 clean 命令参数（#27: 支持 --days N，默认 30）
+ */
+function parseCleanArgs(args: string[]): number {
+  let days = 30
+  for (let i = 1; i < args.length; i++) {
+    if (args[i] === '--days' && args[i + 1]) {
+      const parsed = parseInt(args[i + 1], 10)
+      if (!isNaN(parsed) && parsed >= 0) {
+        days = parsed
+        i++
+      }
+    } else if (args[i] === '--older-than' && args[i + 1]) {
+      // 向后兼容旧参数
+      const parsed = parseInt(args[i + 1], 10)
+      if (!isNaN(parsed) && parsed >= 0) {
+        days = parsed
+        i++
       }
     }
-
-    // 将数据内嵌到 HTML（使用 Buffer 分块 base64 编码避免单次大内存分配）
-    const jsonStr = JSON.stringify(records)
-    const dataBase64 = Buffer.from(jsonStr).toString('base64')
-    const exportHtml = viewerHtml.replace(
-      '</head>',
-      `<script>window._traceData = JSON.parse(atob('${dataBase64}'));</script></head>`
-    )
-
-    // 写入文件
-    const { writeFileSync } = await import('fs')
-    writeFileSync(outputFile, exportHtml)
-
-    traceLogger.exportCompleted(outputFile, records.length)
-    console.log(`[trace] Exported ${records.length} records to ${outputFile}`)
-  } catch (error: any) {
-    traceLogger.error('Failed to export', error)
-    console.error(`[trace] Failed to export: ${error.message}`)
-    process.exit(1)
   }
+  return days
+}
+
+async function traceCleanCmd(args: string[]): Promise<void> {
+  const daysToKeep = parseCleanArgs(args)
+  await traceClean(daysToKeep)
 }
 
 async function traceClean(daysToKeep: number): Promise<void> {
@@ -221,15 +192,28 @@ async function traceClean(daysToKeep: number): Promise<void> {
 
     // 删除旧文件
     const { unlinkSync } = await import('fs')
+    const deletedIds: string[] = []
     for (const session of oldSessions) {
       const filePath = getTraceFilePath(session.id, session.date)
       if (existsSync(filePath)) {
         try {
           unlinkSync(filePath)
+          deletedIds.push(session.id)
           console.log(`[trace] Deleted: ${filePath}`)
         } catch (error: any) {
           console.warn(`[trace] Warning: Skipping ${filePath} (${error.code || error.message})`)
         }
+      }
+    }
+
+    // #15: 删除后同步索引，避免 list/stats 残留已删除会话
+    if (deletedIds.length > 0) {
+      try {
+        const index = await readIndex()
+        index.sessions = index.sessions.filter(s => !deletedIds.includes(s.id))
+        await writeIndex(index)
+      } catch (error: any) {
+        console.warn(`[trace] Warning: Failed to update index after clean: ${error.message}`)
       }
     }
 
@@ -289,7 +273,8 @@ async function traceReindexCmd(): Promise<void> {
 
 async function traceExportCmd(args: string[]): Promise<void> {
   // Parse args: trace export <sessionId> [--format jsonl|log|html] [-o output]
-  let format: 'html' | 'jsonl' | 'log' = 'html'
+  // #19: 默认格式 jsonl（此前默认 html 必然报错，用户必须先加 --format jsonl）
+  let format: 'html' | 'jsonl' | 'log' = 'jsonl'
   let outputPath: string | undefined
   let sessionId: string | undefined
 
@@ -317,10 +302,30 @@ async function traceExportCmd(args: string[]): Promise<void> {
 
   try {
     if (format === 'html') {
-      console.error('[trace] Error: HTML export requires a file path, not a session ID.')
-      console.error('Usage: trace export <file> [-o output]')
-      process.exit(1)
+      // html 格式：生成自包含 HTML（内嵌 JSON，UTF-8 安全，供 viewer 回放）
+      const { buildEmbeddedHtml } = await import('./traceExport.js')
+      const records = await getSessionTrace(sessionId)
+      if (!records || records.length === 0) {
+        console.error(`[trace] 未找到会话 ${sessionId} 的数据`)
+        process.exit(1)
+      }
+      const outputFile = outputPath || `trace-export-${sessionId}.html`
+
+      // 读取 viewer.html 模板（优先嵌入宏，回退文件系统）
+      let viewerHtml: string
+      const macroViewer = (typeof globalThis !== 'undefined' && (globalThis as any).MACRO_VIEWER_HTML) ?? ''
+      if (macroViewer) {
+        viewerHtml = macroViewer
+      } else {
+        const viewerPath = join(_dirname, 'viewer', 'viewer.html')
+        viewerHtml = readFileSync(viewerPath, 'utf-8')
+      }
+
+      writeFileSync(outputFile, buildEmbeddedHtml(records, viewerHtml))
+      console.log(`[trace] Exported ${records.length} records to ${outputFile}`)
+      return
     }
+
     const { traceExport } = await import('./traceExport.js')
     const result = await traceExport(sessionId, outputPath, format)
     console.log(result)

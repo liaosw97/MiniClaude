@@ -302,9 +302,32 @@ body { font-family: var(--sans); background: var(--bg); color: var(--text); heig
 .date-picker button:hover { background: var(--red-bg-hi); }
 
 /* ─── Detail Panel ─── */
+.detail-area {
+  flex: 1; display: flex; flex-direction: column;
+  overflow: hidden; background: var(--bg);
+  min-width: 0;
+}
 .detail {
   flex: 1; overflow-y: auto; overflow-x: hidden; padding: 0;
   background: var(--bg);
+}
+
+/* ─── Detail Tabs（详情 / 原始数据切换，#21） ─── */
+.detail-tabs {
+  display: flex; align-items: center; gap: 0;
+  padding: 0 16px; border-bottom: 1px solid var(--border-light);
+  background: var(--bg-card); flex-shrink: 0;
+}
+.detail-tabs:empty { display: none; }
+
+/* ─── Trace View（原始数据视图容器） ─── */
+.trace-view {
+  flex: 1; overflow: auto; padding: 12px 16px;
+  background: var(--bg);
+}
+.trace-view-empty {
+  color: var(--text-secondary); text-align: center; padding: 40px;
+  font-size: 13px;
 }
 
 /* ─── Error Banner ─── */
@@ -415,6 +438,7 @@ body { font-family: var(--sans); background: var(--bg); color: var(--text); heig
 @media (max-width: 900px) {
   .sidebar-wrap { width: 100%; max-width: none; border-right: none; }
   .main { flex-direction: column; }
+  .detail-area { width: 100%; min-height: 50vh; }
   .header { padding: 0 12px; gap: 8px; }
   .path-filter { display: none; }
 }
@@ -836,6 +860,13 @@ pre.code-block {
   background: rgba(0,0,0,0.5); z-index: 1000;
   display: flex; align-items: center; justify-content: center;
 }
+/* Escape 关闭通过 JS 处理，见 diff-overlay-data.ts */
+.diff-overlay[data-escape-close] {
+  cursor: pointer;
+}
+.diff-overlay[data-escape-close] > .diff-modal {
+  cursor: default;
+}
 .diff-modal {
   width: 90vw; max-width: 1200px; height: 80vh;
   background: var(--bg-card); border: 1px solid var(--border);
@@ -1159,26 +1190,40 @@ pre.code-block {
   margin: 12px 0;
 }
 
-/* ─── XML Highlight Block ─── */
-.md-xml-block {
-  margin: 10px 0;
+/* ─── XML Inline（标签行高亮 + 内部 Markdown 流）─── */
+.md-xml-inline {
+  margin: 6px 0;
+}
+.md-xml-inline .xml-tag-line {
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-tertiary);
+  padding: 1px 0;
+}
+.md-xml-inline .xml-body-content {
+  padding: 4px 0 4px 16px;
+  border-left: 2px solid var(--border-light);
+  margin: 2px 0 2px 0;
+  font-size: 12px;
+  line-height: 1.7;
+}
+/* 让内部 Markdown 元素在 body 中紧凑排列 */
+.md-xml-inline .xml-body-content .md-paragraph,
+.md-xml-inline .xml-body-content .md-list,
+.md-xml-inline .xml-body-content .md-code-block,
+.md-xml-inline .xml-body-content .md-blockquote,
+.md-xml-inline .xml-body-content .md-heading {
+  margin: 4px 0;
+}
+.md-xml-inline .xml-body-content .code-block {
   border: 1px solid var(--border-light);
   border-radius: var(--radius-sm);
-  overflow: hidden;
-}
-.md-xml-block .code-block {
-  margin: 0;
-  border: none !important;
-  border-radius: 0 !important;
-  padding: 10px 12px !important;
+  padding: 8px 12px;
   font-size: 11px;
-  line-height: 1.6;
+  line-height: 1.5;
   background: var(--bg-code);
-  max-height: 500px;
-  overflow-y: auto;
-}
-.md-xml-block .code-block code {
-  font-family: var(--mono);
+  margin: 4px 0;
 }
 .xml-tag {
   color: var(--purple);
@@ -1495,7 +1540,14 @@ pre.code-block {
     <div id="position-indicator" class="position-indicator"></div>
     <div id="sidebar" class="sidebar"></div>
   </div>
-  <div id="detail" class="detail"></div>
+  <div id="detail-area" class="detail-area">
+    <div id="detail-tabs" class="detail-tabs" style="display:none">
+      <div class="detail-tab active" data-view="detail">Detail</div>
+      <div class="detail-tab" data-view="raw">Raw</div>
+    </div>
+    <div id="detail" class="detail"></div>
+    <div id="trace-view" class="trace-view" style="display:none"></div>
+  </div>
 </div>
 <div id="mobile-back-btn" class="mobile-back-btn" style="display:none">← Back</div>
 <div id="mobile-nav-bar" class="mobile-nav-bar" style="display:none">
@@ -2336,6 +2388,111 @@ var viewer_i18n_default = {
   }
 };
 
+// src/services/trace/viewer/src/viewer/data/adapt.ts
+function isTraceRecord(r) {
+  return !!r && typeof r === "object" && typeof r.type === "string" && r.data !== undefined && r.data !== null;
+}
+function isBroadcastRecord(r) {
+  return !!r && typeof r === "object" && "request_id" in r && r.request !== undefined;
+}
+function recordToEntry(record) {
+  if (!record || typeof record !== "object")
+    return null;
+  if (isBroadcastRecord(record)) {
+    return {
+      request_id: record.request_id,
+      turn: String(record.turn ?? ""),
+      timestamp: record.timestamp ?? new Date().toISOString(),
+      duration_ms: record.duration_ms ?? 0,
+      request: {
+        method: record.request?.method ?? "POST",
+        path: record.request?.path ?? "",
+        body: record.request?.body ?? null
+      },
+      response: {
+        status: record.response?.status ?? 0,
+        body: record.response?.body ?? null,
+        usage: record.response?.usage
+      },
+      transport: record.transport ?? "fetch"
+    };
+  }
+  if (isTraceRecord(record)) {
+    const data = record.data ?? {};
+    const isResponse = record.type === "response";
+    const body = data.body ?? null;
+    return {
+      request_id: `rec-${record.timestamp}-${record.type}`,
+      turn: String(data.turn ?? ""),
+      timestamp: record.timestamp ?? new Date().toISOString(),
+      duration_ms: 0,
+      request: isResponse ? { method: "POST", path: "", body: null } : { method: data.method ?? "POST", path: data.path ?? "", body },
+      response: isResponse ? { status: data.status ?? 0, body, usage: data.normalized_usage ?? data.usage ?? body?.usage } : { status: 0, body: null, usage: undefined },
+      transport: "fetch"
+    };
+  }
+  return null;
+}
+function adaptTraceRecords(records) {
+  if (!Array.isArray(records))
+    return [];
+  const traceRecords = [];
+  const broadcast = [];
+  for (const r of records) {
+    if (isTraceRecord(r))
+      traceRecords.push(r);
+    else if (isBroadcastRecord(r))
+      broadcast.push(r);
+  }
+  const entries = broadcast.map(recordToEntry).filter((e) => e !== null);
+  const byTurn = new Map;
+  for (const r of traceRecords) {
+    const turn = r.data?.turn;
+    if (typeof turn !== "number") {
+      const e = recordToEntry(r);
+      if (e)
+        entries.push(e);
+      continue;
+    }
+    const group = byTurn.get(turn) ?? {};
+    if (r.type === "request")
+      group.request = r;
+    else if (r.type === "response")
+      group.response = r;
+    else if (r.type === "error")
+      group.error = r;
+    byTurn.set(turn, group);
+  }
+  const turns = [...byTurn.keys()].sort((a, b) => a - b);
+  for (const turn of turns) {
+    const g = byTurn.get(turn);
+    const req = g.request;
+    const res = g.response;
+    const reqBody = req?.data?.body ?? null;
+    const resBody = res?.data?.body ?? null;
+    const usage = res?.data?.normalized_usage ?? res?.data?.usage ?? resBody?.usage;
+    const requestId = req ? `hist-${turn}-${req.timestamp}` : `hist-${turn}-${res?.timestamp ?? ""}`;
+    entries.push({
+      request_id: requestId,
+      turn: String(turn),
+      timestamp: res?.timestamp ?? req?.timestamp ?? "",
+      duration_ms: 0,
+      request: {
+        method: req?.data?.method ?? "POST",
+        path: req?.data?.path ?? "",
+        body: reqBody
+      },
+      response: {
+        status: res?.data?.status ?? 0,
+        body: resBody,
+        usage
+      },
+      transport: "fetch"
+    });
+  }
+  return entries;
+}
+
 // src/services/trace/viewer/src/viewer/data/lazy.ts
 var state = {
   stubs: [],
@@ -2346,6 +2503,25 @@ var state = {
 function buildStubEntry(line, lineIndex) {
   try {
     const entry = JSON.parse(line);
+    if (isTraceRecord(entry)) {
+      const data = entry.data ?? {};
+      const isResponse = entry.type === "response";
+      const body = data.body ?? {};
+      const model = body.model ?? "unknown";
+      return {
+        request_id: `hist-${data.turn ?? lineIndex}-${entry.timestamp}`,
+        turn: String(data.turn ?? ""),
+        timestamp: entry.timestamp ?? "",
+        model,
+        method: isResponse ? "POST" : data.method ?? "POST",
+        path: isResponse ? "" : data.path ?? "",
+        status: isResponse ? data.status ?? 0 : 0,
+        duration_ms: 0,
+        transport: "fetch",
+        lineIndex,
+        raw: line
+      };
+    }
     const request = entry.request ?? {};
     const response = entry.response ?? {};
     return {
@@ -2372,14 +2548,48 @@ function buildStubList(jsonlContent) {
   state.isLoaded = false;
   state.fullEntries.clear();
   const stubs = [];
+  const groups = new Map;
   for (let i = 0;i < lines.length; i++) {
     const line = lines[i].trim();
     if (!line)
       continue;
-    const stub = buildStubEntry(line, i);
-    if (stub) {
-      stubs.push(stub);
-    }
+    try {
+      const parsed = JSON.parse(line);
+      if (isTraceRecord(parsed) && typeof parsed.data?.turn === "number") {
+        const turn = parsed.data.turn;
+        if (!groups.has(turn))
+          groups.set(turn, { records: [], rawLines: [] });
+        groups.get(turn).records.push(parsed);
+        groups.get(turn).rawLines.push(line);
+      } else {
+        const stub = buildStubEntry(line, i);
+        if (stub)
+          stubs.push(stub);
+      }
+    } catch {}
+  }
+  const turns = [...groups.keys()].sort((a, b) => a - b);
+  for (const turn of turns) {
+    const g = groups.get(turn);
+    const req = g.records.find((r) => r.type === "request");
+    const res = g.records.find((r) => r.type === "response");
+    const reqData = req?.data ?? {};
+    const resData = res?.data ?? {};
+    const reqBody = reqData.body ?? {};
+    const resBody = resData.body ?? {};
+    stubs.push({
+      request_id: req ? `hist-${turn}-${req.timestamp}` : `hist-${turn}-${res?.timestamp ?? ""}`,
+      turn: String(turn),
+      timestamp: res?.timestamp ?? req?.timestamp ?? "",
+      model: resBody.model ?? reqBody.model ?? "unknown",
+      method: reqData.method ?? "POST",
+      path: reqData.path ?? "",
+      status: resData.status ?? 0,
+      duration_ms: 0,
+      transport: "fetch",
+      lineIndex: -1,
+      rawLines: g.rawLines
+    });
   }
   state.stubs = stubs;
   return stubs;
@@ -2387,6 +2597,27 @@ function buildStubList(jsonlContent) {
 async function buildStubListFromFile(file) {
   const text = await file.text();
   return buildStubList(text);
+}
+function getFullEntry(requestId) {
+  const cached = state.fullEntries.get(requestId);
+  if (cached)
+    return cached;
+  const stub = state.stubs.find((s) => s.request_id === requestId);
+  if (!stub)
+    return null;
+  try {
+    const lines = stub.rawLines && stub.rawLines.length > 0 ? stub.rawLines : stub.raw ? [stub.raw] : [];
+    const records = lines.map((l) => JSON.parse(l)).filter(Boolean);
+    const adapted = adaptTraceRecords(records);
+    const entry = adapted.find((e) => e.request_id === requestId) ?? adapted[0] ?? null;
+    if (entry) {
+      state.fullEntries.set(requestId, entry);
+      return entry;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 var LAZY_THRESHOLD = 50;
 function shouldUseLazyLoading(entryCount) {
@@ -3075,7 +3306,23 @@ function getRequestTools(request) {
 function getUsage(response) {
   if (!response)
     return;
-  return response.usage;
+  const usage = response.usage;
+  if (!usage)
+    return;
+  const u = usage;
+  if (typeof u.input_tokens === "number" && typeof u.output_tokens === "number") {
+    return usage;
+  }
+  if (typeof u.prompt_tokens === "number" || typeof u.completion_tokens === "number") {
+    const details = u.prompt_tokens_details ?? {};
+    const cacheRead = typeof details.cached_tokens === "number" && details.cached_tokens > 0 ? details.cached_tokens : typeof u.prompt_cache_hit_tokens === "number" && u.prompt_cache_hit_tokens > 0 ? u.prompt_cache_hit_tokens : undefined;
+    return {
+      input_tokens: u.prompt_tokens ?? 0,
+      output_tokens: u.completion_tokens ?? 0,
+      ...cacheRead !== undefined ? { cache_read_input_tokens: cacheRead } : {}
+    };
+  }
+  return usage;
 }
 function getResponseOutput(response) {
   if (!response)
@@ -3128,9 +3375,6 @@ function renderRequestOverview(entry) {
         <span class="model-pill">${esc(model)}</span>
         <span class="status-pill ${statusClass}">${status}</span>
         <span class="duration-pill">${fmtDuration(entry.duration_ms)}</span>
-        <button class="diff-btn" onclick="triggerDiff(${entry.turn || 0})" ${(entry.turn || 0) <= 1 ? 'disabled' : ''} title="${(entry.turn || 0) > 1 ? '对比上一个请求 (Turn ' + ((entry.turn || 0) - 1) + ')' : '已是第一条记录'}">
-          ${(entry.turn || 0) > 1 ? '对比上一个请求' : '无前驱记录'}
-        </button>
       </div>
       <table class="meta-table">
         <tr>
@@ -3186,9 +3430,7 @@ function renderMarkdownContent(text) {
   let i = 0;
   const firstNonEmpty = lines.find((l) => l.trim() !== "");
   const isXmlDoc = firstNonEmpty && /^\s*<\w+[\s>]/.test(firstNonEmpty);
-  if (isXmlDoc) {
-    return `<div class="md-xml-block"><pre class="code-block"><code>${renderXmlHighlight(text)}</code></pre></div>`;
-  }
+  if (isXmlDoc) {}
   while (i < lines.length) {
     const line = lines[i];
     if (line.startsWith("```")) {
@@ -3274,9 +3516,17 @@ function renderMarkdownContent(text) {
       while (i < lines.length && lines[i].trim() === "") {
         i++;
       }
-      const xmlText = xmlLines.join(`
-`);
-      html.push(`<div class="md-xml-block"><pre class="code-block"><code>${renderXmlHighlight(xmlText)}</code></pre></div>`);
+      const openTag = renderXmlHighlight(xmlLines[0]);
+      const closeTag = renderXmlHighlight(xmlLines[xmlLines.length - 1]);
+      const bodyLines = xmlLines.slice(1, -1);
+      const bodyText = bodyLines.map((l) => l.replace(/^\s+/, "")).join(`
+`).trim();
+      const bodyHtml = bodyText ? renderMarkdownContent(bodyText) : "";
+      html.push(`<div class="md-xml-inline">
+        <div class="xml-tag-line">${openTag}</div>
+        ${bodyHtml ? `<div class="xml-body-content">${bodyHtml}</div>` : ""}
+        <div class="xml-tag-line">${closeTag}</div>
+      </div>`);
       continue;
     }
     const paraLines = [line];
@@ -3498,37 +3748,6 @@ function renderUsage(response) {
     </div>
   `;
 }
-// 会话级统计概览
-function renderStatsOverview() {
-  const entries = state6?.entries || []
-  if (entries.length === 0) return ''
-  let totalRequests = entries.length
-  let totalTokens = 0
-  const modelCounts = {}
-  let errorCount = 0
-  for (const r of entries) {
-    const usage = r.response?.body?.usage || {}
-    totalTokens += (usage.input_tokens || 0) + (usage.output_tokens || 0)
-    const model = r.request?.body?.model || 'unknown'
-    modelCounts[model] = (modelCounts[model] || 0) + 1
-    if (!r.response?.status || r.response.status >= 400) errorCount++
-  }
-  const modelEntries = Object.entries(modelCounts).sort((a, b) => b[1] - a[1]).slice(0, 3)
-  const modelStr = modelEntries.length > 0 ? modelEntries.map(([n, c]) => `${n}: ${c}`).join(', ') : '-'
-  return `
-    <div class="detail-section">
-      <div class="detail-section-header">
-        <span class="section-title">会话统计概览</span>
-      </div>
-      <div class="stats-grid" style="padding: 12px 16px;">
-        <div class="stat-card"><span class="stat-label">总请求数</span><span class="stat-value">${totalRequests}</span></div>
-        <div class="stat-card"><span class="stat-label">总 Token 量</span><span class="stat-value">${fmtNumber(totalTokens)}</span></div>
-        <div class="stat-card"><span class="stat-label">模型占比</span><span class="stat-value" style="font-size:14px;word-break:break-all;">${esc(modelStr)}</span></div>
-        <div class="stat-card"><span class="stat-label">错误数</span><span class="stat-value">${errorCount}</span></div>
-      </div>
-    </div>
-  `
-}
 function renderDetail(entry) {
   const container = $("#detail");
   if (!container)
@@ -3551,11 +3770,6 @@ function renderDetail(entry) {
     renderUsage(entry.response.body)
   ].filter(Boolean).join("");
   container.innerHTML = html;
-  // 注入统计概览到 detail 面板末尾
-  const statsHtml = renderStatsOverview()
-  if (statsHtml) {
-    container.innerHTML += statsHtml
-  }
 }
 function initDetail(handlers = {}) {
   state5.handlers = handlers;
@@ -3565,13 +3779,248 @@ function updateDetail(entry) {
   renderDetail(entry);
 }
 
+// src/services/trace/viewer/src/viewer/detail/json-tree.ts
+var DEFAULT_CONFIG2 = {
+  initialDepth: 2,
+  maxDepth: 10,
+  showPreview: true
+};
+function getType(value) {
+  if (value === null)
+    return "null";
+  if (Array.isArray(value))
+    return "array";
+  return typeof value;
+}
+function getPreview(value, type) {
+  switch (type) {
+    case "object": {
+      const keys = Object.keys(value);
+      if (keys.length === 0)
+        return "{}";
+      if (keys.length <= 3)
+        return `{ ${keys.join(", ")} }`;
+      return `{ ${keys.slice(0, 3).join(", ")}, ... }`;
+    }
+    case "array":
+      if (value.length === 0)
+        return "[]";
+      return `[${value.length} items]`;
+    case "string":
+      if (value.length > 50)
+        return `"${value.slice(0, 50)}..."`;
+      return `"${value}"`;
+    case "number":
+    case "boolean":
+      return String(value);
+    case "null":
+      return "null";
+    default:
+      return String(value);
+  }
+}
+function escapeHtml(str) {
+  return esc(str);
+}
+function renderValue(value, type) {
+  switch (type) {
+    case "string":
+      return `<span class="json-string">"${escapeHtml(value)}"</span>`;
+    case "number":
+      return `<span class="json-number">${value}</span>`;
+    case "boolean":
+      return `<span class="json-boolean">${value}</span>`;
+    case "null":
+      return `<span class="json-null">null</span>`;
+    default:
+      return `<span class="json-unknown">${escapeHtml(String(value))}</span>`;
+  }
+}
+function renderNode(key, value, depth, config, path) {
+  const type = getType(value);
+  const isExpandable = type === "object" || type === "array";
+  const isExpanded = depth < config.initialDepth;
+  if (!isExpandable) {
+    const keyHtml2 = key !== null ? `<span class="json-key">"${escapeHtml(String(key))}"</span>: ` : "";
+    return `
+      <div class="json-node json-leaf" data-path="${escapeHtml(path)}">
+        ${keyHtml2}${renderValue(value, type)}
+      </div>
+    `;
+  }
+  const entries = type === "object" ? Object.entries(value) : value.map((v, i) => [i, v]);
+  const preview = config.showPreview ? getPreview(value, type) : "";
+  const bracketOpen = type === "object" ? "{" : "[";
+  const bracketClose = type === "object" ? "}" : "]";
+  const keyHtml = key !== null ? `<span class="json-key">"${escapeHtml(String(key))}"</span>: ` : "";
+  const childrenHtml = entries.map(([k, v]) => {
+    const childPath = type === "object" ? `${path}.${k}` : `${path}[${k}]`;
+    return renderNode(k, v, depth + 1, config, childPath);
+  }).join("");
+  return `
+    <div class="json-node json-expandable ${isExpanded ? "expanded" : "collapsed"}"
+         data-path="${escapeHtml(path)}" data-depth="${depth}">
+      <div class="json-node-header" onclick="this.parentElement.classList.toggle('expanded'); this.parentElement.classList.toggle('collapsed')">
+        <span class="json-toggle">${isExpanded ? "▼" : "▶"}</span>
+        ${keyHtml}
+        <span class="json-bracket">${bracketOpen}</span>
+        ${!isExpanded ? `<span class="json-preview">${escapeHtml(preview)}</span>` : ""}
+        <span class="json-count">${entries.length} ${type === "object" ? "keys" : "items"}</span>
+      </div>
+      <div class="json-children" style="display: ${isExpanded ? "block" : "none"}">
+        ${childrenHtml}
+      </div>
+      <div class="json-bracket-close">${bracketClose}</div>
+    </div>
+  `;
+}
+function renderJSONTree(data, config = {}) {
+  const fullConfig = { ...DEFAULT_CONFIG2, ...config };
+  return renderNode(null, data, 0, fullConfig, "$");
+}
+
+// src/services/trace/viewer/src/viewer/detail/trace-view.ts
+var state6 = {
+  entry: null,
+  format: "json"
+};
+function formatJson(data) {
+  return JSON.stringify(data, null, 2);
+}
+function formatYaml(data, indent = 0) {
+  const prefix = "  ".repeat(indent);
+  if (data === null || data === undefined) {
+    return `${prefix}null`;
+  }
+  if (typeof data === "string") {
+    if (data.includes(`
+`)) {
+      return `${prefix}|
+${data.split(`
+`).map((line) => `${prefix}  ${line}`).join(`
+`)}`;
+    }
+    if (data.includes(":") || data.includes("#") || data.includes('"') || data.includes("'")) {
+      return `${prefix}"${data.replace(/"/g, "\\\"")}"`;
+    }
+    return `${prefix}${data}`;
+  }
+  if (typeof data === "number" || typeof data === "boolean") {
+    return `${prefix}${data}`;
+  }
+  if (Array.isArray(data)) {
+    if (data.length === 0)
+      return `${prefix}[]`;
+    return data.map((item) => {
+      if (typeof item === "object" && item !== null) {
+        const content = formatYaml(item, indent + 1).trimStart();
+        return `${prefix}- ${content}`;
+      }
+      return `${prefix}- ${formatYaml(item, 0).trim()}`;
+    }).join(`
+`);
+  }
+  if (typeof data === "object") {
+    const entries = Object.entries(data);
+    if (entries.length === 0)
+      return `${prefix}{}`;
+    return entries.map(([key, value]) => {
+      if (typeof value === "object" && value !== null) {
+        return `${prefix}${key}:
+${formatYaml(value, indent + 1)}`;
+      }
+      return `${prefix}${key}: ${formatYaml(value, 0).trim()}`;
+    }).join(`
+`);
+  }
+  return `${prefix}${String(data)}`;
+}
+function formatPretty(data) {
+  return renderJSONTree(data, { initialDepth: 3 });
+}
+function renderFormatSelector() {
+  const formats = ["json", "yaml", "pretty"];
+  const buttons = formats.map((format) => `
+    <button class="format-btn ${format === state6.format ? "active" : ""}"
+            data-format="${format}">
+      ${format.toUpperCase()}
+    </button>
+  `).join("");
+  return `
+    <div class="trace-format-selector">
+      ${buttons}
+    </div>
+  `;
+}
+function renderTraceContent(entry) {
+  let content;
+  switch (state6.format) {
+    case "json":
+      content = `<pre class="trace-content json">${esc(formatJson(entry))}</pre>`;
+      break;
+    case "yaml":
+      content = `<pre class="trace-content yaml">${esc(formatYaml(entry))}</pre>`;
+      break;
+    case "pretty":
+      content = `<div class="trace-content pretty">${formatPretty(entry)}</div>`;
+      break;
+    default:
+      content = `<pre class="trace-content json">${esc(formatJson(entry))}</pre>`;
+  }
+  return content;
+}
+function renderTraceDetail(entry) {
+  const container = document.getElementById("trace-view");
+  if (!container)
+    return;
+  if (!entry) {
+    container.innerHTML = `
+      <div class="trace-view-empty">
+        <p>Select a trace entry to view raw data</p>
+      </div>
+    `;
+    return;
+  }
+  state6.entry = entry;
+  container.innerHTML = `
+    <div class="trace-view">
+      ${renderFormatSelector()}
+      <div class="trace-view-content">
+        ${renderTraceContent(entry)}
+      </div>
+    </div>
+  `;
+  initFormatSwitcher(container);
+}
+function initFormatSwitcher(container) {
+  const buttons = container.querySelectorAll(".format-btn");
+  buttons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const format = btn.dataset.format;
+      if (format) {
+        state6.format = format;
+        renderTraceDetail(state6.entry);
+      }
+    });
+  });
+}
+function initTraceView() {
+  state6.entry = null;
+  state6.format = "json";
+}
+function updateTraceView(entry) {
+  renderTraceDetail(entry);
+}
+
 // src/services/trace/viewer/src/viewer/main.ts
 var MAX_DEDUP_ENTRIES = 1000;
-var state6 = {
+var state7 = {
   mode: "file-drop",
   entries: [],
   selectedId: null,
-  sseManager: null
+  sseManager: null,
+  viewMode: "detail",
+  lazyMode: false
 };
 function dedupEntries(entries) {
   const seen = new Set;
@@ -3590,9 +4039,6 @@ function dedupEntries(entries) {
 function detectMode() {
   if (typeof window._traceData !== "undefined") {
     return "embedded";
-  }
-  if (typeof window.EMBEDDED_TRACE_META !== "undefined") {
-    return "lazy";
   }
   if (typeof window.LIVE_MODE !== "undefined" && window.LIVE_MODE) {
     return "live";
@@ -3621,21 +4067,19 @@ function initViewerPanels() {
       navigator.clipboard.writeText(text).catch(console.error);
     }
   });
-  initSidebar(state6.entries, {
+  initTraceView();
+  initSidebar(state7.entries, {
     onSelect: (requestId) => {
-      state6.selectedId = requestId;
-      const entry = state6.entries.find((e) => e.request_id === requestId);
-      if (entry) {
-        updateDetail(entry);
-      }
+      state7.selectedId = requestId;
+      renderSelectedEntry();
     }
   });
-  initSidebarSearch(state6.entries, (requestId) => {
+  initSidebarSearch(state7.entries, (requestId) => {
     selectEntry(requestId);
   }, (filtered) => {
     updateEntries(filtered);
   });
-  initGlobalSearch(state6.entries, (requestId) => {
+  initGlobalSearch(state7.entries, (requestId) => {
     selectEntry(requestId);
   });
 }
@@ -3700,6 +4144,58 @@ function updateLiveStatus(status) {
     stats.appendChild(span);
   }
 }
+function resolveEntry(requestId) {
+  const idx = state7.entries.findIndex((e) => e.request_id === requestId);
+  if (idx === -1)
+    return null;
+  const entry = state7.entries[idx];
+  if (state7.lazyMode && entry.request?.body === null && entry.response?.body === null) {
+    const full = getFullEntry(requestId);
+    if (full) {
+      state7.entries[idx] = full;
+      return full;
+    }
+  }
+  return entry;
+}
+function renderSelectedEntry() {
+  const entry = resolveEntry(state7.selectedId);
+  if (!entry)
+    return;
+  if (state7.viewMode === "raw") {
+    updateTraceView(entry);
+  } else {
+    updateDetail(entry);
+  }
+}
+function setViewMode(mode) {
+  state7.viewMode = mode;
+  const tabs = $("#detail-tabs");
+  tabs?.querySelectorAll(".detail-tab").forEach((t2) => {
+    t2.classList.toggle("active", t2.dataset.view === mode);
+  });
+  const detail = $("#detail");
+  const traceView = $("#trace-view");
+  if (detail)
+    detail.style.display = mode === "detail" ? "" : "none";
+  if (traceView)
+    traceView.style.display = mode === "raw" ? "" : "none";
+  renderSelectedEntry();
+}
+function initViewTabs() {
+  const tabs = $("#detail-tabs");
+  if (!tabs)
+    return;
+  tabs.addEventListener("click", (e) => {
+    const tab = e.target.closest(".detail-tab");
+    if (!tab)
+      return;
+    const view = tab.dataset.view;
+    if (view === "detail" || view === "raw") {
+      setViewMode(view);
+    }
+  });
+}
 function showMainArea() {
   const mainArea = $("#main-area");
   const dropZone = $("#drop-zone");
@@ -3707,6 +4203,9 @@ function showMainArea() {
     mainArea.style.display = "flex";
   if (dropZone)
     dropZone.style.display = "none";
+  const tabs = $("#detail-tabs");
+  if (tabs)
+    tabs.style.display = "flex";
 }
 async function loadHistoricalData() {
   try {
@@ -3724,7 +4223,7 @@ async function loadHistoricalData() {
       throw new Error(`HTTP ${tracesResponse.status}`);
     }
     const traces = await tracesResponse.json();
-    return Array.isArray(traces) ? traces : [];
+    return adaptTraceRecords(Array.isArray(traces) ? traces : []);
   } catch (error) {
     console.error("Failed to load historical data:", error);
     const sidebar = $("#sidebar");
@@ -3735,7 +4234,7 @@ async function loadHistoricalData() {
   }
 }
 async function exportSelfContainedHtml() {
-  if (state6.entries.length === 0) {
+  if (state7.entries.length === 0) {
     alert("No trace data to export");
     return;
   }
@@ -3744,7 +4243,7 @@ async function exportSelfContainedHtml() {
     if (!resp.ok)
       throw new Error(`Failed to fetch template: ${resp.status}`);
     const template = await resp.text();
-    const jsonStr = JSON.stringify(state6.entries);
+    const jsonStr = JSON.stringify(state7.entries);
     const dataBase64 = btoa(unescape(encodeURIComponent(jsonStr)));
     const exportHtml = template.replace("</head>", `<script>window._traceData = JSON.parse(decodeURIComponent(escape(atob('${dataBase64}'))));<` + `/script></head>`);
     const blob = new Blob([exportHtml], { type: "text/html" });
@@ -3797,8 +4296,9 @@ async function loadFile(file) {
   const lines = text.trim().split(`
 `);
   if (shouldUseLazyLoading(lines.length)) {
-    const stubs = buildStubListFromFile(file);
-    state6.entries = stubs.map((s) => ({
+    state7.lazyMode = true;
+    const stubs = await buildStubListFromFile(file);
+    state7.entries = stubs.map((s) => ({
       request_id: s.request_id,
       turn: s.turn,
       timestamp: s.timestamp,
@@ -3808,15 +4308,16 @@ async function loadFile(file) {
       transport: s.transport
     }));
   } else {
-    state6.entries = lines.filter((line) => line.trim()).map((line) => {
+    state7.lazyMode = false;
+    state7.entries = adaptTraceRecords(lines.filter((line) => line.trim()).map((line) => {
       try {
         return JSON.parse(line);
       } catch {
         return null;
       }
-    }).filter(Boolean);
+    }).filter(Boolean));
   }
-  if (state6.entries.length === 0) {
+  if (state7.entries.length === 0) {
     console.warn("No valid entries found in file");
     return;
   }
@@ -3830,13 +4331,13 @@ async function initLiveMode() {
     sidebar.innerHTML = '<div class="loading">Loading history...</div>';
   }
   const historicalData = await loadHistoricalData();
-  state6.entries = historicalData;
-  state6.sseManager = new SSEManager({
+  state7.entries = historicalData;
+  state7.sseManager = new SSEManager({
     onRecord: (entry) => {
-      if (!state6.entries.some((e) => e.request_id === entry.request_id)) {
-        state6.entries.push(entry);
-        state6.entries = dedupEntries(state6.entries);
-        updateEntries(state6.entries);
+      if (!state7.entries.some((e) => e.request_id === entry.request_id)) {
+        state7.entries.push(entry);
+        state7.entries = dedupEntries(state7.entries);
+        updateEntries(state7.entries);
       }
     },
     onStatusChange: (status) => {
@@ -3846,7 +4347,7 @@ async function initLiveMode() {
       console.error("SSE error:", error);
     }
   });
-  state6.sseManager.connect();
+  state7.sseManager.connect();
   showMainArea();
   initViewerPanels();
   renderSidebar();
@@ -3854,16 +4355,7 @@ async function initLiveMode() {
 function initEmbeddedMode() {
   const data = window._traceData;
   if (data && Array.isArray(data)) {
-    state6.entries = data;
-    showMainArea();
-    initViewerPanels();
-    renderSidebar();
-  }
-}
-function initLazyMode() {
-  const meta = window.EMBEDDED_TRACE_META;
-  if (meta && Array.isArray(meta)) {
-    state6.entries = meta;
+    state7.entries = adaptTraceRecords(data);
     showMainArea();
     initViewerPanels();
     renderSidebar();
@@ -3872,8 +4364,9 @@ function initLazyMode() {
 function main() {
   initCommonUi();
   initKeyboardNavigation();
+  initViewTabs();
   const mode = detectMode();
-  state6.mode = mode;
+  state7.mode = mode;
   console.log(`Viewer mode: ${mode}`);
   switch (mode) {
     case "live":
@@ -3882,9 +4375,6 @@ function main() {
     case "embedded":
       initEmbeddedMode();
       break;
-    case "lazy":
-      initLazyMode();
-      break;
     case "file-drop":
     default:
       initFileDropZone();
@@ -3892,96 +4382,6 @@ function main() {
   }
 }
 main();
-
-// ====== Diff 对比功能 ======
-function getCurrentSessionId() {
-  const params = new URLSearchParams(window.location.search)
-  const sessionParam = params.get('session')
-  if (sessionParam) return sessionParam
-  const firstEntry = $('#sidebar')?.querySelector('[data-session-id]')
-  return firstEntry?.getAttribute('data-session-id') || ''
-}
-
-async function triggerDiff(turn) {
-  if (turn <= 1) return
-  const sessionId = getCurrentSessionId()
-  if (!sessionId) {
-    alert('无法获取会话 ID')
-    return
-  }
-  try {
-    const res = await fetch(`/api/sessions/${sessionId}/diff?turn=${turn}`)
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    const data = await res.json()
-    showDiff(data.diff || [])
-  } catch (err) {
-    console.error('Diff failed:', err)
-    alert('Diff 请求失败: ' + err.message)
-  }
-}
-
-function showDiff(diff) {
-  const overlay = document.createElement('div')
-  overlay.className = 'diff-overlay'
-  overlay.innerHTML = `
-    <div class="diff-header">
-      <span class="diff-title">请求对比</span>
-      <span class="diff-close" onclick="this.closest('.diff-overlay').remove()">&times;</span>
-    </div>
-    <div class="diff-content" id="diff-content"></div>
-  `
-  document.body.appendChild(overlay)
-
-  // Escape 键关闭 overlay
-  const handleKeydown = (e) => {
-    if (e.key === 'Escape') {
-      overlay.remove()
-      document.removeEventListener('keydown', handleKeydown)
-    }
-  }
-  document.addEventListener('keydown', handleKeydown)
-
-  const content = overlay.querySelector('#diff-content')
-  for (const part of diff) {
-    const pre = document.createElement('pre')
-    pre.className = `diff-${part.op}`
-    pre.textContent = part.value
-    content.appendChild(pre)
-  }
-}
-
-// Diff 样式（动态注入）
-const diffStyle = document.createElement('style')
-diffStyle.textContent = `
-  .diff-insert { background: #e6ffed; color: #22543d; }
-  .diff-delete { background: #ffeef0; color: #86181d; }
-  .diff-equal { background: transparent; color: #24292e; }
-  .diff-overlay {
-    position: fixed; top: 0; left: 0; right: 0; bottom: 0;
-    background: rgba(0,0,0,0.5); z-index: 1000;
-    display: flex; flex-direction: column;
-  }
-  .diff-header {
-    display: flex; justify-content: space-between; align-items: center;
-    padding: 12px 16px; background: #fff; border-bottom: 1px solid #ddd;
-  }
-  .diff-content {
-    flex: 1; overflow: auto; padding: 16px; background: #fff;
-    font-family: monospace; font-size: 13px; line-height: 1.5;
-  }
-  .diff-close { cursor: pointer; font-size: 24px; color: #666; }
-  .diff-close:hover { color: #000; }
-  .diff-btn {
-    margin-left: auto; padding: 4px 12px;
-    background: var(--blue, #3b82f6); color: #fff;
-    border: none; border-radius: 4px; cursor: pointer;
-    font-size: 12px;
-  }
-  .diff-btn:disabled {
-    background: #ccc; cursor: not-allowed;
-  }
-`
-document.head.appendChild(diffStyle)
 
 </script>
 </body>

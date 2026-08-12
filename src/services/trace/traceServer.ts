@@ -13,6 +13,7 @@ import { createRuntimeServer } from './runtime/server.js'
 import { startPeriodicFlush, registerExitHandler } from './index-lock.js'
 import { initTurnCounter } from './traceRecorder.js'
 import { computeDiff } from './diff.js'
+import { buildEmbeddedHtml } from './traceExport.js'
 
 // ESM 兼容：获取当前模块的 __dirname 等效值
 // 编译后的二进制中 import.meta.url 不可靠，改用 process.argv[1]
@@ -50,6 +51,8 @@ export interface TraceServerOptions {
   port?: number
   onPort?: (port: number) => void
   idleTimeout?: number  // 秒为单位
+  /** trace view <file>: 根路径直接嵌入该 JSONL 文件（嵌入式模式），而非 LIVE_MODE */
+  viewFile?: string
 }
 
 /**
@@ -93,50 +96,13 @@ function resolveIdleTimeout(options: TraceServerOptions): number {
 // SSE 客户端集合（Bun 路径使用 ReadableStreamDefaultController）
 const sseClients = new Set<ReadableStreamDefaultController>()
 
-// 客户端清理定时器
-let cleanupTimer: ReturnType<typeof setInterval> | null = null
-
-/**
- * 启动客户端清理定时器
- */
-function startCleanupTimer(idleTimeoutSeconds: number): void {
-  if (cleanupTimer) return
-
-  // 清理间隔 = idleTimeout / 3，最大 60 秒
-  const cleanupIntervalMs = idleTimeoutSeconds > 0
-    ? Math.min((idleTimeoutSeconds * 1000) / 3, 60000)
-    : 60000
-
-  cleanupTimer = setInterval(() => {
-    // 清理已断开的客户端
-    for (const client of sseClients) {
-      try {
-        // 尝试发送心跳来检测客户端是否还连接着
-        const encoder = new TextEncoder()
-        client.enqueue(encoder.encode(': cleanup\n\n'))
-      } catch {
-        // 客户端已断开，移除
-        sseClients.delete(client)
-      }
-    }
-  }, cleanupIntervalMs)
-}
-
-/**
- * 停止客户端清理定时器
- */
-function stopCleanupTimer(): void {
-  if (cleanupTimer) {
-    clearInterval(cleanupTimer)
-    cleanupTimer = null
-  }
-}
-
 /**
  * 广播 trace 记录给所有连接的 SSE 客户端
+ * #24: 广播体带 type:'record'，dashboard 据此触发实时刷新
  */
 export function broadcastTraceRecord(record: unknown): void {
-  const data = `data: ${JSON.stringify(record)}\n\n`
+  const payload = { type: 'record', ...(record as Record<string, unknown>) }
+  const data = `data: ${JSON.stringify(payload)}\n\n`
 
   const encoder = new TextEncoder()
   for (const client of sseClients) {
@@ -197,14 +163,36 @@ function handleSseStream(req: Request, idleTimeoutSeconds: number): Response {
 }
 
 /**
- * 公共路由处理函数 — 所有运行时共享
- * 统一返回 Response 对象
+ * 解析 viewFile 指定的 JSONL 文件为嵌入式记录数组
+ * 损坏行跳过（与 getSessionTrace 的容错一致）
  */
-async function handleTraceRequest(
+function loadViewFileRecords(filePath: string): unknown[] | null {
+  try {
+    const content = readFileSync(filePath, 'utf-8')
+    return content
+      .trim()
+      .split('\n')
+      .filter(l => l.trim())
+      .map(l => {
+        try { return JSON.parse(l) } catch { return null }
+      })
+      .filter(Boolean)
+  } catch (error) {
+    traceLogger.warn(`Failed to load view file ${filePath}: ${error}`)
+    return null
+  }
+}
+
+/**
+ * 公共路由处理函数 — 所有运行时共享
+ * 统一返回 Response 对象（导出供测试直接验证路由/响应头）
+ */
+export async function handleTraceRequest(
   url: URL,
   req: Request,
   viewerHtml: string,
   dashboardHtml: string,
+  embeddedRecords: unknown[] | null = null,
 ): Promise<Response> {
   traceLogger.debug(`Request: ${url.pathname}`)
 
@@ -278,23 +266,27 @@ async function handleTraceRequest(
     )
   }
 
-  // API endpoint: dashboard 导出 HTML
+  // API endpoint: dashboard 导出 HTML（?embed=1 为详情 iframe 嵌入模式）
   if (url.pathname.match(/^\/api\/sessions\/[^/]+\/html$/)) {
     const parts = url.pathname.split('/')
     const sessionId = parts[3]
+    const isEmbed = url.searchParams.get('embed') === '1'
     return getSessionTrace(sessionId).then(records => {
-      const dataBase64 = Buffer.from(JSON.stringify(records)).toString('base64')
-      const exportHtml = viewerHtml.replace(
-        '</head>',
-        `<script>window._traceData = JSON.parse(atob('${dataBase64}'));</script></head>`
-      )
-      return new Response(exportHtml, {
-        headers: {
-          'Content-Type': 'text/html',
-          'Content-Disposition': `attachment; filename="${sessionId}.html"`,
-          ...securityHeaders(),
-        }
-      })
+      // #6: 直接内嵌 JSON（UTF-8 安全），不再 atob 解码（浏览器 atob 对中文/emoji 产生 mojibake）
+      const exportHtml = buildEmbeddedHtml(records, viewerHtml)
+      const headers: Record<string, string> = {
+        'Content-Type': 'text/html; charset=utf-8',
+        ...securityHeaders(),
+      }
+      if (isEmbed) {
+        // 嵌入模式（dashboard 详情 iframe）：移除 X-Frame-Options: DENY 与 Content-Disposition: attachment，
+        // 否则 iframe 被浏览器拦截/触发下载（二次检查问题 1）
+        delete headers['X-Frame-Options']
+      } else {
+        // 导出模式：保持下载语义
+        headers['Content-Disposition'] = `attachment; filename="${sessionId}.html"`
+      }
+      return new Response(exportHtml, { headers })
     }).catch(err =>
       jsonResponse({ error: err.message }, 500)
     )
@@ -328,7 +320,10 @@ async function handleTraceRequest(
     return htmlResponse(dashboardHtml)
   }
 
-  // 根路径返回 viewer（注入 LIVE_MODE 进入实时模式）
+  // 根路径：trace view <file> 指定文件时返回嵌入式 viewer；否则注入 LIVE_MODE 进入实时模式
+  if (embeddedRecords && embeddedRecords.length > 0) {
+    return htmlResponse(buildEmbeddedHtml(embeddedRecords, viewerHtml))
+  }
   const liveHtml = viewerHtml.replace(
     '</head>',
     '<script>window.LIVE_MODE = true;</script></head>'
@@ -340,7 +335,8 @@ async function handleTraceRequest(
 function securityHeaders(): Record<string, string> {
   return {
     'X-Frame-Options': 'DENY',
-    'Access-Control-Allow-Origin': 'localhost',
+    // #16: 'localhost' 不是合法 origin 值，浏览器会拒绝；改为通配
+    'Access-Control-Allow-Origin': '*',
     'X-Content-Type-Options': 'nosniff',
   }
 }
@@ -362,7 +358,7 @@ function htmlResponse(html: string): Response {
  * 启动 trace server
  */
 export async function startTraceServer(options: TraceServerOptions = {}): Promise<{ port: number; stop: () => void }> {
-  const { port = 3845, onPort } = options
+  const { port = 3845, onPort, viewFile } = options
 
   // 读取 viewer 文件（优先使用嵌入的宏，回退到文件系统）
   let viewerHtml: string
@@ -387,6 +383,8 @@ export async function startTraceServer(options: TraceServerOptions = {}): Promis
   }
 
   const idleTimeoutSeconds = resolveIdleTimeout(options)
+  // trace view <file>: 预加载文件记录，根路径返回嵌入式 viewer
+  const embeddedRecords = viewFile ? loadViewFileRecords(viewFile) : null
   startPeriodicFlush()
   registerExitHandler()
 
@@ -413,8 +411,8 @@ export async function startTraceServer(options: TraceServerOptions = {}): Promis
     }
 
     // 所有非 SSE 路由通过 handleTraceRequest 统一处理
-    return handleTraceRequest(url, req, viewerHtml, dashboardHtml)
-  })
+    return handleTraceRequest(url, req, viewerHtml, dashboardHtml, embeddedRecords)
+  }, { idleTimeout: idleTimeoutSeconds })
 }
 
 /**

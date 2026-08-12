@@ -74,10 +74,14 @@ function recordMessage(direction: 'sent' | 'received', data: string): void {
 
 /**
  * 包装 WebSocket 实例，拦截所有 send() 调用和 message 事件
- * 不修改原始 WebSocket 行为
+ * 不修改原始 WebSocket 行为。幂等（#14）：同一实例重复包装不会二次拦截。
  */
 export function wrapWebSocket(ws: WebSocket | null, _url?: string): WebSocket | null {
   if (!ws || typeof ws.send !== 'function') return null
+
+  // #14: 内部标记，重复调用直接返回（避免重复包 send / 重复监听 message）
+  if ((ws as any).__traceWrapped) return ws
+  ;(ws as any).__traceWrapped = true
 
   const originalSend = ws.send.bind(ws)
   ws.send = function (data: string | Blob | BufferSource): void {

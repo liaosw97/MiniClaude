@@ -10,8 +10,12 @@ export function formatAsLog(records: any[]): string {
   const lines: string[] = []
   for (const r of records) {
     const ts = new Date(r.timestamp || Date.now()).toISOString()
-    lines.push(`--- Turn ${r.turn || '?'} @ ${ts} ---`)
-    const messages = r.request?.body?.messages || []
+    // #1: 持久化 TraceRecord 走 data.* 路径；兼容广播格式回退
+    const isRecord = r && typeof r === 'object' && typeof r.data === 'object' && r.data !== null
+    const turn = isRecord ? r.data?.turn : r.turn
+    lines.push(`--- Turn ${turn ?? '?'} @ ${ts} ---`)
+
+    const messages = isRecord && r.type === 'request' ? (r.data?.body?.messages ?? []) : (r.request?.body?.messages ?? [])
     for (const m of messages) {
       const role = m.role || 'unknown'
       const content = typeof m.content === 'string'
@@ -19,8 +23,8 @@ export function formatAsLog(records: any[]): string {
         : JSON.stringify(m.content).slice(0, LOG_CONTENT_MAX_LENGTH)
       lines.push(`[${role}] ${content}`)
     }
-    if (r.response?.body) {
-      const body = r.response.body
+    const body = isRecord ? (r.type === 'response' ? r.data?.body : null) : r.response?.body
+    if (body) {
       lines.push(`[response] model=${body.model || '?'}, tokens=${JSON.stringify(body.usage || {})}`)
     }
     lines.push('')
@@ -28,10 +32,24 @@ export function formatAsLog(records: any[]): string {
   return lines.join('\n')
 }
 
+/**
+ * 生成自包含 HTML（#6/#21）：将记录直接内嵌为 JSON（UTF-8 安全，无需 atob 解码）
+ * 转义 < > 防止 </script> 提前闭合
+ */
+export function buildEmbeddedHtml(records: unknown[], viewerHtml: string): string {
+  const jsonStr = JSON.stringify(records)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+  return viewerHtml.replace(
+    '</head>',
+    `<script>window._traceData = ${jsonStr};</script></head>`
+  )
+}
+
 export async function traceExport(
   sessionId: string,
   outputPath?: string,
-  format: 'html' | 'jsonl' | 'log' = 'html',
+  format: 'html' | 'jsonl' | 'log' = 'jsonl',
   configDir?: string
 ): Promise<string> {
   const records = await getSessionTrace(sessionId, configDir)
@@ -48,7 +66,8 @@ export async function traceExport(
       content = formatAsLog(records)
       break
     default:
-      return 'html 格式需通过 trace export <file> 命令使用，请使用文件路径而非会话 ID'
+      // html 由 traceExportCmd 处理（需要 viewer 模板 + 输出文件路径）
+      return 'html 格式需指定 -o 输出文件路径（由命令层处理）'
   }
 
   // 写入文件或将内容返回给调用方
