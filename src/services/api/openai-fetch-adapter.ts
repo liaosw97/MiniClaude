@@ -298,9 +298,16 @@ export function createOpenAIFetchAdapter(
     }
     const request = toAdapterInput(body, init?.signal)
 
+    // openai-compatible 协议：adapter 内部用 OpenAI SDK 自建 fetch，会绕过 fetchOverride
+    // （trace 录制 / 代理）。用 withFetch 换底层 fetch 的独立实例，让真实请求经过 override。
+    const effectiveAdapter =
+      (typeof adapter.withFetch === 'function' &&
+        (adapter.withFetch(inner as typeof fetch) as ProtocolAdapter)) ||
+      adapter
+
     try {
       if (body.stream === true) {
-        const iterator = unifiedToSdkStream(adapter.sendStream(request))
+        const iterator = unifiedToSdkStream(effectiveAdapter.sendStream(request))
         // 提前触发上游请求：认证/404/网络等初始错误必须在 Response 返回前抛出
         // （→ 错误 status），否则会退化为 200 + error SSE，SDK 拿不到正确的
         // status 分类（401 会被当成 api_error，verifyApiKey 等路径判定错误）。
@@ -329,7 +336,7 @@ export function createOpenAIFetchAdapter(
           },
         })
       }
-      const resp = await adapter.sendNonStreaming(request)
+      const resp = await effectiveAdapter.sendNonStreaming(request)
       return new Response(nonStreamingToAnthropic(resp), {
         status: 200,
         headers: {

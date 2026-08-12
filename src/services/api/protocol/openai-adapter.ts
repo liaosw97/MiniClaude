@@ -95,6 +95,14 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
 
   constructor(private config: OpenAIAdapterConfig) {}
 
+  /**
+   * 返回底层 fetch 被替换的独立实例（trace 录制 / 代理注入）。
+   * 不修改共享实例 config——每个 provider 的 adapter 由 registry 持有并被并发请求复用。
+   */
+  withFetch(fetchFn: typeof fetch): OpenAICompatibleAdapter {
+    return new OpenAICompatibleAdapter({ ...this.config, fetch: fetchFn })
+  }
+
   /** F1：BetaToolChoice → OpenAI tool_choice 映射；'auto'/undefined 不传（默认行为） */
   private toOpenAIToolChoice(
     toolChoice: AdapterRequest['toolChoice'],

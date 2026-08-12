@@ -11,6 +11,7 @@ import { SSEReassembler } from './sse-reassembler.js'
 import { normalizeUsage } from './normalize-usage.js'
 import { createTurnCounter, type TurnCounter } from './turn-counter.js'
 import { wrapWebSocket } from './ws-recorder.js'
+import { registerCleanup } from '../../utils/cleanupRegistry.js'
 
 export interface TraceRecorderOptions {
   enabled?: boolean
@@ -18,6 +19,40 @@ export interface TraceRecorderOptions {
 }
 
 let turnCounter: TurnCounter = createTurnCounter()
+
+/**
+ * 进行中的 trace 写入（请求/响应录制）。
+ * --print / 快速退出场景下，setImmediate 中的异步写盘可能被进程退出打断；
+ * 这里登记所有在途写入，退出时经 registerCleanup 统一等待完成。
+ */
+const pendingTraceWrites = new Set<Promise<unknown>>()
+
+/** 登记一个在途写入，完成后自动移除 */
+function trackTraceWrite(promise: Promise<unknown>): Promise<unknown> {
+  pendingTraceWrites.add(promise)
+  // 用 finally 而不是 then，避免吞掉错误（错误由调用方各自 catch）
+  void promise.finally(() => {
+    pendingTraceWrites.delete(promise)
+  })
+  return promise
+}
+
+/** 等待所有在途 trace 写入完成（注册到 graceful shutdown） */
+function flushPendingTraceWrites(): Promise<void> {
+  return Promise.allSettled([...pendingTraceWrites]).then(() => {})
+}
+
+let traceCleanupRegistered = false
+
+/** 注册一次退出前 flush（幂等） */
+function ensureTraceCleanupRegistered(): void {
+  if (traceCleanupRegistered) return
+  traceCleanupRegistered = true
+  registerCleanup(async () => {
+    // gracefulShutdown 的 cleanup 有 2s 预算；trace 记录很小，写入极快
+    await flushPendingTraceWrites()
+  })
+}
 
 /**
  * 从 index.json 恢复 Turn 计数器状态（程序重启后从断点继续）
@@ -156,8 +191,13 @@ export function createTraceFetch(
     const requestId = crypto.randomUUID()
     const startTime = Date.now()
 
-    // 异步记录请求，不阻塞 API 调用
-    setImmediate(async () => {
+    // 确保退出前能 flush 在途写入（幂等注册）
+    ensureTraceCleanupRegistered()
+
+    // 异步记录请求，不阻塞 API 调用。
+    // 不用 setImmediate 包装：async 函数会在首个 await 处让出事件循环，
+    // 且 promise 立即进入 pendingTraceWrites，进程快速退出时退出钩子也能等到它。
+    trackTraceWrite((async () => {
       try {
         // #3: 会话生命周期闭环——首次请求将会话写入索引，后续 updateSessionEntry 才能命中
         const model = (requestBody as any)?.model ?? 'unknown'
@@ -184,7 +224,7 @@ export function createTraceFetch(
           transport: 'fetch'
         })
       } catch { /* SSE broadcast failure is non-fatal */ }
-    })
+    })())
 
     // 转发给 innerFetch（调用时解析，支持测试 mock）
     const response = await (innerFetch ?? globalThis.fetch)(input, init)
@@ -196,9 +236,9 @@ export function createTraceFetch(
     const elapsed = Date.now() - startTime
 
     if (isSSE) {
-      // SSE 流式响应：使用 SSEReassembler 重组
+      // SSE 流式响应：使用 SSEReassembler 重组（在途写入登记，退出时可 flush）
       const responseClone = response.clone()
-      setImmediate(async () => {
+      trackTraceWrite((async () => {
         const reassembler = new SSEReassembler(storeStreamEvents)
         let reconstructed: ReturnType<SSEReassembler['reconstruct']> = null
         let usage: unknown = undefined
@@ -220,6 +260,8 @@ export function createTraceFetch(
             type: 'response',
             timestamp: new Date().toISOString(),
             data: {
+              // #10: 响应带 turn 供 viewer 按 turn 与 request 配对（无 turn 会降级为单侧独立条目）
+              turn: requestRecord.data.turn,
               body: reconstructed,
               usage: normalized as any,
               normalized_usage: normalized as any,
@@ -253,11 +295,11 @@ export function createTraceFetch(
             transport: 'fetch'
           })
         } catch { /* SSE broadcast failure is non-fatal */ }
-      })
+      })())
     } else {
-      // 非流式 JSON 响应
+      // 非流式 JSON 响应（在途写入登记，退出时可 flush）
       const responseClone = response.clone()
-      setImmediate(async () => {
+      trackTraceWrite((async () => {
         let responseBody: any = undefined
         try {
           responseBody = await responseClone.json()
@@ -275,6 +317,8 @@ export function createTraceFetch(
           type: 'response',
           timestamp: new Date().toISOString(),
           data: {
+            // #10: 响应带 turn 供 viewer 按 turn 与 request 配对
+            turn: requestRecord.data.turn,
             body: responseBody,
             usage: responseBody?.usage,
             normalized_usage: normalized as any,
@@ -309,7 +353,7 @@ export function createTraceFetch(
             transport: 'fetch'
           })
         } catch { /* SSE broadcast failure is non-fatal */ }
-      })
+      })())
     }
 
     return response
