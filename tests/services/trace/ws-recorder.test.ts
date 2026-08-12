@@ -112,6 +112,22 @@ describe('ws-recorder', () => {
     expect(result).toBeNull()
   })
 
+  it('#14: 同一实例重复包装应幂等（不二次拦截）', () => {
+    const ws = new EventTarget() as unknown as WebSocket
+    ws.send = () => {}
+    ;(ws as any).url = 'ws://localhost:9090'
+
+    const first = wrapWebSocket(ws)
+    const second = wrapWebSocket(ws)
+    expect(second).toBe(first)
+
+    first!.send('msg-1')
+    second!.send('msg-2')
+
+    const messages = getMessages()
+    expect(messages.length).toBe(2)
+  })
+
   it('should keep extra memory per message < 1KB', () => {
     const ws = new EventTarget() as unknown as WebSocket
     ws.send = () => {}

@@ -41,4 +41,50 @@ describe('trace server adapters', () => {
     stop1()
     stop2()
   })
+
+  it('#25: Node adapter 应透传 POST 请求体', async () => {
+    const server = createNodeServer()
+    let receivedBody: string | null = null
+    const { port, stop } = await server.serve(async (req) => {
+      receivedBody = await req.text()
+      return new Response(JSON.stringify({ echo: receivedBody }), {
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+
+    const res = await fetch(`http://localhost:${port}/api/traces`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ hello: '世界' }),
+    })
+    const json = await res.json()
+    expect(json.echo).toBe(JSON.stringify({ hello: '世界' }))
+    expect(receivedBody).toBe(JSON.stringify({ hello: '世界' }))
+    stop()
+  })
+
+  it('#5: Node adapter 应逐块转发 SSE 流', async () => {
+    const server = createNodeServer()
+    const { port, stop } = await server.serve(() => {
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('data: {"a":1}\n\n'))
+          controller.enqueue(new TextEncoder().encode('data: {"b":2}\n\n'))
+          controller.close()
+        },
+      })
+      return new Response(stream, {
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    })
+
+    const res = await fetch(`http://localhost:${port}/events`)
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toContain('text/event-stream')
+    const text = await res.text()
+    // 两个数据块都应完整到达（旧实现 await response.text() 在 SSE 下会挂起）
+    expect(text).toContain('{"a":1}')
+    expect(text).toContain('{"b":2}')
+    stop()
+  }, 10000)
 })

@@ -5,6 +5,7 @@ const mockOpenBrowser = vi.fn()
 const mockListSessions = vi.fn()
 const mockExistsSync = vi.fn()
 const mockReadFileSync = vi.fn()
+const mockGetSessionTrace = vi.fn()
 
 vi.mock('../../../src/services/trace/traceServer.js', () => ({
   startTraceServer: mockStartTraceServer,
@@ -13,8 +14,10 @@ vi.mock('../../../src/services/trace/traceServer.js', () => ({
 
 vi.mock('../../../src/services/trace/traceStore.js', () => ({
   listSessions: mockListSessions,
-  getSessionTrace: vi.fn(),
+  getSessionTrace: mockGetSessionTrace,
   getTraceFilePath: vi.fn(),
+  readIndex: vi.fn(),
+  writeIndex: vi.fn(),
 }))
 
 vi.mock('../../../src/services/trace/traceLogger.js', () => ({
@@ -118,7 +121,7 @@ describe('traceCommand', () => {
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('File not found'))
   })
 
-  it('view 子命令文件存在时应启动 server', async () => {
+  it('view 子命令文件存在时应启动 server 并传入 viewFile', async () => {
     mockExistsSync.mockReturnValue(true)
     mockReadFileSync.mockReturnValue('{"key": "value"}\n')
     const server = { port: 3845, stop: vi.fn() }
@@ -127,39 +130,43 @@ describe('traceCommand', () => {
     const { traceCommand } = await import('../../../src/services/trace/traceCommands')
     await traceCommand(['view', '/valid/file.jsonl'])
 
-    expect(mockStartTraceServer).toHaveBeenCalled()
+    expect(mockStartTraceServer).toHaveBeenCalledWith(expect.objectContaining({ viewFile: '/valid/file.jsonl' }))
     expect(mockOpenBrowser).toHaveBeenCalled()
   })
 
-  it('export 子命令缺少文件路径时应提示错误', async () => {
+  it('export 子命令缺少会话 ID 时应提示错误', async () => {
     const { traceCommand } = await import('../../../src/services/trace/traceCommands')
     await traceCommand(['export'])
 
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('Missing session ID'))
   })
 
-  it('export 子命令应对不存在的文件路径提示错误', async () => {
-    mockExistsSync.mockReturnValue(false)
+  it('export 子命令默认 jsonl 格式；会话不存在时提示未找到', async () => {
+    mockGetSessionTrace.mockResolvedValue([])
 
     const { traceCommand } = await import('../../../src/services/trace/traceCommands')
-    await traceCommand(['export', '/nonexistent/file.jsonl'])
+    await traceCommand(['export', 'some-session-id'])
 
-    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('requires a file path'))
+    // #19: 默认格式 jsonl，不再因默认 html 报错
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('未找到指定会话'))
   })
 
-  it('export 子命令成功路径应调用 exportStarted 和 exportCompleted', async () => {
-    mockExistsSync.mockReturnValue(true)
-    mockReadFileSync.mockReturnValue('<!DOCTYPE html><html></html>')
+  it('export 子命令 html 格式会话不存在时提示未找到', async () => {
+    mockGetSessionTrace.mockResolvedValue([])
 
-    // 注意: export 完整流程复杂（涉及动态 import('fs').writeFileSync、
-    // createReadStream + readline 流式读取），此处验证 exportStarted 被调用
-    // 表明函数进入了 export 逻辑路径
     const { traceCommand } = await import('../../../src/services/trace/traceCommands')
-    await traceCommand(['export', '/valid/file.jsonl', '-o', '/tmp/output.html'])
+    await traceCommand(['export', 'missing-session', '--format', 'html', '-o', '/tmp/out.html'])
 
-    // export 内部调用 traceLogger.exportStarted，这个 mock 应被调用
-    // 由于 writeFileSync 通过动态 import 获取可能不被 mock 覆盖，
-    // exportCompleted 可能不会触发，但 exportStarted 应已调用
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('未找到会话'))
+  })
+
+  it('export 子命令成功路径（jsonl）应输出内容', async () => {
+    mockGetSessionTrace.mockResolvedValue([{ type: 'request', timestamp: 't', data: { turn: 1 } }])
+
+    const { traceCommand } = await import('../../../src/services/trace/traceCommands')
+    await traceCommand(['export', 'sess-1'])
+
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('{"type":"request"'))
   })
 
   it('list 子命令应查询 sessions', async () => {

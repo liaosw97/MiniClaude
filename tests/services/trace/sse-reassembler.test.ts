@@ -56,7 +56,8 @@ describe('SSE reassembler', () => {
     const result = reassembler.reconstruct()
     expect(result).not.toBeNull()
     expect(result!.candidates).toHaveLength(1)
-    expect(result!.candidates[0].content.parts[0].text).toBe(' world')
+    // #12: Gemini 流式文本累加（此前整体覆盖，只剩末 chunk）
+    expect(result!.candidates[0].content.parts[0].text).toBe('Hello world')
   })
 
   it('should handle unknown protocol gracefully with warning log', () => {
@@ -121,5 +122,45 @@ describe('SSE reassembler', () => {
     }
     // events 数组不应累积任何数据
     expect(reassembler.getEvents()).toHaveLength(0)
+  })
+
+  it('#11: 多字节字符跨 chunk 分片不应产生替换符', () => {
+    const reassembler = new SSEReassembler()
+    const encoder = new TextEncoder()
+
+    const events = [
+      { type: 'message_start', message: { id: 'msg1', content: [], model: 'claude-3', role: 'assistant' } },
+      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '你好世界' } },
+    ]
+    const payload = events.map(e => `data: ${JSON.stringify(e)}\n\n`).join('')
+
+    // 逐字节喂入（保证切断所有多字节字符边界，验证 TextDecoder stream:true）
+    const bytes = encoder.encode(payload)
+    for (let i = 0; i < bytes.length; i++) {
+      reassembler.feedBytes(bytes.slice(i, i + 1))
+    }
+
+    const result = reassembler.reconstruct()
+    expect(result).not.toBeNull()
+    expect(result!.content[0].text).toBe('你好世界')
+  })
+
+  it('#13: OpenAI 流式 tool_calls 增量拼接', () => {
+    const reassembler = new SSEReassembler()
+    reassembler.feedLine(`data: ${JSON.stringify({
+      choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'bash', arguments: '{"cmd":"ls' } }] } }],
+    })}\n\n`)
+    reassembler.feedLine(`data: ${JSON.stringify({
+      choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: ' -la"}' } }] } }],
+    })}\n\n`)
+    reassembler.feedLine('data: [DONE]\n\n')
+
+    const result = reassembler.reconstruct()
+    expect(result).not.toBeNull()
+    const toolCall = result!.choices[0].message.tool_calls[0]
+    expect(toolCall.id).toBe('call_1')
+    expect(toolCall.function.name).toBe('bash')
+    expect(toolCall.function.arguments).toBe('{"cmd":"ls -la"}')
   })
 })

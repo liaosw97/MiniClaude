@@ -75,4 +75,14 @@ describe('normalize-usage', () => {
     expect(result.cache_read_input_tokens).toBeNull()
     expect(result.cache_creation_input_tokens).toBeNull()
   })
+
+  it('#28: input/output 均为 0 时 total_tokens 应为 0 而非 null', () => {
+    const result = normalizeUsage({ input_tokens: 0, output_tokens: 0 })
+    expect(result).toMatchObject({ input_tokens: 0, output_tokens: 0, total_tokens: 0 })
+  })
+
+  it('#28: 两个字段都缺失时 total_tokens 为 null', () => {
+    const result = normalizeUsage({ input_tokens: undefined, output_tokens: undefined } as any)
+    expect(result).toMatchObject({ input_tokens: null, output_tokens: null, total_tokens: null })
+  })
 })

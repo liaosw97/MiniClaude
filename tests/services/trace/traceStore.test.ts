@@ -155,6 +155,68 @@ describe('updateSessionEntry', () => {
     const { updateSessionEntry } = await import('../../../src/services/trace/traceStore')
     await expect(updateSessionEntry('non-existent', { turns: 1 }, testDir)).resolves.toBeUndefined()
   })
+
+  it('#2: token 字段应累加而非覆盖（多次响应累计）', async () => {
+    const { createSessionEntry, updateSessionEntry, readIndex } = await import('../../../src/services/trace/traceStore')
+
+    await createSessionEntry('session-acc', 'claude-3-opus', testDir)
+    await updateSessionEntry('session-acc', { turns: 1, totalInputTokens: 100, totalOutputTokens: 50 }, testDir)
+    await updateSessionEntry('session-acc', { turns: 2, totalInputTokens: 200, totalOutputTokens: 75 }, testDir)
+    await new Promise(r => setTimeout(r, 100))
+
+    const index = await readIndex(testDir)
+    const session = index.sessions.find((s: any) => s.id === 'session-acc')
+    expect(session!.totalInputTokens).toBe(300)
+    expect(session!.totalOutputTokens).toBe(125)
+    // turns / lastTurn 为覆盖语义（turnCounter 绝对值）
+    expect(session!.turns).toBe(2)
+  })
+
+  it('#3: ensureSessionEntry 不重复创建已存在的会话', async () => {
+    const { createSessionEntry, ensureSessionEntry, readIndex } = await import('../../../src/services/trace/traceStore')
+
+    await createSessionEntry('session-exist', 'claude-3-opus', testDir)
+    await ensureSessionEntry('session-exist', 'claude-3-opus', testDir)
+    await ensureSessionEntry('session-exist', 'claude-3-opus', testDir)
+    await new Promise(r => setTimeout(r, 100))
+
+    const index = await readIndex(testDir)
+    const matches = index.sessions.filter((s: any) => s.id === 'session-exist')
+    expect(matches).toHaveLength(1)
+  })
+
+  it('#3: ensureSessionEntry 创建新会话并回填模型', async () => {
+    const { ensureSessionEntry, readIndex } = await import('../../../src/services/trace/traceStore')
+
+    await ensureSessionEntry('session-new', 'claude-3-sonnet', testDir)
+    await new Promise(r => setTimeout(r, 100))
+
+    const index = await readIndex(testDir)
+    const session = index.sessions.find((s: any) => s.id === 'session-new')
+    expect(session).toBeDefined()
+    expect(session!.model).toBe('claude-3-sonnet')
+
+    // 模型从 unknown 回填
+    await ensureSessionEntry('session-unknown', 'unknown', testDir)
+    await ensureSessionEntry('session-unknown', 'claude-3-haiku', testDir)
+    const index2 = await readIndex(testDir)
+    const s2 = index2.sessions.find((s: any) => s.id === 'session-unknown')
+    expect(s2!.model).toBe('claude-3-haiku')
+  })
+
+  it('#4: cacheHits 应累加而非覆盖', async () => {
+    const { createSessionEntry, updateSessionEntry, readIndex } = await import('../../../src/services/trace/traceStore')
+
+    await createSessionEntry('session-cache', 'claude-3-opus', testDir)
+    await updateSessionEntry('session-cache', { turns: 1, cacheHits: 1 }, testDir)
+    await updateSessionEntry('session-cache', { turns: 2, cacheHits: 0 }, testDir)
+    await updateSessionEntry('session-cache', { turns: 3, cacheHits: 1 }, testDir)
+    await new Promise(r => setTimeout(r, 100))
+
+    const index = await readIndex(testDir)
+    const session = index.sessions.find((s: any) => s.id === 'session-cache')
+    expect(session!.cacheHits).toBe(2)
+  })
 })
 
 describe('readIndex', () => {
@@ -197,6 +259,60 @@ describe('readIndex', () => {
 
     // 不应抛出异常
     await expect(writeIndex(index, readonlyDir)).resolves.toBeUndefined()
+  })
+})
+
+describe('reindex', () => {
+  it('#3/#29: 新发现会话应计算 lastTurn/startedAt（供断点续传）', async () => {
+    const { reindex, getTraceFilePath, readIndex } = await import('../../../src/services/trace/traceStore')
+    const sessionId = 'session-new'
+    const today = '2026-05-29'
+    const filePath = getTraceFilePath(sessionId, today, testDir)
+    const fs = require('fs')
+    fs.mkdirSync(filePath.substring(0, filePath.lastIndexOf(require('path').sep)), { recursive: true })
+    fs.appendFileSync(filePath, JSON.stringify({ type: 'request', timestamp: '2026-05-29T10:00:00Z', data: { turn: 1, body: { model: 'claude-3' } } }) + '\n')
+    fs.appendFileSync(filePath, JSON.stringify({ type: 'response', timestamp: '2026-05-29T10:00:05Z', data: { turn: 1, body: { model: 'claude-3' } } }) + '\n')
+    fs.appendFileSync(filePath, JSON.stringify({ type: 'request', timestamp: '2026-05-29T10:01:00Z', data: { turn: 2 } }) + '\n')
+    fs.appendFileSync(filePath, JSON.stringify({ type: 'response', timestamp: '2026-05-29T10:01:05Z', data: { turn: 2, body: {} } }) + '\n')
+
+    const result = await reindex(testDir)
+    expect(result.total).toBe(1)
+
+    const index = await readIndex(testDir)
+    const s = index.sessions.find((x: any) => x.id === sessionId)
+    expect(s).toBeDefined()
+    expect(s!.lastTurn).toBe(2)
+    expect(s!.startedAt).toBe('2026-05-29T10:00:00Z')
+    expect(s!.lastActivity).toBe('2026-05-29T10:01:05Z')
+    expect(s!.model).toBe('claude-3')
+  })
+
+  it('启动 reindex 应跨日期合并（与 CLI traceReindex 语义一致）', async () => {
+    const { reindex, getTraceFilePath, readIndex } = await import('../../../src/services/trace/traceStore')
+    const sessionId = 'session-cross'
+
+    // 两个日期目录下同名会话文件
+    const fs = require('fs')
+    for (const [date, turn] of [['2026-05-29', 1], ['2026-05-30', 2]] as const) {
+      const filePath = getTraceFilePath(sessionId, date, testDir)
+      fs.mkdirSync(filePath.substring(0, filePath.lastIndexOf(require('path').sep)), { recursive: true })
+      fs.appendFileSync(filePath, JSON.stringify({ type: 'request', timestamp: `${date}T10:00:00Z`, data: { turn } }) + '\n')
+      fs.appendFileSync(filePath, JSON.stringify({ type: 'response', timestamp: `${date}T10:01:05Z`, data: { turn, normalized_usage: { input_tokens: 5, output_tokens: 3 } } }) + '\n')
+    }
+
+    const result = await reindex(testDir)
+    expect(result.total).toBe(1)
+
+    const index = await readIndex(testDir)
+    const s = index.sessions.find((x: any) => x.id === sessionId)
+    expect(s).toBeDefined()
+    // 跨日期合并：lastTurn 取最大、lastActivity 取最新、token 累计
+    expect(s!.lastTurn).toBe(2)
+    expect(s!.lastActivity).toBe('2026-05-30T10:01:05Z')
+    expect(s!.date).toBe('2026-05-30')
+    expect(s!.turns).toBe(2)
+    expect(s!.totalInputTokens).toBe(10)
+    expect(s!.totalOutputTokens).toBe(6)
   })
 })
 
@@ -245,5 +361,26 @@ describe('getSessionTrace', () => {
     expect(records).toHaveLength(2)
     expect(records[0].type).toBe('request')
     expect(records[1].type).toBe('response')
+  })
+
+  it('#7: 损坏行应被跳过，不影响其余记录', async () => {
+    const { createSessionEntry, getSessionTrace, getTraceFilePath } = await import('../../../src/services/trace/traceStore')
+    const sessionId = 'test-corrupt-line'
+    const today = new Date().toISOString().split('T')[0]
+
+    await createSessionEntry(sessionId, 'claude-3-opus', testDir)
+    // 写一个合法行 + 一个损坏行（模拟进程崩溃写半行）
+    const filePath = getTraceFilePath(sessionId, today, testDir)
+    const fs = require('fs')
+    fs.mkdirSync(filePath.substring(0, filePath.lastIndexOf(require('path').sep)), { recursive: true })
+    fs.appendFileSync(filePath, JSON.stringify({ type: 'request', timestamp: 't', data: { turn: 1 } }) + '\n')
+    fs.appendFileSync(filePath, '{"type":"response","data":{"turn":2,"body":') // 半行损坏
+    fs.appendFileSync(filePath, '\n')
+    fs.appendFileSync(filePath, JSON.stringify({ type: 'response', timestamp: 't2', data: { turn: 3 } }) + '\n')
+
+    const records = await getSessionTrace(sessionId, testDir)
+    expect(records).toHaveLength(2)
+    expect(records[0].data.turn).toBe(1)
+    expect(records[1].data.turn).toBe(3)
   })
 })

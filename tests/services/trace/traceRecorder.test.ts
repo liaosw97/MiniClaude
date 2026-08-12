@@ -77,7 +77,6 @@ describe('createTraceFetch', () => {
 
     // 先创建会话条目
     await createSessionEntry(sessionId, 'claude-3-opus', testDir)
-
     const responseBody = {
       id: 'msg_123',
       content: [{ type: 'text', text: 'Hello!' }],
@@ -434,6 +433,73 @@ describe('SSE streaming response', () => {
       expect(responseRecord.data.body.chunks.length).toBeGreaterThan(0)
       expect(responseRecord.data.usage).toBeDefined()
     }
+
+    // 恢复原始 fetch
+    globalThis.fetch = originalFetch
+  })
+
+  it('#3: 录制器应自动创建会话索引（无需手动 createSessionEntry）', async () => {
+    const { createTraceFetch } = await import('../../../src/services/trace/traceRecorder')
+    const { readIndex, getSessionTrace } = await import('../../../src/services/trace/traceStore')
+    const sessionId = 'test-auto-session'
+    const traceFetch = createTraceFetch(sessionId, testDir)
+
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = async () => new Response(JSON.stringify({ ok: true }), { headers: { 'content-type': 'application/json' } })
+
+    await traceFetch('https://api.example.com', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'claude-3-opus' })
+    })
+
+    await new Promise(r => setTimeout(r, 400))
+
+    // 会话自动进入索引
+    const index = await readIndex(testDir)
+    expect(index.sessions.some((s: any) => s.id === sessionId)).toBe(true)
+    // 且索引中的 model 来自请求体
+    const session = index.sessions.find((s: any) => s.id === sessionId)
+    expect(session!.model).toBe('claude-3-opus')
+
+    // 恢复原始 fetch
+    globalThis.fetch = originalFetch
+  })
+
+  it('#21/#26: 请求记录持久化 method/path，响应记录持久化 status + normalized_usage', async () => {
+    const { createTraceFetch } = await import('../../../src/services/trace/traceRecorder')
+    const { getSessionTrace } = await import('../../../src/services/trace/traceStore')
+    const sessionId = 'test-meta-session'
+    const traceFetch = createTraceFetch(sessionId, testDir)
+
+    const responseBody = {
+      content: [{ type: 'text', text: 'ok' }],
+      usage: { input_tokens: 10, output_tokens: 5 },
+    }
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = async () => new Response(JSON.stringify(responseBody), {
+      status: 200,
+      headers: { 'content-type': 'application/json' }
+    })
+
+    await traceFetch('https://api.example.com/v1/messages', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'claude-3-opus' })
+    })
+
+    await new Promise(r => setTimeout(r, 400))
+
+    const records = await getSessionTrace(sessionId, testDir)
+    const requestRecord = records.find((r: any) => r.type === 'request')
+    const responseRecord = records.find((r: any) => r.type === 'response')
+
+    // 请求记录：method/path 已持久化（供历史回放）
+    expect(requestRecord!.data.method).toBe('POST')
+    expect(requestRecord!.data.path).toContain('/v1/messages')
+    expect(requestRecord!.data.turn).toBe(1)
+
+    // 响应记录：status + normalized_usage（#26：非流式路径也写）
+    expect(responseRecord!.data.status).toBe(200)
+    expect(responseRecord!.data.normalized_usage).toMatchObject({ input_tokens: 10, output_tokens: 5 })
 
     // 恢复原始 fetch
     globalThis.fetch = originalFetch

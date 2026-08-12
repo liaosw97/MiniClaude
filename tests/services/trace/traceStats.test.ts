@@ -80,8 +80,8 @@ describe('traceStats', () => {
 describe('collectSessionStats', () => {
   it('should calculate per-session token distribution', async () => {
     const records = [
-      { normalized_usage: { input_tokens: 10, output_tokens: 20 } },
-      { normalized_usage: { input_tokens: 30, output_tokens: 40 } },
+      { data: { normalized_usage: { input_tokens: 10, output_tokens: 20 } } },
+      { data: { normalized_usage: { input_tokens: 30, output_tokens: 40 } } },
     ]
     const result = await collectSessionStats('test', records)
     expect(result.totalTokens).toBe(100)
@@ -90,11 +90,32 @@ describe('collectSessionStats', () => {
 
   it('should handle records with no normalized_usage', async () => {
     const records = [
-      { response: { body: { usage: { input_tokens: 5, output_tokens: 5 } } } },
-      { response: { body: {} } },
+      { data: { usage: { input_tokens: 5, output_tokens: 5 } } },
+      { data: { body: {} } },
     ]
     const result = await collectSessionStats('test', records)
     expect(result.totalTokens).toBe(10)
     expect(result.requestCount).toBe(2)
+  })
+
+  it('should count model distribution from data.body.model', async () => {
+    const records = [
+      { data: { body: { model: 'claude-3-opus' } } },
+      { data: { body: { model: 'claude-3-opus' } } },
+      { data: { body: {} } },
+    ]
+    const result = await collectSessionStats('test', records)
+    expect(result.modelDistribution['claude-3-opus']).toBe(2)
+    expect(result.modelDistribution['unknown']).toBe(1)
+  })
+
+  it('should count errors from data.error.statusCode', async () => {
+    const records = [
+      { data: { error: { type: 'api_error', message: 'x', statusCode: 429 } } },
+      { data: { error: { type: 'api_error', message: 'x', statusCode: 400 } } },
+      { data: { body: {} } },
+    ]
+    const result = await collectSessionStats('test', records)
+    expect(result.errorCount).toBe(2)
   })
 })
