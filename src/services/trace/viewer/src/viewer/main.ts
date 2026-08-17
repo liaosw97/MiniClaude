@@ -30,6 +30,9 @@ import { initGlobalSearch, openGlobalSearch, closeGlobalSearch } from './search/
 // 侧边栏
 import { initSidebar, renderSidebar, selectEntry, selectNext, selectPrev, selectFirst, selectLast, updateEntries as updateSidebarEntries } from './sidebar/render'
 
+// 过滤控件（选 C：路径/工具/排序/日期/路径栏）
+import { renderPathFilter, renderToolFilter, renderSortControl, renderDatePicker, setTracePathBar } from './controls'
+
 // 详情面板
 import { initDetail, updateDetail, clearDetail } from './detail/panel'
 
@@ -176,6 +179,16 @@ function initViewerPanels(): void {
   initGlobalSearch(state.entries, (requestId) => {
     selectEntry(requestId)
   })
+}
+
+/**
+ * 刷新过滤控件（路径/工具/排序/日期）
+ */
+function refreshControls(): void {
+  renderPathFilter(state.entries)
+  renderToolFilter(state.entries)
+  renderSortControl()
+  renderDatePicker(state.entries)
 }
 
 /**
@@ -506,6 +519,8 @@ async function loadFile(file: File): Promise<void> {
   showMainArea()
   initViewerPanels()
   renderSidebar()
+  refreshControls()
+  setTracePathBar(file.name)
 }
 
 /**
@@ -531,6 +546,7 @@ async function initLiveMode(): Promise<void> {
         // 去重并限制窗口大小
         state.entries = dedupEntries(state.entries)
         updateSidebarEntries(state.entries)
+        refreshControls()
       }
     },
     onStatusChange: (status) => {
@@ -545,6 +561,8 @@ async function initLiveMode(): Promise<void> {
   showMainArea()
   initViewerPanels()
   renderSidebar()
+  refreshControls()
+  setTracePathBar('Live trace')
 }
 
 /**
@@ -557,6 +575,8 @@ function initEmbeddedMode(): void {
     showMainArea()
     initViewerPanels()
     renderSidebar()
+    refreshControls()
+    setTracePathBar('Embedded trace')
   }
 }
 

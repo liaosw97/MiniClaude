@@ -157,7 +157,7 @@ export function renderTraceDetail(entry: TraceEntry | null): void {
   state.entry = entry
 
   container.innerHTML = `
-    <div class="trace-view">
+    <div class="trace-view-inner">
       ${renderFormatSelector()}
       <div class="trace-view-content">
         ${renderTraceContent(entry)}

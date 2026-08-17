@@ -10,7 +10,8 @@
 
 import type { TraceEntry } from '../../shared/types'
 import { $, esc } from '../../shared/dom'
-import { fmtDuration, fmtTime } from '../../shared/format'
+import { fmtDuration, fmtTime, fmtDate } from '../../shared/format'
+import { getRequestTools, getResponseOutput } from '../data/normalize'
 import { isMatching } from '../search/sidebar-search'
 
 // ─── 类型定义 ─────────────────────────────────────────────────────────────────
@@ -30,6 +31,8 @@ interface SidebarState {
   selectedId: string | null
   sortMode: SortMode
   pathFilter: string | null
+  toolFilter: string | null
+  dateFilter: string | null
   handlers: SidebarHandlers
 }
 
@@ -40,6 +43,8 @@ const state: SidebarState = {
   selectedId: null,
   sortMode: 'time',
   pathFilter: null,
+  toolFilter: null,
+  dateFilter: null,
   handlers: { onSelect: () => {} },
 }
 
@@ -89,7 +94,7 @@ function groupEntries(entries: TraceEntry[], mode: SortMode): Map<string, TraceE
         break
       case 'time':
       default:
-        key = new Date(entry.timestamp).toLocaleDateString()
+        key = fmtDate(entry.timestamp)
         break
     }
 
@@ -105,9 +110,30 @@ function groupEntries(entries: TraceEntry[], mode: SortMode): Map<string, TraceE
 /**
  * 过滤条目（按路径）
  */
-function filterByPath(entries: TraceEntry[], pathFilter: string | null): TraceEntry[] {
-  if (!pathFilter) return entries
-  return entries.filter(e => e.request.path === pathFilter)
+/**
+ * 从条目中提取工具名称（request.tools + response 的 tool_use 块）
+ */
+function extractToolNames(entry: TraceEntry): Set<string> {
+  const names = new Set<string>()
+  for (const tool of getRequestTools(entry.request?.body)) {
+    if (tool.name) names.add(tool.name)
+  }
+  for (const block of getResponseOutput(entry.response?.body)) {
+    if (block.type === 'tool_use' && block.name) names.add(block.name)
+  }
+  return names
+}
+
+/**
+ * 多条件过滤（路径 / 日期 / 工具，AND 组合）
+ */
+function filterEntries(entries: TraceEntry[]): TraceEntry[] {
+  return entries.filter((e) => {
+    if (state.pathFilter && e.request.path !== state.pathFilter) return false
+    if (state.dateFilter && fmtDate(e.timestamp) !== state.dateFilter) return false
+    if (state.toolFilter && !extractToolNames(e).has(state.toolFilter)) return false
+    return true
+  })
 }
 
 /**
@@ -116,6 +142,33 @@ function filterByPath(entries: TraceEntry[], pathFilter: string | null): TraceEn
 export function getUniquePaths(entries: TraceEntry[]): string[] {
   const paths = new Set(entries.map(e => e.request.path).filter(Boolean))
   return Array.from(paths).sort()
+}
+
+/**
+ * 获取所有唯一工具名（按名称排序）
+ */
+export function getUniqueTools(entries: TraceEntry[]): string[] {
+  const tools = new Set<string>()
+  for (const e of entries) {
+    for (const name of extractToolNames(e)) tools.add(name)
+  }
+  return Array.from(tools).sort()
+}
+
+/**
+ * 获取所有唯一日期（按时间倒序）
+ */
+export function getUniqueDates(entries: TraceEntry[]): string[] {
+  const dates = new Map<string, number>()
+  for (const e of entries) {
+    if (!e.timestamp) continue
+    const key = fmtDate(e.timestamp)
+    const ts = new Date(e.timestamp).getTime()
+    if (!dates.has(key) || ts > dates.get(key)!) dates.set(key, ts)
+  }
+  return [...dates.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([key]) => key)
 }
 
 // ─── 渲染函数 ─────────────────────────────────────────────────────────────────
@@ -198,7 +251,7 @@ export function renderSidebar(): void {
 
   // 排序后再过滤
   let entries = sortEntries(state.entries)
-  entries = filterByPath(entries, state.pathFilter)
+  entries = filterEntries(entries)
 
   // 应用搜索过滤（由搜索模块处理）
   // entries 已经通过 isMatching 进行了 dimmed 处理
@@ -323,11 +376,29 @@ export function setPathFilter(path: string | null): void {
   renderSidebar()
 }
 
+export function setToolFilter(tool: string | null): void {
+  state.toolFilter = tool
+  renderSidebar()
+}
+
+export function setDateFilter(date: string | null): void {
+  state.dateFilter = date
+  renderSidebar()
+}
+
 /**
  * 获取当前路径过滤
  */
 export function getPathFilter(): string | null {
   return state.pathFilter
+}
+
+export function getToolFilter(): string | null {
+  return state.toolFilter
+}
+
+export function getDateFilter(): string | null {
+  return state.dateFilter
 }
 
 /**
