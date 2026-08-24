@@ -34,6 +34,8 @@ export interface OpenAIAdapterConfig {
   maxTokensParam?: 'max_tokens' | 'max_completion_tokens'
   /** A2 图片输入（默认 false；true → supports('image_input')=true 且顶层 user 图片转 image_url） */
   imageInput?: boolean
+  /** A2 tool_result 内嵌图片透传开关（默认随 imageInput；个别兼容端点不支持 role:"tool" 消息内 image_url，设 false 回退文本化） */
+  toolResultImages?: boolean
   /** A3 结构化输出 wire 模式：'json_schema' 发 response_format / 'none'（默认）不发 */
   structuredOutputMode?: 'json_schema' | 'none'
   /** A4 usage 缓存字段探测表（点分嵌套路径；默认多字段依次探测 DeepSeek/OpenAI 常见字段） */
@@ -63,6 +65,13 @@ const DEFAULT_USAGE_CACHE_FIELDS = {
   read: ['prompt_cache_hit_tokens', 'prompt_tokens_details.cached_tokens', 'cached_tokens'],
   creation: ['prompt_cache_miss_tokens'],
 }
+
+/**
+ * A2 视觉模型名自动检测正则（改造②）：模型名含视觉关键词 → 默认开启 image_input。
+ * 无 bare `|multimod`：既冗余（multimodal 已在上方捕获组带边界）又有误匹配风险
+ * （无锚定会命中任意含 `multimod` 前缀的串，如 xmultimodalfoo → 不当开启）。
+ */
+const VISION_MODEL_RE = /(?:^|[-_. /])(vision|visual|vl|image|multimodal)(?:$|[-_. /0-9])/i
 
 function blockContentToString(blocks: ContentBlock[]): string {
   return blocks.map(b => (b.type === 'text' ? b.text : '')).join('')
@@ -122,7 +131,19 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
       // override 强制关（per-model 优先于 '*'；优先级最高，压过 thinkingMode/imageInput）
       if (model && this.config.modelCapabilityOverrides?.[model]?.[feature] === false) return false
       if (this.config.modelCapabilityOverrides?.['*']?.[feature] === false) return false
-      if (feature === 'image_input') return this.config.imageInput === true
+      if (feature === 'image_input') {
+        // 改造②：显式 imageInput 优先级最高；未显式配置时按**wire 名**视觉关键词自动开启
+        // （定位为「兜底启发式」：gpt-4o 等不含关键词的视觉模型不会自开，需显式 imageInput: true）。
+        // 注意：请求 model 是 canonical Claude 名（claude-sonnet-4-6 等），从不命中视觉
+        // 关键词正则——必须用 mapModel() 映射后的 wire 名（如 qwen-vl-max / *-vision-exp）
+        // 做检测，否则名称自动检测在生产链路永远不触发（用户验证结论）。
+        // 上方 override 强制关仍按 canonical model 匹配（测试 374 已确认能力判断基于 canonical 名），
+        // 此处仅名称检测改用 wire 名。
+        if (this.config.imageInput !== undefined) return this.config.imageInput === true
+        if (model === undefined) return false
+        const wireName = this.mapModel(model)
+        return wireName !== '' && VISION_MODEL_RE.test(wireName)
+      }
       return this.config.thinkingMode !== undefined && this.config.thinkingMode !== 'none'
     }
     // 其余 feature：维持 override 优先
@@ -339,6 +360,45 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
     return model
   }
 
+  /**
+   * A2 tool_result 内容 → OpenAI tool 消息 content（改造①）。
+   * imageInput 开启（且未显式关闭 toolResultImages）时输出 parts 数组
+   * （text + image_url），tool_result 内嵌图片不再丢失；否则维持现状纯文本化。
+   * 注意：这是类的私有方法（非自由函数），复用 this.supports / this.toolResultImages。
+   */
+  private toolResultToContent(
+    blocks: ContentBlock[],
+    model: string,
+    isError?: boolean,
+  ): string | OpenAI.Chat.ChatCompletionContentPart[] {
+    const withImages =
+      this.supports('image_input', model) && this.config.toolResultImages !== false
+    if (!withImages) {
+      // 维持现状（兼容回退）；未开启者同样保留 error 前缀，行为与现状一致
+      return `${isError ? '[tool error] ' : ''}${blockContentToString(blocks)}`
+    }
+    const parts: OpenAI.Chat.ChatCompletionContentPart[] = []
+    if (isError) parts.push({ type: 'text', text: '[tool error] ' }) // parts 分支同样标注失败
+    for (const b of blocks) {
+      if (b.type === 'text') {
+        parts.push({ type: 'text', text: b.text })
+      } else if (b.type === 'image' && b.source.type === 'base64' && b.source.data) {
+        parts.push({
+          type: 'image_url',
+          image_url: {
+            url: `data:${b.source.media_type ?? 'image/png'};base64,${b.source.data}`,
+          },
+        })
+      } else if (b.type === 'image' && b.source.type === 'url' && b.source.data) {
+        parts.push({ type: 'image_url', image_url: { url: b.source.data } })
+      }
+    }
+    // 兑底：blocks 既无 text 也无 image 时返回空数组；部分严格端点会拒绝空 content，
+    // 回退为空 text part（行为对齐原实现的空字符串 ''）
+    if (parts.length === 0) parts.push({ type: 'text', text: '' })
+    return parts
+  }
+
   private toOpenAIMessages(req: AdapterRequest): OpenAI.Chat.ChatCompletionMessageParam[] {
     const messages: OpenAI.Chat.ChatCompletionMessageParam[] = []
 
@@ -368,8 +428,8 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
               content.push({ type: 'text', text: block.text })
             } else if (block.type === 'image') {
               // A2：仅该模型 imageInput 开启时转 image_url（per-model override 强制关生效，
-              // 用例 13；仅顶层 user 消息；tool_result 内嵌图片已由 blockContentToString
-              // 文本化时丢弃，见方案 §六.2 边界）
+              // 用例 13；仅顶层 user 消息；tool_result 内嵌图片由 toolResultToContent
+              // 透传，见改造①）
               if (this.supports('image_input', req.model)) {
                 const src = block.source
                 if (src.type === 'url' && src.data) {
@@ -386,12 +446,17 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
               // 未开启 → 静默丢弃（回归现状）
             } else if (block.type === 'tool_result') {
               flushUser()
-              // tool_result.content 是 ContentBlock[]，提取为纯文本传输（避免嵌套转义）。
-              // OpenAI 无 is_error 字段，错误结果前缀标注便于模型理解。
+              // tool_result.content 是 ContentBlock[]，改造①后：imageInput 开启时输出
+              // parts 数组（text + image_url）透传内嵌图片；否则维持纯文本（避免嵌套转义）。
+              // OpenAI 无 is_error 字段，错误结果前缀标注便于模型理解（两种分支均保留）。
               messages.push({
                 role: 'tool',
                 tool_call_id: block.toolUseId,
-                content: `${block.isError ? '[tool error] ' : ''}${blockContentToString(block.content)}`,
+                content: this.toolResultToContent(
+                  block.content,
+                  req.model,
+                  block.isError,
+                ) as unknown as OpenAI.Chat.ChatCompletionToolMessageParam['content'],
               })
             }
           }

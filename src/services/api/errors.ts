@@ -150,6 +150,30 @@ export function isMediaSizeErrorMessage(msg: AssistantMessage): boolean {
     isMediaSizeError(msg.errorDetails as string)
   )
 }
+
+/**
+ * 改造④：会话消息中是否含 image block（用于 400 无视觉模型提示）。
+ * 兼容 UserMessage / AssistantMessage（message.content 为块数组或字符串）。
+ */
+export function messagesContainImage(messages: Message[]): boolean {
+  for (const msg of messages) {
+    if (msg.type !== 'user' && msg.type !== 'assistant') continue
+    if (!('message' in msg)) continue
+    const content = msg.message?.content
+    if (!Array.isArray(content)) continue
+    for (const block of content) {
+      if (
+        block &&
+        typeof block === 'object' &&
+        'type' in block &&
+        block.type === 'image'
+      ) {
+        return true
+      }
+    }
+  }
+  return false
+}
 export const CREDIT_BALANCE_TOO_LOW_ERROR_MESSAGE = 'Credit balance is too low'
 export const INVALID_API_KEY_ERROR_MESSAGE = 'Not logged in · Please run /login'
 export const INVALID_API_KEY_ERROR_MESSAGE_EXTERNAL =
@@ -874,6 +898,24 @@ export function getAssistantMessageFromError(
     return createAssistantAPIErrorMessage({
       content: `${API_ERROR_MESSAGE_PREFIX}: ${formatAPIError(error)}`,
       error: 'unknown',
+    })
+  }
+
+  // 改造④（P2，兜底）：请求含图片但模型不支持图片输入（image_input）时，文本模型
+  // 收到 image_url 会 400 且原始报错不指明原因——仅在无更具体的 400 handler 命中后，
+  // 追加提示引导切换视觉模型。
+  if (
+    options?.messages &&
+    error instanceof APIError &&
+    error.status === 400 &&
+    messagesContainImage(options.messages)
+  ) {
+    return createAssistantAPIErrorMessage({
+      content: getIsNonInteractiveSession()
+        ? '当前模型不支持图片输入（image_input），请切换到视觉模型（如 *-vision / gpt-4o / qwen-vl）。'
+        : '当前模型不支持图片输入（image_input），请切换到视觉模型（如 *-vision / gpt-4o / qwen-vl）。\n可用 modelCapabilityOverrides.<model>.image_input: false 关闭该模型的图片发送。',
+      error: 'invalid_request',
+      errorDetails: error.message,
     })
   }
 

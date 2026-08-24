@@ -71,7 +71,7 @@ function getClipboardCommands() {
     },
     win32: {
       checkImage:
-        'powershell -NoProfile -Command "(Get-Clipboard -Format Image) -ne $null"',
+        'powershell -NoProfile -Command "if (-not (Get-Clipboard -Format Image)) { exit 1 }"',
       saveImage: `powershell -NoProfile -Command "$img = Get-Clipboard -Format Image; if ($img) { $img.Save('${screenshotPath.replace(/\\/g, '\\\\')}', [System.Drawing.Imaging.ImageFormat]::Png) }"`,
       getPath: 'powershell -NoProfile -Command "Get-Clipboard"',
       deleteFile: `del /f "${screenshotPath}"`,
@@ -92,10 +92,18 @@ export type ImageWithDimensions = {
 
 /**
  * Check if clipboard contains an image without retrieving it.
+ * 改造③：非 macOS 走平台 checkImage 命令（win32 修正后无图时退出码 1，
+ * linux/darwin 本就靠 exit code 表达结果），全平台生效。
  */
 export async function hasImageInClipboard(): Promise<boolean> {
   if (process.platform !== 'darwin') {
-    return false
+    const { commands } = getClipboardCommands()
+    try {
+      const r = await execa(commands.checkImage, { shell: true, reject: false })
+      return r.exitCode === 0
+    } catch {
+      return false
+    }
   }
   if (
     feature('NATIVE_CLIPBOARD_IMAGE') &&

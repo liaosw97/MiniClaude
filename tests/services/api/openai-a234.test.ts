@@ -418,7 +418,7 @@ describe('A2 图片输入（用例 11-13）', () => {
     expect(body.model).toBe('deepseek-chat')
   })
 
-  it('tool_result 内嵌图片：文本化时丢弃（方案 §六.2 边界）', () => {
+  it('tool_result 内嵌图片：imageInput:true → parts 数组透传（text + image_url）（改造①）', () => {
     const adapter = imageAdapter(true)
     const messages = (adapter as any).toOpenAIMessages({
       model: 'm',
@@ -443,7 +443,144 @@ describe('A2 图片输入（用例 11-13）', () => {
       stream: true,
     } as never)
     const toolMsg = messages.find((m: { role: string }) => m.role === 'tool')
+    expect(toolMsg.content).toEqual([
+      { type: 'text', text: 'result' },
+      {
+        type: 'image_url',
+        image_url: { url: 'data:image/png;base64,aGVsbG8=' },
+      },
+    ])
+  })
+
+  it('tool_result 内嵌图片：toolResultImages:false → 回退纯文本（仅 text）', () => {
+    const adapter = imageAdapter(true, { toolResultImages: false })
+    const messages = (adapter as any).toOpenAIMessages({
+      model: 'm',
+      messages: [
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              toolUseId: 'call_1',
+              content: [
+                { type: 'text', text: 'result' },
+                { type: 'image', source: { type: 'base64', data: 'aGVsbG8=' } },
+              ],
+            },
+          ],
+        },
+      ],
+      system: [],
+      tools: [],
+      maxTokens: 100,
+      stream: true,
+    } as never)
+    const toolMsg = messages.find((m: { role: string }) => m.role === 'tool')
+    expect(toolMsg.content).toBe('result') // 仅文本，图片丢弃
+  })
+
+  it('tool_result 内嵌图片：imageInput:false → 维持纯文本（回归现状）', () => {
+    const adapter = imageAdapter(false)
+    const messages = (adapter as any).toOpenAIMessages({
+      model: 'm',
+      messages: [
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              toolUseId: 'call_1',
+              content: [
+                { type: 'text', text: 'result' },
+                { type: 'image', source: { type: 'base64', data: 'aGVsbG8=' } },
+              ],
+            },
+          ],
+        },
+      ],
+      system: [],
+      tools: [],
+      maxTokens: 100,
+      stream: true,
+    } as never)
+    const toolMsg = messages.find((m: { role: string }) => m.role === 'tool')
     expect(toolMsg.content).toBe('result')
+  })
+
+  it('tool_result 内嵌图片：isError 时 parts 分支保留前置错误标注（改造①）', () => {
+    const adapter = imageAdapter(true)
+    const messages = (adapter as any).toOpenAIMessages({
+      model: 'm',
+      messages: [
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              toolUseId: 'call_1',
+              isError: true,
+              content: [],
+            },
+          ],
+        },
+      ],
+      system: [],
+      tools: [],
+      maxTokens: 100,
+      stream: true,
+    } as never)
+    const toolMsg = messages.find((m: { role: string }) => m.role === 'tool')
+    expect(toolMsg.content).toEqual([{ type: 'text', text: '[tool error] ' }])
+  })
+
+  it('改造②：未显式 imageInput 时，模型名含视觉关键词自动开启（wire 名）', () => {
+    // 无 modelMapping：直接传 wire 视觉名 → 自开
+    const adapter = new OpenAICompatibleAdapter({
+      baseURL: 'https://api.example.com',
+      apiKey: 'test-key',
+    })
+    expect(adapter.supports('image_input', 'deepseek-v4-flash-vision-exp')).toBe(true)
+    expect(adapter.supports('image_input', 'qwen-vl-max')).toBe(true)
+    expect(adapter.supports('image_input', 'gpt-4o-multimodal')).toBe(true)
+    expect(adapter.supports('image_input', 'deepseek-chat')).toBe(false)
+    expect(adapter.supports('image_input', 'deepseek-v4-flash[1m]')).toBe(false)
+
+    // 真实生产路径：请求 model 是 canonical Claude 名，wire 名经 modelMapping 映射为
+    // 视觉名，name 检测必须基于映射后的 wire 名，否则永远不触发（用户验证结论）。
+    const mapped = new OpenAICompatibleAdapter({
+      baseURL: 'https://api.example.com',
+      apiKey: 'test-key',
+      modelMapping: {
+        'claude-sonnet-4-6': 'qwen-vl-max',
+        'claude-sonnet-4-20250514': 'deepseek-v4-flash-vision-exp',
+        'claude-haiku-4-5': 'deepseek-chat',
+      },
+    })
+    // canonical 名本身不命中关键词，但映射后 wire 名命中 → 自开
+    expect(mapped.supports('image_input', 'claude-sonnet-4-6')).toBe(true)
+    expect(mapped.supports('image_input', 'claude-sonnet-4-20250514')).toBe(true)
+    // 映射后 wire 名仍非视觉 → 不开
+    expect(mapped.supports('image_input', 'claude-haiku-4-5')).toBe(false)
+
+    // 显式 imageInput:false 优先于名称自动检测（强制关；即使 wire 名命中关键词）
+    const off = new OpenAICompatibleAdapter({
+      baseURL: 'https://api.example.com',
+      apiKey: 'test-key',
+      imageInput: false,
+      modelMapping: { 'claude-sonnet-4-6': 'qwen-vl-max' },
+    })
+    expect(off.supports('image_input', 'qwen-vl-max')).toBe(false)
+    expect(off.supports('image_input', 'claude-sonnet-4-6')).toBe(false)
+
+    // modelCapabilityOverrides 强制关仍按 canonical 名匹配（优先级最高，压过名称自动检测）
+    const overridden = new OpenAICompatibleAdapter({
+      baseURL: 'https://api.example.com',
+      apiKey: 'test-key',
+      modelMapping: { 'claude-sonnet-4-6': 'qwen-vl-max' },
+      modelCapabilityOverrides: { 'claude-sonnet-4-6': { image_input: false } },
+    })
+    expect(overridden.supports('image_input', 'claude-sonnet-4-6')).toBe(false)
   })
 })
 

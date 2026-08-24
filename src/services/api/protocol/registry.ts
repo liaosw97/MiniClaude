@@ -217,6 +217,10 @@ export function initAdapters(): void {
                                 typeof adapterConfig?.imageInput === 'boolean'
                                     ? adapterConfig.imageInput
                                     : undefined,
+                            toolResultImages:
+                                typeof adapterConfig?.toolResultImages === 'boolean'
+                                    ? adapterConfig.toolResultImages
+                                    : undefined,
                             structuredOutputMode: narrowStructuredOutputMode(
                                 adapterConfig?.structuredOutputMode,
                             ),

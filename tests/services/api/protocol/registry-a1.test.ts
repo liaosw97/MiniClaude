@@ -169,6 +169,7 @@ describe('A1-A4 registry 接线（per-model 配置 + 告警）', () => {
                     adapterConfig: {
                         thinkingMode: 'reasoning_effort',
                         imageInput: true,
+                        toolResultImages: true,
                         reasoningContentFields: ['reasoning', 'reasoning_content'],
                         usageCacheFields: { read: ['custom_read'] },
                         structuredOutputMode: 'json_schema',
@@ -182,5 +183,7 @@ describe('A1-A4 registry 接线（per-model 配置 + 告警）', () => {
         const adapter = getCurrentAdapter('qwen') as unknown as OpenAICompatibleAdapter;
         expect(adapter.supports('thinking')).toBe(true)
         expect(adapter.supports('image_input')).toBe(true)
+        // toolResultImages 收窄后可用（改造①配置接线）
+        expect((adapter as any).config.toolResultImages).toBe(true)
     });
 });
