@@ -163,7 +163,7 @@ const result = await esbuild.build({
     'process.env.CLAUDE_CODE_FORCE_FULL_LOGO': JSON.stringify('true'),
     'process.env.CLAUDE_CODE_VERIFY_PLAN': JSON.stringify('false'),
     'process.env.CCR_FORCE_BUNDLE': JSON.stringify('true'),
-    ...(dev ? { 'process.env.NODE_ENV': JSON.stringify('development') } : {}),
+    'process.env.NODE_ENV': JSON.stringify(dev ? 'development' : 'production'),
     'MACRO.VERSION': JSON.stringify(version),
     'MACRO.BUILD_TIME': JSON.stringify(buildTime),
     'MACRO.PACKAGE_URL': JSON.stringify(pkg.name),

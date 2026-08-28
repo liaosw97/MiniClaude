@@ -173,9 +173,7 @@ function buildTarget(targetName: string, targetConfig: { target: string; outfile
   const defines = {
     'process.env.USER_TYPE': JSON.stringify('external'),
     'process.env.CLAUDE_CODE_FORCE_FULL_LOGO': JSON.stringify('true'),
-    ...(dev
-      ? { 'process.env.NODE_ENV': JSON.stringify('development') }
-      : {}),
+    'process.env.NODE_ENV': JSON.stringify(dev ? 'development' : 'production'),
     ...(dev
       ? {
           'process.env.CLAUDE_CODE_EXPERIMENTAL_BUILD': JSON.stringify('true'),
@@ -296,9 +294,7 @@ if (compile) {
   const defines = {
     'process.env.USER_TYPE': JSON.stringify('external'),
     'process.env.CLAUDE_CODE_FORCE_FULL_LOGO': JSON.stringify('true'),
-    ...(dev
-      ? { 'process.env.NODE_ENV': JSON.stringify('development') }
-      : {}),
+    'process.env.NODE_ENV': JSON.stringify(dev ? 'development' : 'production'),
     ...(dev
       ? {
           'process.env.CLAUDE_CODE_EXPERIMENTAL_BUILD': JSON.stringify('true'),
