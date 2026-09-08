@@ -6,6 +6,7 @@
 
 import type { Message, ContentBlock } from '../../shared/types'
 import { esc } from '../../shared/dom'
+import { ICONS } from '../../shared/icons'
 import { extractText, extractToolUses, extractToolResults, extractThinking } from '../data/normalize'
 
 // ─── 渲染单个内容块 ──────────────────────────────────────────────────────────
@@ -38,7 +39,7 @@ function renderToolUseBlock(block: ContentBlock): string {
   return `
     <div class="content-tool-use">
       <div class="tool-use-header">
-        <span class="tool-use-icon">&#9881;</span>
+        <span class="tool-use-icon">${ICONS.gear}</span>
         <span class="tool-use-name">${esc(block.name ?? 'unknown')}</span>
         <span class="tool-use-id">${esc(block.id ?? '')}</span>
       </div>
@@ -62,7 +63,7 @@ function renderToolResultBlock(block: ContentBlock): string {
   return `
     <div class="content-tool-result">
       <div class="tool-result-header">
-        <span class="tool-result-icon">&#10003;</span>
+        <span class="tool-result-icon">${ICONS.check}</span>
         <span class="tool-result-id">${esc(block.tool_use_id ?? '')}</span>
       </div>
       <div class="tool-result-content">

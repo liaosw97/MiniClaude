@@ -6,6 +6,7 @@
  */
 
 import { esc } from '../../shared/dom'
+import { ICONS } from '../../shared/icons'
 
 // ─── 类型定义 ─────────────────────────────────────────────────────────────────
 
@@ -141,7 +142,10 @@ function renderNode(
     <div class="json-node json-expandable ${isExpanded ? 'expanded' : 'collapsed'}"
          data-path="${escapeHtml(path)}" data-depth="${depth}">
       <div class="json-node-header" onclick="this.parentElement.classList.toggle('expanded'); this.parentElement.classList.toggle('collapsed')">
-        <span class="json-toggle">${isExpanded ? '▼' : '▶'}</span>
+        <span class="json-toggle">
+          <span class="icon chevron-collapsed">${ICONS.chevronRight}</span>
+          <span class="icon chevron-expanded">${ICONS.chevronDown}</span>
+        </span>
         ${keyHtml}
         <span class="json-bracket">${bracketOpen}</span>
         ${!isExpanded ? `<span class="json-preview">${escapeHtml(preview)}</span>` : ''}
@@ -179,11 +183,7 @@ export function initJsonTreeInteraction(container: HTMLElement): void {
       if (node) {
         node.classList.toggle('expanded')
         node.classList.toggle('collapsed')
-
-        const toggle = node.querySelector('.json-toggle')
-        if (toggle) {
-          toggle.textContent = node.classList.contains('expanded') ? '▼' : '▶'
-        }
+        // 箭头显隐由 .expanded/.collapsed + CSS 接管（双 SVG），无需更新字符
 
         const children = node.querySelector('.json-children') as HTMLElement
         if (children) {
@@ -202,11 +202,6 @@ export function expandAll(container: HTMLElement): void {
     node.classList.remove('collapsed')
     node.classList.add('expanded')
 
-    const toggle = node.querySelector('.json-toggle')
-    if (toggle) {
-      toggle.textContent = '▼'
-    }
-
     const children = node.querySelector('.json-children') as HTMLElement
     if (children) {
       children.style.display = 'block'
@@ -221,11 +216,6 @@ export function collapseAll(container: HTMLElement): void {
   container.querySelectorAll('.json-expandable.expanded').forEach(node => {
     node.classList.remove('expanded')
     node.classList.add('collapsed')
-
-    const toggle = node.querySelector('.json-toggle')
-    if (toggle) {
-      toggle.textContent = '▶'
-    }
 
     const children = node.querySelector('.json-children') as HTMLElement
     if (children) {

@@ -4,6 +4,8 @@
  * 确保 overlay 关闭时清理 Escape 事件监听器，防止内存泄漏。
  */
 
+import { ICONS } from '../../shared/icons'
+
 // ─── 状态管理 ─────────────────────────────────────────────────────────────────
 
 let activeOverlay: HTMLElement | null = null
@@ -26,7 +28,7 @@ export function showDiffOverlay(content: string): HTMLElement {
     <div class="diff-modal">
       <div class="diff-header">
         <h3>Diff View</h3>
-        <button class="diff-close-btn" title="Close (Esc)">✕</button>
+        <button class="diff-close-btn" title="Close (Esc)">${ICONS.close}</button>
       </div>
       <div class="diff-section">
         ${content}

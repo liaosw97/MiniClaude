@@ -2,6 +2,8 @@
  * 主题管理 — 亮色/暗色切换
  */
 
+import { ICONS } from './icons'
+
 const THEME_KEY = 'claude-tap-theme'
 
 type Theme = 'light' | 'dark'
@@ -42,10 +44,15 @@ export function applyTheme(theme: Theme): void {
   document.documentElement.setAttribute('data-theme', theme)
   localStorage.setItem(THEME_KEY, theme)
 
-  // 更新切换按钮图标
+  // 更新切换按钮：首次注入 moon/sun 双 SVG，之后由 [data-theme] CSS 显隐（见 layout.css），
+  // 不再用 textContent 覆盖（避免 emoji 替换 SVG）
   const btn = document.getElementById('theme-toggle')
   if (btn) {
-    btn.textContent = theme === 'dark' ? '☀️' : '🌙'
+    if (!btn.querySelector('.icon-sun')) {
+      btn.innerHTML =
+        `<span class="icon icon-moon">${ICONS.moon}</span>` +
+        `<span class="icon icon-sun">${ICONS.sun}</span>`
+    }
     btn.title = theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'
   }
 }

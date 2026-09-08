@@ -3,6 +3,14 @@
  */
 
 import { VIEWER_CSS } from './styles/viewer'
+import { ICONS } from '../shared/icons'
+
+/**
+ * 主题按钮内部双 SVG（与 build-viewer.ts 的 themeToggleIcons 同构，保持镜像一致）
+ */
+function themeToggleIcons(): string {
+  return `<span class="icon icon-moon">${ICONS.moon}</span><span class="icon icon-sun">${ICONS.sun}</span>`
+}
 
 /**
  * 生成 viewer HTML
@@ -24,7 +32,7 @@ ${css}
   <div id="path-filter" class="path-filter"></div>
   <div id="stats" class="stats"></div>
   <div id="viewer-actions" class="viewer-actions"></div>
-  <button id="theme-toggle" class="theme-toggle" title="Toggle theme"><span class="theme-icon"></span></button>
+  <button id="theme-toggle" class="theme-toggle" title="Toggle theme">${themeToggleIcons()}</button>
   <select id="lang-select" class="lang-select"></select>
 </div>
 <div id="trace-path-bar" class="trace-path-bar"></div>
@@ -32,9 +40,9 @@ ${css}
   <div class="global-search-box">
     <input id="global-search-input" type="text" placeholder="Search..." />
     <span id="global-search-count"></span>
-    <button id="global-search-prev">▲</button>
-    <button id="global-search-next">▼</button>
-    <button id="global-search-close">✕</button>
+    <button id="global-search-prev" title="Previous">${ICONS.arrowUp}</button>
+    <button id="global-search-next" title="Next">${ICONS.arrowDown}</button>
+    <button id="global-search-close" title="Close">${ICONS.close}</button>
   </div>
 </div>
 <div id="drop-zone" class="drop-zone waiting">
@@ -62,10 +70,10 @@ ${css}
     <div id="trace-view" class="trace-view" style="display:none"></div>
   </div>
 </div>
-<div id="mobile-back-btn" class="mobile-back-btn" style="display:none">← Back</div>
+<div id="mobile-back-btn" class="mobile-back-btn" style="display:none"><span class="icon">${ICONS.arrowLeft}</span> Back</div>
 <div id="mobile-nav-bar" class="mobile-nav-bar" style="display:none">
-  <button id="mobile-prev">◀</button>
-  <button id="mobile-next">▶</button>
+  <button id="mobile-prev" title="Previous">${ICONS.arrowLeft}</button>
+  <button id="mobile-next" title="Next">${ICONS.arrowRight}</button>
 </div>
 <script>
 ${js}

@@ -144,7 +144,7 @@ body { font-family: var(--sans); background: var(--bg); color: var(--text); heig
 /* ─── Theme Toggle ─── */
 .theme-toggle {
   background: none; border: 1px solid var(--border); border-radius: 8px;
-  padding: 6px 12px; cursor: pointer; font-size: 16px; color: var(--text);
+  padding: 6px 10px; cursor: pointer; font-size: 16px; color: var(--text);
   display: flex; align-items: center; justify-content: center;
   transition: all var(--transition);
 }
@@ -438,6 +438,32 @@ body { font-family: var(--sans); background: var(--bg); color: var(--text); heig
   .search-input { font-size: 16px; }
 }
 
+/* ─── 统一图标基准 ─── */
+.icon {
+  width: 16px; height: 16px;
+  display: inline-flex; align-items: center; justify-content: center;
+  flex-shrink: 0; line-height: 0;
+  color: currentColor;
+}
+.icon svg { width: 100%; height: 100%; display: block; }
+/* 小图标（行内辅助，如 json-toggle） */
+.icon.sm { width: 14px; height: 14px; }
+/* 按钮中的图标：继承按钮字号对齐 */
+button .icon { vertical-align: -3px; }
+
+/* 主题切换按钮图标：双图标同框，由 [data-theme] 显隐，避免 JS 依赖。
+   显隐规则用更高特异性覆盖 .icon 的 inline-flex 默认值。 */
+.theme-toggle .icon { width: 18px; height: 18px; }
+[data-theme] .theme-toggle .icon-moon,
+[data-theme] .theme-toggle .icon-sun { display: none; }
+[data-theme="light"] .theme-toggle .icon-sun  { display: inline-flex; }
+[data-theme="dark"]  .theme-toggle .icon-moon { display: inline-flex; }
+
+/* 首屏兜底：JS 未执行前 <html> 无 data-theme，默认显示月亮、隐藏太阳，
+   避免双图标同显一瞬 */
+html:not([data-theme]) .theme-toggle .icon-moon { display: inline-flex; }
+html:not([data-theme]) .theme-toggle .icon-sun  { display: none; }
+
 
 /* Viewer-specific Styles */
 
@@ -522,6 +548,40 @@ body { font-family: var(--sans); background: var(--bg); color: var(--text); heig
 }
 .message-role::before { content: ''; width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
 .message-index { font-size: 11px; color: var(--text-tertiary); }
+
+/* 消息正文 Markdown 渲染容器（方案 §3.3） */
+.message-content-md,
+.response-content-md {
+  line-height: 1.65;
+  font-size: 13px;
+  color: var(--text);
+}
+.message-content-md .md-paragraph,
+.response-content-md .md-paragraph {
+  margin: 0 0 8px;
+}
+.message-content-md .md-list,
+.response-content-md .md-list {
+  margin: 4px 0 8px;
+}
+.message-content-md .md-code-block,
+.response-content-md .md-code-block {
+  margin: 8px 0;
+}
+.message-content-md .code-block,
+.response-content-md .code-block {
+  font-size: 12px;
+  max-height: 480px;
+  overflow-y: auto;
+}
+.message-content-md > *:last-child,
+.response-content-md > *:last-child {
+  margin-bottom: 0;
+}
+.message-content-md .md-heading:first-child,
+.response-content-md .md-heading:first-child {
+  margin-top: 0;
+}
 
 .message-item.user    { border-left: 3px solid var(--blue);   }
 .message-item.assistant { border-left: 3px solid var(--green); }
@@ -615,24 +675,6 @@ pre.code-block {
 }
 
 /* ─── Icon Sizes ─── */
-.theme-icon {
-  display: inline-block;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: linear-gradient(90deg, var(--text) 50%, transparent 50%);
-  position: relative;
-}
-.theme-icon::before {
-  content: '';
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: var(--bg-card);
-}
 .status-dot {
   width: 8px;
   height: 8px;
@@ -668,8 +710,15 @@ pre.code-block {
 .json-bracket, .json-bracket-close { color: var(--text-tertiary); }
 .json-preview { color: var(--text-tertiary); font-style: italic; }
 .json-count   { color: var(--text-tertiary); font-size: 10px; margin-left: 6px; }
-.json-toggle { transition: transform var(--transition); cursor: pointer; }
-.json-toggle:hover { transform: scale(1.2); }
+.json-toggle { transition: transform var(--transition); cursor: pointer; color: var(--text-tertiary); }
+/* SVG 化：双箭头同框，由父节点 .expanded/.collapsed 显隐（替换原 ▼/▶ 字符） */
+.json-toggle { display: inline-flex; width: 14px; height: 14px; align-items: center; justify-content: center; }
+.json-toggle .icon { width: 100%; height: 100%; }
+.json-node.expanded  .json-toggle .chevron-expanded  { display: inline-flex; }
+.json-node.expanded  .json-toggle .chevron-collapsed { display: none; }
+.json-node.collapsed .json-toggle .chevron-collapsed { display: inline-flex; }
+.json-node.collapsed .json-toggle .chevron-expanded  { display: none; }
+.json-toggle:hover { color: var(--text); }
 .json-children { padding-left: 16px; }
 
 /* ─── SSE Events / Trace View（死选择器已删除）─── */
@@ -1118,9 +1167,14 @@ pre.code-block {
   display: flex; align-items: center; gap: 6px;
   margin-bottom: 6px;
 }
-.tool-use-icon {
-  font-size: 11px; color: var(--text-tertiary);
+.tool-use-icon,
+.tool-result-icon {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 16px; height: 16px; color: var(--text-tertiary); flex-shrink: 0;
 }
+/* 兼容两种写法：icon() 包裹（.icon 子元素）与 ICONS 直插（svg 直接子元素） */
+.tool-use-icon .icon, .tool-result-icon .icon,
+.tool-use-icon > svg, .tool-result-icon > svg { width: 100%; height: 100%; }
 .tool-use-name {
   font-size: 12px; font-weight: 600;
   color: var(--purple);
@@ -1332,7 +1386,7 @@ pre.code-block {
   <div id="path-filter" class="path-filter"></div>
   <div id="stats" class="stats"></div>
   <div id="viewer-actions" class="viewer-actions"></div>
-  <button id="theme-toggle" class="theme-toggle" title="Toggle theme">🌓</button>
+  <button id="theme-toggle" class="theme-toggle" title="Toggle theme"><span class="icon icon-moon"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 1.5A6.5 6.5 0 1 0 8 14.5 5.5 5.5 0 0 1 8 1.5Z"/></svg></span><span class="icon icon-sun"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 0v2M8 14v2M0 8h2M14 8h2M2.3 2.3 3.8 3.8M12.2 12.2l1.5 1.5M13.7 2.3 12.2 3.8M3.8 12.2 2.3 13.7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"/></svg></span></button>
   <select id="lang-select" class="lang-select"></select>
 </div>
 <div id="trace-path-bar" class="trace-path-bar"></div>
@@ -1340,9 +1394,9 @@ pre.code-block {
   <div class="global-search-box">
     <input id="global-search-input" type="text" placeholder="Search..." />
     <span id="global-search-count"></span>
-    <button id="global-search-prev">▲</button>
-    <button id="global-search-next">▼</button>
-    <button id="global-search-close">✕</button>
+    <button id="global-search-prev" title="Previous"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 2 13 7l-1.4 1.4L9 5.8V14H7V5.8L4.4 8.4 3 7z"/></svg></button>
+    <button id="global-search-next" title="Next"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 14 3 9l1.4-1.4L7 10.2V2h2v8.2l2.6-2.6L13 9z"/></svg></button>
+    <button id="global-search-close" title="Close"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 6.6 11.6 3l1.4 1.4L9.4 8l3.6 3.6L11.6 13 8 9.4 4.4 13 3 11.6 6.6 8 3 4.4 4.4 3z"/></svg></button>
   </div>
 </div>
 <div id="drop-zone" class="drop-zone waiting">
@@ -1370,12 +1424,30 @@ pre.code-block {
     <div id="trace-view" class="trace-view" style="display:none"></div>
   </div>
 </div>
-<div id="mobile-back-btn" class="mobile-back-btn" style="display:none">← Back</div>
+<div id="mobile-back-btn" class="mobile-back-btn" style="display:none"><span class="icon"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M7 2 1.5 7.5 7 13V9.5h7v-4H7V2z"/></svg></span> Back</div>
 <div id="mobile-nav-bar" class="mobile-nav-bar" style="display:none">
-  <button id="mobile-prev">◀</button>
-  <button id="mobile-next">▶</button>
+  <button id="mobile-prev" title="Previous"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M7 2 1.5 7.5 7 13V9.5h7v-4H7V2z"/></svg></button>
+  <button id="mobile-next" title="Next"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M9 2l5.5 5.5L9 13V9.5H2v-4h7V2z"/></svg></button>
 </div>
 <script>
+// src/services/trace/viewer/src/shared/icons.ts
+function svg(paths) {
+  return `<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">${paths}</svg>`;
+}
+var ICONS = {
+  gear: svg(`<path d="M8 0a8 8 0 1 0 0 16A8 8 0 0 0 8 0Zm0 2.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5Zm0 10.5c-2 0-3.8-1-4.8-2.5.9-1.5 2.8-2.5 4.8-2.5s3.9 1 4.8 2.5c-1 1.5-2.8 2.5-4.8 2.5Z"/>`),
+  check: svg(`<path d="M6 10.8 3.2 8l-1.4 1.4L6 13.6 14.2 5.4 12.8 4z"/>`),
+  chevronRight: svg(`<path d="M5.5 2.5 11 8l-5.5 5.5V2.5z"/>`),
+  chevronDown: svg(`<path d="M2.5 5.5 8 11l5.5-5.5H2.5z"/>`),
+  close: svg(`<path d="M8 6.6 11.6 3l1.4 1.4L9.4 8l3.6 3.6L11.6 13 8 9.4 4.4 13 3 11.6 6.6 8 3 4.4 4.4 3z"/>`),
+  arrowUp: svg(`<path d="M8 2 13 7l-1.4 1.4L9 5.8V14H7V5.8L4.4 8.4 3 7z"/>`),
+  arrowDown: svg(`<path d="M8 14 3 9l1.4-1.4L7 10.2V2h2v8.2l2.6-2.6L13 9z"/>`),
+  arrowLeft: svg(`<path d="M7 2 1.5 7.5 7 13V9.5h7v-4H7V2z"/>`),
+  arrowRight: svg(`<path d="M9 2l5.5 5.5L9 13V9.5H2v-4h7V2z"/>`),
+  moon: svg(`<path d="M8 1.5A6.5 6.5 0 1 0 8 14.5 5.5 5.5 0 0 1 8 1.5Z"/>`),
+  sun: svg(`<circle cx="8" cy="8" r="3"/><path d="M8 0v2M8 14v2M0 8h2M14 8h2M2.3 2.3 3.8 3.8M12.2 12.2l1.5 1.5M13.7 2.3 12.2 3.8M3.8 12.2 2.3 13.7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"/>`)
+};
+
 // src/services/trace/viewer/src/shared/theme.ts
 var THEME_KEY = "claude-tap-theme";
 function getTheme() {
@@ -1400,7 +1472,9 @@ function applyTheme(theme) {
   localStorage.setItem(THEME_KEY, theme);
   const btn = document.getElementById("theme-toggle");
   if (btn) {
-    btn.textContent = theme === "dark" ? "☀️" : "\uD83C\uDF19";
+    if (!btn.querySelector(".icon-sun")) {
+      btn.innerHTML = `<span class="icon icon-moon">${ICONS.moon}</span>` + `<span class="icon icon-sun">${ICONS.sun}</span>`;
+    }
     btn.title = theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
   }
 }
@@ -3473,7 +3547,7 @@ function renderMarkdownContent(text) {
     if (headingMatch) {
       const level = headingMatch[1].length;
       const title = headingMatch[2];
-      html.push(`<div class="md-heading md-h${level}">${esc(title)}</div>`);
+      html.push(`<div class="md-heading md-h${level}">${renderInlineMarkdown(esc(title))}</div>`);
       i++;
       continue;
     }
@@ -3489,8 +3563,8 @@ function renderMarkdownContent(text) {
         quoteLines.push(lines[i].slice(2));
         i++;
       }
-      html.push(`<blockquote class="md-blockquote"><p>${esc(quoteLines.join(`
-`))}</p></blockquote>`);
+      html.push(`<blockquote class="md-blockquote"><p>${renderInlineMarkdown(esc(quoteLines.join(`
+`)))}</p></blockquote>`);
       continue;
     }
     if (/^[-*]\s+/.test(line)) {
@@ -3500,7 +3574,7 @@ function renderMarkdownContent(text) {
         items.push(lines[i].replace(/^[-*]\s+/, ""));
         i++;
       }
-      const listHtml = items.map((item) => `<li>${esc(item)}</li>`).join("");
+      const listHtml = items.map((item) => `<li>${renderInlineMarkdown(esc(item))}</li>`).join("");
       html.push(`<ul class="md-list">${listHtml}</ul>`);
       continue;
     }
@@ -3511,7 +3585,7 @@ function renderMarkdownContent(text) {
         items.push(lines[i].replace(/^\d+\.\s+/, ""));
         i++;
       }
-      const listHtml = items.map((item) => `<li>${esc(item)}</li>`).join("");
+      const listHtml = items.map((item) => `<li>${renderInlineMarkdown(esc(item))}</li>`).join("");
       html.push(`<ol class="md-list">${listHtml}</ol>`);
       continue;
     }
@@ -3564,8 +3638,15 @@ function renderMarkdownContent(text) {
 function renderInlineMarkdown(text) {
   text = text.replace(/`([^`]+)`/g, '<code class="md-inline-code">$1</code>');
   text = text.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
-  text = text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a class="md-link" href="$2" target="_blank" rel="noopener">$1</a>');
+  text = text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (match, label, url) => {
+    return `<a class="md-link" href="${safeUrl(url)}" target="_blank" rel="noopener">${label}</a>`;
+  });
   return text;
+}
+function safeUrl(url) {
+  if (!/^(https?:|mailto:|#|\/)/i.test(url.trim()))
+    return "#";
+  return String(url).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 function renderXmlHighlight(text) {
   const escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -3595,11 +3676,11 @@ function renderMessages(request) {
   const messageHtml = messages.map((msg, i) => {
     const role = msg.role;
     const roleClass = role === "user" ? "user" : role === "assistant" ? "assistant" : "system";
-    let content = "";
+    let contentHtml = "";
     if (typeof msg.content === "string") {
-      content = msg.content;
+      contentHtml = renderMarkdownContent(msg.content);
     } else if (Array.isArray(msg.content)) {
-      content = extractText(msg.content);
+      contentHtml = renderMarkdownContent(extractText(msg.content));
     }
     return `
       <div class="message-item ${roleClass}">
@@ -3607,8 +3688,8 @@ function renderMessages(request) {
           <span class="message-role">${esc(role)}</span>
           <span class="message-index">#${i + 1}</span>
         </div>
-        <div class="message-content">
-          <pre class="code-block">${esc(content)}</pre>
+        <div class="message-content message-content-md">
+          ${contentHtml}
         </div>
       </div>
     `;
@@ -3686,8 +3767,8 @@ function renderResponseContent(response) {
             <span class="section-badge">${text.length.toLocaleString()} chars</span>
           </span>
         </div>
-        <div class="detail-section-content">
-          <pre class="code-block">${esc(text)}</pre>
+        <div class="detail-section-content response-content-md">
+          ${renderMarkdownContent(text)}
         </div>
       </div>
     `;
@@ -3696,7 +3777,7 @@ function renderResponseContent(response) {
     const toolHtml = toolUseBlocks.map((tool) => `
       <div class="tool-use-item">
         <div class="tool-use-header">
-          <span class="tool-use-icon">⚙</span>
+          <span class="tool-use-icon">${ICONS.gear}</span>
           <span class="tool-use-name">${esc(tool.name ?? "")}</span>
           <span class="tool-use-id">${esc(tool.id ?? "")}</span>
         </div>
@@ -3881,7 +3962,10 @@ function renderNode(key, value, depth, config, path) {
     <div class="json-node json-expandable ${isExpanded ? "expanded" : "collapsed"}"
          data-path="${escapeHtml(path)}" data-depth="${depth}">
       <div class="json-node-header" onclick="this.parentElement.classList.toggle('expanded'); this.parentElement.classList.toggle('collapsed')">
-        <span class="json-toggle">${isExpanded ? "▼" : "▶"}</span>
+        <span class="json-toggle">
+          <span class="icon chevron-collapsed">${ICONS.chevronRight}</span>
+          <span class="icon chevron-expanded">${ICONS.chevronDown}</span>
+        </span>
         ${keyHtml}
         <span class="json-bracket">${bracketOpen}</span>
         ${!isExpanded ? `<span class="json-preview">${escapeHtml(preview)}</span>` : ""}

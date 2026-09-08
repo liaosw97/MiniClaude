@@ -13,6 +13,7 @@ import { readFileSync, writeFileSync, mkdirSync, copyFileSync, existsSync } from
 import { join, dirname } from 'path'
 import { fileURLToPath } from 'url'
 import chokidar from 'chokidar'
+import { ICONS } from './src/shared/icons'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const DIST_DIR = join(__dirname, 'dist')
@@ -102,6 +103,14 @@ async function buildJs(entrypoint: string): Promise<string> {
 }
 
 /**
+ * 主题按钮内部双 SVG（亮色太阳 / 暗色月亮，由 [data-theme] CSS 显隐）
+ * theme.ts applyTheme 首次注入同样结构；这里预置保证 JS 未运行时也有图标
+ */
+function themeToggleIcons(): string {
+  return `<span class="icon icon-moon">${ICONS.moon}</span><span class="icon icon-sun">${ICONS.sun}</span>`
+}
+
+/**
  * 生成 viewer HTML 模板
  */
 function generateViewerBody(): string {
@@ -110,7 +119,7 @@ function generateViewerBody(): string {
   <div id="path-filter" class="path-filter"></div>
   <div id="stats" class="stats"></div>
   <div id="viewer-actions" class="viewer-actions"></div>
-  <button id="theme-toggle" class="theme-toggle" title="Toggle theme">🌓</button>
+  <button id="theme-toggle" class="theme-toggle" title="Toggle theme">${themeToggleIcons()}</button>
   <select id="lang-select" class="lang-select"></select>
 </div>
 <div id="trace-path-bar" class="trace-path-bar"></div>
@@ -118,9 +127,9 @@ function generateViewerBody(): string {
   <div class="global-search-box">
     <input id="global-search-input" type="text" placeholder="Search..." />
     <span id="global-search-count"></span>
-    <button id="global-search-prev">▲</button>
-    <button id="global-search-next">▼</button>
-    <button id="global-search-close">✕</button>
+    <button id="global-search-prev" title="Previous">${ICONS.arrowUp}</button>
+    <button id="global-search-next" title="Next">${ICONS.arrowDown}</button>
+    <button id="global-search-close" title="Close">${ICONS.close}</button>
   </div>
 </div>
 <div id="drop-zone" class="drop-zone waiting">
@@ -148,10 +157,10 @@ function generateViewerBody(): string {
     <div id="trace-view" class="trace-view" style="display:none"></div>
   </div>
 </div>
-<div id="mobile-back-btn" class="mobile-back-btn" style="display:none">← Back</div>
+<div id="mobile-back-btn" class="mobile-back-btn" style="display:none"><span class="icon">${ICONS.arrowLeft}</span> Back</div>
 <div id="mobile-nav-bar" class="mobile-nav-bar" style="display:none">
-  <button id="mobile-prev">◀</button>
-  <button id="mobile-next">▶</button>
+  <button id="mobile-prev" title="Previous">${ICONS.arrowLeft}</button>
+  <button id="mobile-next" title="Next">${ICONS.arrowRight}</button>
 </div>`
 }
 
@@ -163,7 +172,7 @@ function generateDashboardBody(): string {
   <span class="logo">claude-tap dashboard</span>
   <div id="agent-chips" class="agent-chips"></div>
   <div id="stats" class="stats"></div>
-  <button id="theme-toggle" class="theme-toggle" title="Toggle theme">🌓</button>
+  <button id="theme-toggle" class="theme-toggle" title="Toggle theme">${themeToggleIcons()}</button>
   <select id="lang-select" class="lang-select"></select>
 </div>
 <div class="control-panel">

@@ -82,6 +82,40 @@
 .message-role::before { content: ''; width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
 .message-index { font-size: 11px; color: var(--text-tertiary); }
 
+/* 消息正文 Markdown 渲染容器（方案 §3.3） */
+.message-content-md,
+.response-content-md {
+  line-height: 1.65;
+  font-size: 13px;
+  color: var(--text);
+}
+.message-content-md .md-paragraph,
+.response-content-md .md-paragraph {
+  margin: 0 0 8px;
+}
+.message-content-md .md-list,
+.response-content-md .md-list {
+  margin: 4px 0 8px;
+}
+.message-content-md .md-code-block,
+.response-content-md .md-code-block {
+  margin: 8px 0;
+}
+.message-content-md .code-block,
+.response-content-md .code-block {
+  font-size: 12px;
+  max-height: 480px;
+  overflow-y: auto;
+}
+.message-content-md > *:last-child,
+.response-content-md > *:last-child {
+  margin-bottom: 0;
+}
+.message-content-md .md-heading:first-child,
+.response-content-md .md-heading:first-child {
+  margin-top: 0;
+}
+
 .message-item.user    { border-left: 3px solid var(--blue);   }
 .message-item.assistant { border-left: 3px solid var(--green); }
 .message-item.system  { border-left: 3px solid var(--amber);  }
@@ -174,24 +208,6 @@ pre.code-block {
 }
 
 /* ─── Icon Sizes ─── */
-.theme-icon {
-  display: inline-block;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: linear-gradient(90deg, var(--text) 50%, transparent 50%);
-  position: relative;
-}
-.theme-icon::before {
-  content: '';
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: var(--bg-card);
-}
 .status-dot {
   width: 8px;
   height: 8px;
@@ -227,8 +243,15 @@ pre.code-block {
 .json-bracket, .json-bracket-close { color: var(--text-tertiary); }
 .json-preview { color: var(--text-tertiary); font-style: italic; }
 .json-count   { color: var(--text-tertiary); font-size: 10px; margin-left: 6px; }
-.json-toggle { transition: transform var(--transition); cursor: pointer; }
-.json-toggle:hover { transform: scale(1.2); }
+.json-toggle { transition: transform var(--transition); cursor: pointer; color: var(--text-tertiary); }
+/* SVG 化：双箭头同框，由父节点 .expanded/.collapsed 显隐（替换原 ▼/▶ 字符） */
+.json-toggle { display: inline-flex; width: 14px; height: 14px; align-items: center; justify-content: center; }
+.json-toggle .icon { width: 100%; height: 100%; }
+.json-node.expanded  .json-toggle .chevron-expanded  { display: inline-flex; }
+.json-node.expanded  .json-toggle .chevron-collapsed { display: none; }
+.json-node.collapsed .json-toggle .chevron-collapsed { display: inline-flex; }
+.json-node.collapsed .json-toggle .chevron-expanded  { display: none; }
+.json-toggle:hover { color: var(--text); }
 .json-children { padding-left: 16px; }
 
 /* ─── SSE Events / Trace View（死选择器已删除）─── */
@@ -677,9 +700,14 @@ pre.code-block {
   display: flex; align-items: center; gap: 6px;
   margin-bottom: 6px;
 }
-.tool-use-icon {
-  font-size: 11px; color: var(--text-tertiary);
+.tool-use-icon,
+.tool-result-icon {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 16px; height: 16px; color: var(--text-tertiary); flex-shrink: 0;
 }
+/* 兼容两种写法：icon() 包裹（.icon 子元素）与 ICONS 直插（svg 直接子元素） */
+.tool-use-icon .icon, .tool-result-icon .icon,
+.tool-use-icon > svg, .tool-result-icon > svg { width: 100%; height: 100%; }
 .tool-use-name {
   font-size: 12px; font-weight: 600;
   color: var(--purple);

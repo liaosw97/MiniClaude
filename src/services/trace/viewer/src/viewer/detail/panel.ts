@@ -7,6 +7,7 @@
 
 import type { TraceEntry, ContentBlock } from '../../shared/types'
 import { $, esc } from '../../shared/dom'
+import { ICONS } from '../../shared/icons'
 import { fmtDuration, fmtNumber } from '../../shared/format'
 import {
   getMessages,
@@ -114,8 +115,9 @@ function renderSystemPrompt(request: any): string {
 
 /**
  * 将 Markdown 文本渲染为 HTML
+ * 导出供消息/响应正文等复用（见 §3 方案）
  */
-function renderMarkdownContent(text: string): string {
+export function renderMarkdownContent(text: string): string {
   const lines = text.split('\n')
   const html: string[] = []
   let i = 0
@@ -154,7 +156,7 @@ function renderMarkdownContent(text: string): string {
     if (headingMatch) {
       const level = headingMatch[1]!.length
       const title = headingMatch[2]!
-      html.push(`<div class="md-heading md-h${level}">${esc(title)}</div>`)
+      html.push(`<div class="md-heading md-h${level}">${renderInlineMarkdown(esc(title))}</div>`)
       i++
       continue
     }
@@ -174,7 +176,7 @@ function renderMarkdownContent(text: string): string {
         quoteLines.push(lines[i]!.slice(2))
         i++
       }
-      html.push(`<blockquote class="md-blockquote"><p>${esc(quoteLines.join('\n'))}</p></blockquote>`)
+      html.push(`<blockquote class="md-blockquote"><p>${renderInlineMarkdown(esc(quoteLines.join('\n')))}</p></blockquote>`)
       continue
     }
 
@@ -186,7 +188,7 @@ function renderMarkdownContent(text: string): string {
         items.push(lines[i]!.replace(/^[-*]\s+/, ''))
         i++
       }
-      const listHtml = items.map(item => `<li>${esc(item)}</li>`).join('')
+      const listHtml = items.map(item => `<li>${renderInlineMarkdown(esc(item))}</li>`).join('')
       html.push(`<ul class="md-list">${listHtml}</ul>`)
       continue
     }
@@ -199,7 +201,7 @@ function renderMarkdownContent(text: string): string {
         items.push(lines[i]!.replace(/^\d+\.\s+/, ''))
         i++
       }
-      const listHtml = items.map(item => `<li>${esc(item)}</li>`).join('')
+      const listHtml = items.map(item => `<li>${renderInlineMarkdown(esc(item))}</li>`).join('')
       html.push(`<ol class="md-list">${listHtml}</ol>`)
       continue
     }
@@ -268,9 +270,21 @@ function renderInlineMarkdown(text: string): string {
   text = text.replace(/`([^`]+)`/g, '<code class="md-inline-code">$1</code>')
   // 粗体 **text**
   text = text.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-  // 链接 [text](url)
-  text = text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a class="md-link" href="$2" target="_blank" rel="noopener">$1</a>')
+  // 链接 [text](url)——href 先属性转义再协议白名单，防引号逃逸与 javascript:（esc() 不转义引号）
+  text = text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (match, label: string, url: string) => {
+    return `<a class="md-link" href="${safeUrl(url)}" target="_blank" rel="noopener">${label}</a>`
+  })
   return text
+}
+
+/**
+ * 链接 URL 安全化：协议白名单 + 属性转义
+ * esc() 不转义引号（dom.ts 用 textContent→innerHTML），需额外替换防 href 属性逃逸
+ */
+function safeUrl(url: string): string {
+  // 协议白名单（含相对/锚点）；拒绝明显带引号/控制字符的逃逸 URL
+  if (!/^(https?:|mailto:|#|\/)/i.test(url.trim())) return '#'
+  return String(url).replace(/"/g, '&quot;').replace(/'/g, '&#39;')
 }
 
 /**
@@ -337,11 +351,11 @@ function renderMessages(request: any): string {
     const role = msg.role
     const roleClass = role === 'user' ? 'user' : role === 'assistant' ? 'assistant' : 'system'
 
-    let content = ''
+    let contentHtml = ''
     if (typeof msg.content === 'string') {
-      content = msg.content
+      contentHtml = renderMarkdownContent(msg.content)
     } else if (Array.isArray(msg.content)) {
-      content = extractText(msg.content)
+      contentHtml = renderMarkdownContent(extractText(msg.content))
     }
 
     return `
@@ -350,8 +364,8 @@ function renderMessages(request: any): string {
           <span class="message-role">${esc(role)}</span>
           <span class="message-index">#${i + 1}</span>
         </div>
-        <div class="message-content">
-          <pre class="code-block">${esc(content)}</pre>
+        <div class="message-content message-content-md">
+          ${contentHtml}
         </div>
       </div>
     `
@@ -445,8 +459,8 @@ function renderResponseContent(response: any): string {
             <span class="section-badge">${text.length.toLocaleString()} chars</span>
           </span>
         </div>
-        <div class="detail-section-content">
-          <pre class="code-block">${esc(text)}</pre>
+        <div class="detail-section-content response-content-md">
+          ${renderMarkdownContent(text)}
         </div>
       </div>
     `
@@ -457,7 +471,7 @@ function renderResponseContent(response: any): string {
     const toolHtml = toolUseBlocks.map(tool => `
       <div class="tool-use-item">
         <div class="tool-use-header">
-          <span class="tool-use-icon">⚙</span>
+          <span class="tool-use-icon">${ICONS.gear}</span>
           <span class="tool-use-name">${esc(tool.name ?? '')}</span>
           <span class="tool-use-id">${esc(tool.id ?? '')}</span>
         </div>

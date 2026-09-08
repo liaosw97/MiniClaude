@@ -9,6 +9,7 @@
 
 import type { SessionMetadata } from '../shared/types'
 import { $, esc } from '../shared/dom'
+import { ICONS } from '../shared/icons'
 import { state, setSelectedSession } from './state'
 
 // ─── 类型定义 ─────────────────────────────────────────────────────────────────
@@ -33,7 +34,7 @@ export function renderDetail(sessionId: string): void {
   detailEl.style.display = 'block'
   detail.innerHTML = `
     <div class="detail-header">
-      <button class="back-btn" id="detail-back">← Back</button>
+      <button class="back-btn" id="detail-back"><span class="back-icon">${ICONS.arrowLeft}</span> Back</button>
       <h3>Session: ${esc(sessionId)}</h3>
       <div class="detail-actions">
         <button class="export-btn" data-format="jsonl">JSONL</button>

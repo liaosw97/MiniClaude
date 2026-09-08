@@ -26,7 +26,7 @@ body { font-family: var(--sans); background: var(--bg); color: var(--text); heig
 /* ─── Theme Toggle ─── */
 .theme-toggle {
   background: none; border: 1px solid var(--border); border-radius: 8px;
-  padding: 6px 12px; cursor: pointer; font-size: 16px; color: var(--text);
+  padding: 6px 10px; cursor: pointer; font-size: 16px; color: var(--text);
   display: flex; align-items: center; justify-content: center;
   transition: all var(--transition);
 }
@@ -319,3 +319,29 @@ body { font-family: var(--sans); background: var(--bg); color: var(--text); heig
   .stats { display: none; }
   .search-input { font-size: 16px; }
 }
+
+/* ─── 统一图标基准 ─── */
+.icon {
+  width: 16px; height: 16px;
+  display: inline-flex; align-items: center; justify-content: center;
+  flex-shrink: 0; line-height: 0;
+  color: currentColor;
+}
+.icon svg { width: 100%; height: 100%; display: block; }
+/* 小图标（行内辅助，如 json-toggle） */
+.icon.sm { width: 14px; height: 14px; }
+/* 按钮中的图标：继承按钮字号对齐 */
+button .icon { vertical-align: -3px; }
+
+/* 主题切换按钮图标：双图标同框，由 [data-theme] 显隐，避免 JS 依赖。
+   显隐规则用更高特异性覆盖 .icon 的 inline-flex 默认值。 */
+.theme-toggle .icon { width: 18px; height: 18px; }
+[data-theme] .theme-toggle .icon-moon,
+[data-theme] .theme-toggle .icon-sun { display: none; }
+[data-theme="light"] .theme-toggle .icon-sun  { display: inline-flex; }
+[data-theme="dark"]  .theme-toggle .icon-moon { display: inline-flex; }
+
+/* 首屏兜底：JS 未执行前 <html> 无 data-theme，默认显示月亮、隐藏太阳，
+   避免双图标同显一瞬 */
+html:not([data-theme]) .theme-toggle .icon-moon { display: inline-flex; }
+html:not([data-theme]) .theme-toggle .icon-sun  { display: none; }
