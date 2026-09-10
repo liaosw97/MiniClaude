@@ -413,11 +413,15 @@ export function getAPIMetadata() {
   }
 
   const deviceId = getOrCreateUserID()
-  const baseUrl = process.env.ANTHROPIC_BASE_URL
 
   // 第三方 API（如 DeepSeek）要求 user_id 必须是简单字符串（只能包含字母、数字、下划线、连字符）
-  // 检测是否使用第三方 API：如果设置了 ANTHROPIC_BASE_URL 且不是官方 Anthropic API
-  const isThirdPartyApi = baseUrl && !baseUrl.includes('anthropic.com')
+  // 检测是否使用第三方 API：走 resolve.ts:isAllowedAnthropicHost 单一事实源（经
+  // providers.ts:isFirstPartyAnthropicBaseUrl 薄封装）。禁止子串匹配——`includes('anthropic.com')`
+  // 会把 https://foo.anthropic.com.evil.io 误判为官方，从而向非官方 host 发送含
+  // account_uuid / session_id 的完整 metadata（claude.ts:1488、sideQuery.ts:195、
+  // tokenEstimation.ts:257 三处调用）；未设置 baseUrl = 官方默认，与
+  // isAllowedAnthropicHost(undefined) === true 语义一致。
+  const isThirdPartyApi = !isFirstPartyAnthropicBaseUrl()
 
   if (isThirdPartyApi) {
     // 对于第三方 API，只返回简单的 device_id
