@@ -26,10 +26,10 @@ describe('TestingPermissionTool', () => {
     })
 
     it('应该在测试环境启用', () => {
-      // 注意：实际代码中 isEnabled 检查 "production" === 'test'
-      // 在 vitest 环境中，process.env.NODE_ENV 是 'test'
-      // 但代码硬编码了 "production"，所以应该返回 false
-      expect(TestingPermissionTool.isEnabled()).toBe(false)
+      // isEnabled() 检查 process.env.NODE_ENV === 'test'，在 vitest 环境下（NODE_ENV=test）
+      // 应返回 true。注意：此前源码被写死为字面量 "production"（恒不为 'test'），
+      // 使该工具在测试中始终禁用；已恢复为读取 NODE_ENV。
+      expect(TestingPermissionTool.isEnabled()).toBe(true)
     })
 
     it('应该支持并发', () => {
