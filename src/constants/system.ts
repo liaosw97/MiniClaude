@@ -1,5 +1,6 @@
 // Critical system constants extracted to break circular dependencies
 
+import { isAllowedAnthropicHost } from '../commands/provider/resolve.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growthbook.js'
 import { logForDebugging } from '../utils/debug.js'
 import { isEnvDefinedFalsy } from '../utils/envUtils.js'
@@ -39,11 +40,29 @@ export function getCLISyspromptPrefix(options?: {
 }
 
 /**
+ * 判断 baseUrl 是否为 Anthropic 官方端点。复用 resolve.ts:isAllowedAnthropicHost
+ * （单一事实源，零依赖模块，import 不会引入循环）：未设置 = 官方默认；
+ * 仅 api.anthropic.com（ant 用户另加 api-staging.anthropic.com）判为官方。
+ */
+function isFirstPartyAnthropicBaseUrl(): boolean {
+  return isAllowedAnthropicHost(process.env.ANTHROPIC_BASE_URL)
+}
+
+/**
  * Check if attribution header is enabled.
  * Enabled by default, can be disabled via env var or GrowthBook killswitch.
+ *
+ * 第三方（非官方）Anthropic 兼容端点默认不发送：attribution/cch 是 1P 语义——
+ * 该块原样进入 system 首块转发给上游模型，而 cch 是整 body 的 xxHash64，
+ * 每轮随消息历史漂移；上游若不剥离该块，缓存前缀每轮失配导致命中率下降
+ * （与 openai 路径 extractSystem 的截断语义一致，见 openai-fetch-adapter.ts）。
+ * 官方 host 保持默认开启（归因 / 计费 / cc_workload / fast mode 门控）。
  */
 function isAttributionHeaderEnabled(): boolean {
   if (isEnvDefinedFalsy(process.env.CLAUDE_CODE_ATTRIBUTION_HEADER)) {
+    return false
+  }
+  if (!isFirstPartyAnthropicBaseUrl()) {
     return false
   }
   return getFeatureValue_CACHED_MAY_BE_STALE('tengu_attribution_header', true)
