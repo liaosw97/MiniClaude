@@ -1,5 +1,87 @@
 # UPDATES
 
+## 2026-09-11 — 第三方端点 host 门控（attribution/cch + metadata）+ 字面量恢复（tsc 91 → 0）
+
+本轮处理 3 项：2 项 API 层 host 判定缺陷（含 1 项元数据泄露）+ 1 项全库类型清理。
+
+### 🔒 修复 #1 — 第三方 Anthropic 兼容端点不再发送 attribution/cch
+
+**现象**：使用 Anthropic 协议的第三方端点（DeepSeek `/anthropic`、自定义中转等）时模型缓存命中率下降。
+
+**根因**：`cch` 是**整请求体的 xxHash64**（`src/utils/cch.ts`：`h64Raw(body, CCH_SEED) & 0xFFFFF`），随 messages 历史每轮必变；该 header 由 `claude.ts:1184` → `buildSystemPromptBlocks` 作为**独立 system 首块**（`cacheScope: null`，不带 `cache_control`）下发。
+
+| 路径 | attribution 块去向 | 是否影响缓存 |
+| --- | --- | --- |
+| 官方 api.anthropic.com（1P） | 服务端识别剥离/不参与 KV | 否 |
+| OpenAI 协议 | `openai-fetch-adapter.ts` `extractSystem` 显式 skip | 否 |
+| **Anthropic 协议 + 第三方端点** | **原样进 system 第 0 块** | **是** |
+
+服务端若不剥离，整段 system 均按模型内容参与前缀比对：断点前的**首块每轮变 → 缓存前缀起点失配**，非尾部 churn，而是 org/global 缓存与整段历史缓存全部 miss。
+
+**修复**：`src/constants/system.ts` 的 `isAttributionHeaderEnabled()` 增加 host 门控，复用 `commands/provider/resolve.ts:isAllowedAnthropicHost`（**0 import 纯函数模块**，避免官方 host 白名单多份拷贝；该白名单为安全敏感，恶意域名如 `anthropic-mirror.example.com` 不得误判为官方）。
+
+**行为变更**：
+
+| 场景 | 改动前 | 改动后 |
+| --- | --- | --- |
+| 官方 api.anthropic.com | 发 attribution/cch | **发（不变）** |
+| 第三方 Anthropic 端点 | 发（cch 每轮漂移拖累缓存） | **不发** → system 前缀稳定 |
+| env `CLAUDE_CODE_ATTRIBUTION_HEADER=0` | 关闭 | 关闭（官方仍可手动关） |
+| env `CLAUDE_CODE_ATTRIBUTION_HEADER=1` | 强制开 | 官方 host 仍开；第三方 host **不能强制**（host 判定优先） |
+
+注：`=0` 的语义是**整块从 system 数组消失**（`filter(Boolean)` 剔除），不是"固定 cch"；代价是 `cc_version` 归因、`cc_entrypoint`、`cc_workload`（cron→低 QoS）与 fast mode 门控一并关闭，故未采用"全局默认 =0"。
+
+新增 `tests/constants/system.test.ts`（8 用例）：未设 baseUrl（默认官方）发送 / 官方 host 发送（含 `cch=00000` 占位符）/ DeepSeek 端点不发 / 自定义代理不发 / `anthropic-mirror.example.com` 恶意域名不发 / 无效 URL 不发 / 官方 host 可被 `=0` 关闭 / 第三方 host 即使 `=1` 也不能强制。
+
+> 详细机制分析与否决方案记录见 `docs/2026-09-09-cch-cache-miss-analysis.md`（本地文档，`docs/` 未纳入版本控制）。
+
+### 🔒 修复 #2 — `getAPIMetadata()` 第三方判定改用单一事实源（防元数据泄露）
+
+`src/services/api/claude.ts` 原为**子串匹配**：
+
+```ts
+const isThirdPartyApi = baseUrl && !baseUrl.includes('anthropic.com')
+```
+
+与 `resolve.ts` 决策 3（禁止子串匹配）口径冲突，危害不止"多发字段"：
+
+- `https://foo.anthropic.com.evil.io` → `includes` 为真 → 判为**官方** → 向非官方 host 发送含 `account_uuid` + `session_id` 的完整 `metadata.user_id`；
+- 反向：含该子串的合法中转同样被误判。
+
+**修复**：改为 `isFirstPartyAnthropicBaseUrl()`（`claude.ts` 既有 import，即 `isAllowedAnthropicHost` 的薄封装），零新增依赖、无循环依赖风险；未设置 baseUrl = 官方默认，与 `isAllowedAnthropicHost(undefined) === true` 语义一致。受益调用点 **4 处**：`claude.ts:473`（`verifyApiKey`）、`claude.ts:1492`（主请求）、`utils/sideQuery.ts:195`、`services/tokenEstimation.ts:257`。
+
+新增 `tests/services/api/metadata.test.ts`（6 用例）。**有效性反证**：临时回退为旧 `includes` 实现 → 2 用例失败，失败输出直接打印出泄漏的 `session_id`；恢复修复版 → 6/6 通过。测试以 `importOriginal` 部分 mock `config.js` / `auth.js`，不读真实 `~/.claude` 配置。
+
+### 🛠 修复 #3 — 恢复被写死为字面量的 `USER_TYPE` / `NODE_ENV`（tsc 91 → 0）
+
+**根因**：源码中 **88 处** `"external" === 'ant'` 与 **5 处** `"production" === ...` 是**字面量替换残留**（`git blame` 于**改动前**指向建仓初始提交 `^561531e`；改动后这些行的 blame 归属本轮提交，非 `scripts/build.ts` 的 `--define` 所致）。二者共同架空 `--define` 并让 `tsc --noEmit` 报 91 个 TS2367、非零退出。
+
+**修复**：改回 `process.env.USER_TYPE` / `process.env.NODE_ENV` —— 与 define 设计对齐（define 正是针对该形态，构建期整体折叠，**Ant 分支照旧保留**，便于上游代码同步）。
+
+> **否定性结论（避免重复踩坑）**：代码审查报告 P1 建议的 `const IS_ANT = "external" === 'ant'` **经实测仍报 TS2367**，三元形式与显式 `boolean` 标注同样不可行；仅 `process.env.USER_TYPE` 读取或 `("external" as string)` 可消除。
+
+**顺带修复被字面量掩盖的 2 处行为**：
+
+| 文件 | 注释所述原意 | 字面量造成的后果 |
+| --- | --- | --- |
+| `src/hooks/useTypeahead.tsx` | `// Skipped under NODE_ENV=test` | `"production" !== 'test'` 恒 true → 测试中仍启动后台文件索引构建（正是注释警告的 `git ls-files` 扫描与 setImmediate 泄漏） |
+| `src/tools/testing/TestingPermissionTool.tsx` | 测试环境应启用 | `"production" === 'test'` 恒 false → 始终禁用；原测试用例名与断言本自相矛盾（名为"应该在测试环境启用"，断 `false`），已一并对齐为 `true` |
+
+涉及 30 个源文件 + 1 个测试文件（`tests/tools/testing/TestingPermissionTool.test.ts`），88 + 5 处替换为纯机械替换（审计确认：0 处非比较用途、0 处反向操作数、无跨行）。
+
+### 📊 验证结果
+
+| 检查 | 结果 |
+| --- | --- |
+| `tsc --noEmit` | 91 → **0**（exit 2 → exit 0） |
+| 全量测试 | **1824 passed / 2 skipped / 0 failed**（+6 为本次新增用例） |
+| `bun run build` | exit 0；生产产物语义不变（`process.env.USER_TYPE` / `NODE_ENV` 运行时读取均 **0** 处，define 完全折叠） |
+| `bun run build:dev` | exit 0；`injectIntoDevTools` 已可达（dev 分支恢复正确行为） |
+| `./cli --version` 冒烟 | exit 0（生产 `1.0.0` / dev `1.0.0-dev.<stamp>`） |
+| 全局审计 | 全仓"是否官方 host"判定已收敛至 `resolve.ts` 单一事实源（9 处调用点全部经 helper：`commands.ts:230`、`system.ts:48/65`、`claude.ts:424/1591`、`client.ts:210`、`api.ts:202`、`modelCapabilities.ts:50`、`toolSearch.ts:303`）；无残留子串匹配 |
+
+**提交**：`f1a27eb`（cch host 门控）、`f51ec05`（metadata 判定统一）、`804a922`（字面量恢复），按作用拆分。
+
 ## 2026-08-06 — 第六轮修复（第五轮新增问题 #1 修复落地 + 问题 #2 复核）
 
 针对第五轮新增的 2 个重大问题进行逐项处理：
