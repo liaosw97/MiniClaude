@@ -57,6 +57,11 @@ docs/
 # 本地工作记录
 deletion-log.md
 
+# 活文档固定在仓库根目录 UPDATES.md；
+# docs/ 下曾存在一份过期快照副本（内容为根文件的真子集，最新仅到 2026-08-06），
+# 已删除，此处显式禁止重建以免文档被误写入错误位置。
+docs/UPDATES.md
+
 # Trace 运行时数据
 test/traces/
 
