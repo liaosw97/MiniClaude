@@ -1,5 +1,51 @@
 # UPDATES
 
+## 2026-09-12 — 第七轮：内联 sourcemap 全量清理（推翻第五轮"维持现状"结论）
+
+针对长期悬置的 `.tsx` 末行内联 base64 `//# sourceMappingURL` 问题做一次性根治。**第五轮"维持现状"结论本轮被推翻**，依据是上游对照链路已失效（见下）。
+
+### 🔍 前置事实核实
+
+- **术语"上游"的确切所指**：同级目录 `D:\Code\AI\ClaudeCode\Claude-Code`，其 `package.json` 为 `"name": "@anthropic-ai/claude-code"` / `"version": "999.0.0-restored"` / `"description": "Restored Claude Code source tree reconstructed from source maps."` —— 即**由 source map 反向还原重建的官方源码树**；早期载体路径为 `D:\Code\AI\ClaudeCode\claude_code_src`（`scripts/tools/diff-upstream-tree.py` L3 硬编码）。
+- **上游泄漏与还原流水线的因果关系**：`scripts/tools/extract-from-sourcemap.mjs` L24 存在 `.replace(/^.*?claude_code_src\//, '')`，即该脚本正是用于解析那份还原树；`.tsx` 末行的内联 base64 是**还原流水线留下的产物指纹**，非人工误写。
+- 🔴 **关键变化**：实测 `D:\Code\AI\ClaudeCode\claude_code_src` **已不存在**（同级仅剩 `Claude-Code`/`MiniClaude`/`deepseek-harness` 等）。`diff-upstream-tree.py` 与 `compare-with-upstream.py` 的对照链路已断 → 第五轮"删除会破坏上游一致性"的论据**由实际风险降级为原则性风险**。
+
+### ✅ 实际清理
+
+新增工具 `scripts/tools/strip-inline-sourcemaps.ps1`（默认 dry-run，需 `-Apply` 落盘）：
+
+- **匹配条件**：`src` 下 `*.tsx`，且内联 `//# sourceMappingURL=data:application/json` 注释位于**文件最后一个非空行**；
+- **硬编码排除**：`node_modules` / `dist` / `coverage` / `.extracted`；
+- **格式保持**：按文件实际换行符写回（CRLF/LF 不混用）、保留 UTF-8 BOM 状态、不重排全文件。
+
+| 指标                | 数值                                        |
+| ------------------- | ------------------------------------------- |
+| 扫描 .tsx           | 521                                         |
+| 命中文件 / 行       | **502 / 502**（1 文件 1 行）                |
+| 非末行异常（跳过）  | 0                                           |
+| 换行符分布          | LF=494、CRLF=8                              |
+| 回收体积            | **11,627,176 字节 ≈ 11.09 MB**              |
+
+### 🧪 回归验证（全部通过）
+
+| 项目          | 修复前 | 修复后                              |
+| ------------- | ------ | ----------------------------------- |
+| `git diff`    | —      | `502 files changed, 502 deletions(-)`（纯删除、零插入） |
+| tsc 错误数    | 0      | **0**（`tsc --noEmit` 输出 0 字节，exit 0） |
+| `bun run build:node` | — | ✅ exit 0，`dist/miniclaude-node.js` 10.7 MB |
+| CLI 冒烟      | —      | ✅ `node dist\miniclaude-node.js --version` → `1.0.0 (Claude Code)`，exit 0 |
+| 复扫命中      | 502    | **0**                               |
+
+- 抽样 5 文件（含 CRLF 的 `Stats.tsx`/`AgentTool/UI.tsx`/`DiscoverPlugins.tsx`）末行均为合法 `}`，换行符与 BOM 原样保留，无内容损坏。
+- 改动范围：`git status` 503 项 = 502 个 `src/**/*.tsx` + 1 个新增脚本，**无越界改动**。
+
+### 📌 边界与风险
+
+- **未触碰**：`node_modules/**` 的 `//# sourceMappingURL=xxx.js.map`（外部引用，堆栈还原依赖，保留）、`src/services/mcp/config.ts` 的 `sourceMap` 变量（同名但语义无关，误报）。
+- **未处理**：`coverage/**/*.html`（生成物且已被 `.gitignore` 忽略）。
+- **提交记录**：`e21b7b8`（503 files changed, 172 insertions, 502 deletions）；基线 `940fa866`，如需回退执行 `git reset --hard 940fa866`。
+- ⚠️ 另注：第五轮记录的"全库 tsc 1984 错误"在当前版本已不复现（实测 0 错误），相关记录仅作历史参考。
+
 ## 2026-09-11 — 第三方端点 host 门控（attribution/cch + metadata）+ 字面量恢复（tsc 91 → 0）
 
 本轮处理 3 项：2 项 API 层 host 判定缺陷（含 1 项元数据泄露）+ 1 项全库类型清理。
