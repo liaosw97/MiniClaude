@@ -1,5 +1,121 @@
 # UPDATES
 
+## 2026-09-16 — 对照会话日志修复 P0 级缺陷（execa 选项名 / 明文密钥落盘 / max_tokens 上限）
+
+本轮以一份会话日志分析（`C:\Users\Dell\Downloads\debug\debug\`：2 份启动日志 + 1 份 6954 行主会话日志 09:37:55→12:33:05 + 1 份 API 400 样本）为输入，**逐条复核报告断言后**修复其中经证实成立的项。报告本身有 2 处实质性错误，复核结论记录在末节。
+
+### 🔒 修复 #1 — `execa` 选项改名导致 git 索引从未生效（提交 `9ecefe7`）
+
+**证据**（主会话日志，同一组 4 行重复 **121 次**）：
+
+```
+[FileIndex] getFilesUsingGit called
+[FileIndex] git ls-files error: The "signal" option has been renamed to "cancelSignal" instead.
+[FileIndex] git ls-files returned null, falling back to ripgrep
+[FileIndex] ripgrep: 3787 files in 87ms
+```
+
+**根因**：`src/utils/execFileNoThrow.ts:112` 传 `signal: abortSignal`。execa 9.x（`package.json` 锁定 `^9.6.1`）已改名为 `cancelSignal`，且是**同步抛出**而非 rejected promise。
+
+**影响面审计**（避免只修表象）：全仓 `grep` 确认只有该一处把 `signal` **选项**交给 execa；`utils/ripgrep.ts:139/226/257/307`、`utils/shell/prefix.ts:233`、`utils/hooks.ts:2159` 等处的 `signal` 是 node 原生 `execFile`/`spawn` 的合法选项，不受影响；`components/agents/generateAgent.ts:154`、`components/Feedback.tsx:453` 的 `signal` 是应用层字段名，非 execa 选项。
+
+**为何长期隐藏**：异常在 `src/hooks/fileSuggestions.ts` 的 `catch` 中被 `logForDebugging` 降级为 DEBUG 一行（文件名 `-NoThrow` 即"永不抛"语义），看起来像"仅警告"。
+
+| 指标 | 修复前 | 修复后 |
+| --- | --- | --- |
+| git 索引路径 | 永远失败 → ripgrep 兜底 | 正常 |
+| 单次索引刷新 | 平均 **206.2ms**（峰值 542ms），其中 ripgrep 平均 97.7ms（峰值 219ms） | 省去 ripgrep 段 |
+| 日志级别 | DEBUG（静默） | DEBUG + **ERROR**（显式） |
+
+**改动**：`signal` → `cancelSignal`（含原因注释）；`fileSuggestions.ts` 的 catch 补 `logError`（保留原 DEBUG 行便于对照）。
+
+**回归测试**：新增 `tests/utils/execFileNoThrow.test.ts`（4 用例）——锁定 execa 9.x 对旧选项名确实报错（防上游行为漂移）、`abortSignal` 正常传递、中止时确实失败、始终 resolve 不抛异常。
+
+### 🔒 修复 #2 — 明文 API 密钥写入日志（提交 `ac021ed`）
+
+**证据**：主会话日志第 5451、5609、5677、5744、5793、6014、6166、6409、6457 行（共 **9 处**）含 `"ruleContent": "KEY=\"sk-weaviate-…\""`。权限规则 + 文件快照被原样写进 debug 日志，等于凭证直接落盘。
+
+**修复**：新增 `src/utils/logRedaction.ts`，在 `logForDebugging` **出口单点接入**（覆盖所有日志调用方，含 multiline JSON 化之前），三类规则：
+
+| 规则 | 覆盖形态 |
+| --- | --- |
+| `Bearer <token>` | `Authorization: Bearer xxx`、`"authorization": "Bearer xxx"` |
+| 具名密钥 | `api_key`/`apikey`/`access_token`/`auth_token`/`token`/`secret`/`password`/`key`（**带词边界**，避免 `monkey`/`hockey` 误伤），兼容 JSON `"k": "v"`、env `K=v`、shell `K="v"`、日志内转义 `K=\"v\"` |
+| 已知前缀 | 无具名时的 `sk-*` |
+
+**设计取舍**：保留前后缀（`sk-wea…b3ad`）便于事后定位是哪把 key；长度 ≤12 一律整体替换，避免前后缀拼出原值；脱敏**幂等**（掩码含 `…`，切断 token 连续段）；可用 `CLAUDE_CODE_DISABLE_LOG_REDACTION` 临时关闭。
+
+**回归测试**：`tests/utils/logRedaction.test.ts`（10 用例），含对**真实泄露原文**的回归与"不误伤普通文本/布尔值/短值"的反向断言。
+
+> ⚠️ **代码脱敏只防未来泄露**。已落盘的 key 仍需立即轮换；原日志文件本身即凭证载体，不应外发。
+
+### 🔒 修复 #3 — 输出上限未按供应商建模（提交 `7686d6d`）
+
+**证据**：`zai` 网关返回
+
+```
+The max_tokens parameter is illegal.：限制数值范围[1,131072]
+originalModelId: "zai/glm-5.3-flash"   resolvedProvider: "zai"   isRetryable: false
+```
+
+**回证**：该报错与主会话日志第 **1620-1621** 行（09:48:59，`zai/glm-5.3-flash`，`attempt 1/11`）逐字同源——即真实发生且被重试协议接管的失败，非孤立样本。
+
+**根因**：全仓 `grep -rn '131072'` **零命中**，供应商上限从未建模，且三处入口无校验：
+
+1. `context.ts` 的 adapter 显式配置分支 `upperLimit = explicit` 直接信任用户值；
+2. `openai-adapter.ts` 的 `body.max_tokens = request.maxTokens` 无 wire 侧兜底；
+3. `registry.ts` 的配置收窄只做 `Number.isFinite`。
+
+> **否定性结论（避免重复踩坑）**：原报告指出的 `getModelCapability` 抬升 `upperLimit` 路径**不成立**——`case 'glm'` 在该段之前已 `return`，且 `getModelCapability` 受 `modelCapabilities.ts:48` 的 `USER_TYPE !== 'ant'` 硬门控，对普通用户是**死代码**。
+
+**修复**：新增 `src/utils/model/modelOutputLimits.ts`（零依赖，供 `context.ts` 与 `openai-adapter.ts` 共用，避免互相 import 成环），按模型识别上限：GLM 131072 / deepseek 384000 / mimo 128000，未知供应商不夹取。同步在 `registry.ts` 补配置入口健全性校验（非有限数忽略、越界告警并夹取，含 per-model 的 `models.<id>.*`）。
+
+**🩹 过程中的自我纠错（值得记录）**：初始实现把 `131072` 当成全局常量，**被既有契约测试 `tests/utils/context.test.ts:311` 抓住**——deepseek 的合法 384000 被误夹到 131072。遂改为按 provider 识别，并新增测试显式锁定"deepseek 的 384000 不得被 GLM 的值收窄"。**上限是 per-provider 的，不存在全局值。**
+
+**回归测试**：`tests/utils/modelOutputLimits.test.ts`（10 用例）。
+
+### ✅ 附带结论 — `bashParser` 注入型输入健壮性（提交 `0784291`）
+
+排查 425 次 `tree-sitter unavailable, using legacy shell-quote path` 时发现**原报告前提已变化**：`src/utils/bash/bashParser.ts` 已是 **4436 行纯 TS** 解析器（`getParserModule()` 恒返回模块，无 WASM、无异步 init），`TREE_SITTER_BASH` 开关的作用是启用该解析器而非加载 WASM。
+
+启用该路径的主要顾虑是解析器在攻击性输入上抛错或返回 null（会迫使调用方回退 legacy）。实测 20 个形态（分号 / `&&` / `||` / 管道 / 重定向 / `$()` / 反引号 / 注释吞掉注入 / 换行 / `&` / IFS / ANSI-C 引用等）**零抛错、零 null**，已固化为 `tests/utils/bashParserAdversarial.test.ts`（43 用例：不抛异常 + 返回 AST 或显式 null + 超长输入 + 深层嵌套 + 空串）。
+
+> **本次不改 `build.ts` 特性开关**：是否启用 `TREE_SITTER_BASH` 属安全判定路径切换，且仓库已有 `TREE_SITTER_BASH_SHADOW` 灰度机制（跑 AST、记录分歧、保持 legacy 权威），应由维护者决策走"直接开"还是"先开 SHADOW 观察"。
+
+### ⏸️ 复核后未修复的项
+
+| 原报告项 | 未修原因 |
+| --- | --- |
+| **P1-2** `ExitPlanMode` 在非 plan mode 被调用（2 次） | 报告建议"按 plan mode 状态门控工具可见性"与既有设计冲突：该工具 `shouldDefer: true`，被**刻意设计为可延迟调用**（注释：deferred-tool list announces this tool regardless of mode，供 compact/clear 后的 fresh delta 使用），而 `isEnabled()` **无参数**无法读 AppState。改为读全局模式属设计变更而非 bug 修复，留待维护者决策。 |
+| **P1-3** `/plugin` 弹窗不推进（2 份启动日志） | `failReason = 'unknown'` 落入失败分支的链路已确证，但修复涉及 reason 语义定义（`unknown` 应视为"已尝试"还是"未知错误"），需产品判断。 |
+| **P2-1** Ink blit 失效（390 次） | 仅确证现象（screen 峰值 5069 行、Slow render 212.3ms），**未定位根因**，不属本轮范围。 |
+| **P2-4** Windows 功能缺失提示（131 次） | 属平台能力缺失，非缺陷。 |
+
+### 📊 验证结果
+
+| 检查 | 结果 |
+| --- | --- |
+| `tsc --noEmit` | **exit 0**（输出 0 字节） |
+| 全量测试 | **1891 passed / 2 skipped / 0 failed**（+67 为本次新增用例，基线 1824） |
+| `bun run build` | exit 0，`cli` 10.0 MB |
+| `bun run build:node` | exit 0，`dist/miniclaude-node.js` 10.7 MB |
+
+**改动范围**：6 个源文件修改（+139/-10）、4 个文件新增、4 个测试文件新增（+254 行）。提交按作用拆分为 4 个：`9ecefe7`、`ac021ed`、`7686d6d`、`0784291`。
+
+### 🧭 报告复核结论（供后续参考）
+
+除上述已修项外，复核发现原报告有 2 处实质性错误，均已在本轮更正：
+
+1. **P0-2 的"`getModelCapability` 路径"是死代码**（见修复 #3 的否定性结论），且报告"待确认用户是否设置过 `CLAUDE_CODE_MAX_OUTPUT_TOKENS`"的方向对 GLM 无效——该分支已用 `Math.min(envOverride, 128_000)` 正确夹取；
+2. **P1-1 的 example 数据表述错误**：报告称"全部 207 条 `tokens=238756`"，实际 `threshold=967000`/`effectiveWindow=980000` 才恒定，`tokens` 是变量（区间 **73913 → 238756**，非单调，13 处回落）。
+
+另有 2 处报告断言经实验**判定为误**（其修订建议已被否决）：
+
+- 附录 `awk ... $5` **原样正确**（`grep -o` 每条匹配是独立记录，耗时即 `$5`；实测 `avg=206.248ms n=121`），改成 `$6` 反而恒得 0；
+- 附录 `node -e`（顶层 await）**无需** `--input-type=module`——Node ≥ 22 已支持（本机 v24.18.1 实测原命令直接跑通）。
+
+> **P1-1 的 1M 上下文**（`effectiveWindow = contextWindow − min(maxOut, 20000)` 反推 `contextWindow = 1,000,000`）本轮**未修**：代码内无任何 1M 默认（适配器 128000 / `MODEL_CONTEXT_WINDOW_DEFAULT` 200000），故为配置注入，但这属用户配置问题而非代码缺陷。本轮补充的 `registry.ts` 健全性校验（夹取至 10,000,000 上限）可拦截明显荒谬值，但不改变 1M 本身——是否需要按供应商校验 `contextWindow` 由维护者决策。
+
 ## 2026-09-12 — 第七轮：内联 sourcemap 全量清理（推翻第五轮"维持现状"结论）
 
 针对长期悬置的 `.tsx` 末行内联 base64 `//# sourceMappingURL` 问题做一次性根治。**第五轮"维持现状"结论本轮被推翻**，依据是上游对照链路已失效（见下）。
