@@ -12,6 +12,7 @@ import {
 } from './debugFilter.js'
 import { getClaudeConfigHomeDir, isEnvTruthy } from './envUtils.js'
 import { getFsImplementation } from './fsOperations.js'
+import { redactSecrets } from './logRedaction.js'
 import { writeToStderr } from './process.js'
 import { jsonStringify } from './slowOperations.js'
 
@@ -211,6 +212,13 @@ export function logForDebugging(
   }
   if (!shouldLogDebugMessage(message)) {
     return
+  }
+
+  // 密钥脱敏：权限规则 / 文件快照等自由文本会携带明文凭证
+  // （2026-09-04 会话日志中 ruleContent 含 KEY="sk-weaviate-…" 共 9 处）。
+  // 放在 multiline JSON 化之前，确保两种形态都会脱敏。
+  if (!isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_LOG_REDACTION)) {
+    message = redactSecrets(message)
   }
 
   // Multiline messages break the jsonl output format, so make any multiline messages JSON.
