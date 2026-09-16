@@ -195,10 +195,15 @@ export function initAdapters(): void {
                             includeUsage:
                                 (adapterConfig?.includeUsage as boolean) ?? undefined,
                             // #5：provider 级上下文窗口 / 最大输出（默认 128K / 4096）
-                            contextWindow:
-                                (adapterConfig?.contextWindow as number) ?? undefined,
-                            maxOutputTokens:
-                                (adapterConfig?.maxOutputTokens as number) ?? undefined,
+                            // 带范围校验：防止 1M 上下文与 >131072 输出上限被静默透传
+                            contextWindow: narrowContextWindow(
+                                adapterConfig?.contextWindow,
+                                providerName,
+                            ),
+                            maxOutputTokens: narrowMaxOutputTokens(
+                                adapterConfig?.maxOutputTokens,
+                                providerName,
+                            ),
                             // --- A1-A4 新字段（默认关，未配置一律 undefined → 适配器回默认） ---
                             thinkingMode: narrowThinkingMode(adapterConfig?.thinkingMode),
                             reasoningContentFields:
@@ -294,6 +299,71 @@ function narrowStructuredOutputMode(v: unknown): OpenAIAdapterConfig['structured
     return v === 'json_schema' || v === 'none' ? v : undefined
 }
 
+/**
+ * 上下文窗口 / 最大输出 token 收窄（配置入口的**健全性**校验）。
+ *
+ * 背景（2026-09-04 会话日志）：`adapterConfig.contextWindow = 1000000` 被原样
+ * 透传，使 autocompact 算出 effectiveWindow=980000，本地压缩永不触发（P1-1）。
+ *
+ * 职责划分：本层只做「是不是一个合理的正整数」，不做供应商策略性上限——
+ * 因为上限是 per-provider 的（deepseek 合法 384000，GLM 只有 131072），
+ * 策略性夹取在 context.ts（能拿到 detectModelProvider）与
+ * openai-adapter.ts（能拿到 per-provider 配置）完成。
+ */
+const SANITY_MAX_TOKENS = 10_000_000
+const MIN_CONTEXT_WINDOW = 1_024
+
+function narrowBoundedPositiveInt(
+    raw: unknown,
+    {
+        min,
+        max,
+        field,
+        providerName,
+    }: { min: number; max: number; field: string; providerName: string },
+): number | undefined {
+    if (raw === undefined) return undefined
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+        console.warn(
+            `[initAdapters] Provider "${providerName}" ${field}=${String(raw)} is not a finite number; ignored.`,
+        )
+        return undefined
+    }
+    if (raw < min) {
+        console.warn(
+            `[initAdapters] Provider "${providerName}" ${field}=${raw} below minimum ${min}; clamped.`,
+        )
+        return min
+    }
+    if (raw > max) {
+        console.warn(
+            `[initAdapters] Provider "${providerName}" ${field}=${raw} exceeds sanity maximum ${max}; clamped.`,
+        )
+        return max
+    }
+    return raw
+}
+
+/** provider 级 contextWindow 收窄 */
+function narrowContextWindow(v: unknown, providerName: string): number | undefined {
+    return narrowBoundedPositiveInt(v, {
+        min: MIN_CONTEXT_WINDOW,
+        max: SANITY_MAX_TOKENS,
+        field: 'adapterConfig.contextWindow',
+        providerName,
+    })
+}
+
+/** provider 级 maxOutputTokens 收窄（见上方职责划分：策略性上限不在此层） */
+function narrowMaxOutputTokens(v: unknown, providerName: string): number | undefined {
+    return narrowBoundedPositiveInt(v, {
+        min: 1,
+        max: SANITY_MAX_TOKENS,
+        field: 'adapterConfig.maxOutputTokens',
+        providerName,
+    })
+}
+
 /** A4：usageCacheFields 收窄（{read?: string[]; creation?: string[]}） */
 function narrowUsageCacheFields(v: unknown): OpenAIAdapterConfig['usageCacheFields'] {
     if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined
@@ -344,8 +414,26 @@ function narrowModelConfigs(
             if (v === undefined) continue
             switch (key) {
                 case 'contextWindow':
+                    {
+                        const clamped = narrowBoundedPositiveInt(v, {
+                            min: MIN_CONTEXT_WINDOW,
+                            max: SANITY_MAX_TOKENS,
+                            field: `models.${modelId}.contextWindow`,
+                            providerName,
+                        })
+                        if (clamped !== undefined) cfg[key] = clamped
+                    }
+                    break
                 case 'maxOutputTokens':
-                    if (typeof v === 'number' && Number.isFinite(v)) cfg[key] = v
+                    {
+                        const clamped = narrowBoundedPositiveInt(v, {
+                            min: 1,
+                            max: SANITY_MAX_TOKENS,
+                            field: `models.${modelId}.maxOutputTokens`,
+                            providerName,
+                        })
+                        if (clamped !== undefined) cfg[key] = clamped
+                    }
                     break
                 case 'reasoningEffortMap':
                     cfg.reasoningEffortMap = narrowEffortMap(v)

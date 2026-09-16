@@ -2,9 +2,11 @@
 import { CONTEXT_1M_BETA_HEADER } from '../constants/betas.js'
 import { detectModelProvider } from '../constants/prompts-optimized.js'
 import { getGlobalConfig } from './config.js'
+import { logForDebugging } from './debug.js'
 import { isEnvTruthy } from './envUtils.js'
 import { getCanonicalName } from './model/model.js'
 import { getModelCapability } from './model/modelCapabilities.js'
+import { clampMaxOutputTokens } from './model/modelOutputLimits.js'
 import { resolveAntModel } from './model/antModels.js'
 import { getCurrentAdapter } from 'src/services/api/protocol/registry.js'
 
@@ -17,6 +19,10 @@ export const COMPACT_MAX_OUTPUT_TOKENS = 20_000
 // Default max output tokens
 const MAX_OUTPUT_TOKENS_DEFAULT = 32_000
 const MAX_OUTPUT_TOKENS_UPPER_LIMIT = 64_000
+
+// 非 Anthropic（OpenAI 兼容）供应商的策略性输出上限由 modelOutputLimits.ts 按
+// 模型识别提供（deepseek 384000 / GLM 131072 等）。此处不再维护单一全局值——
+// 2026-09-04 日志中 GLM 网关报 max_tokens 非法（限制 [1,131072]）。
 
 // Capped default for slot-reservation optimization. BQ p99 output = 4,911
 // tokens, so 32k/64k defaults over-reserve 8-16× slot capacity. With the cap
@@ -182,8 +188,15 @@ export function getModelMaxOutputTokens(model: string): {
         }
       ).getConfiguredMaxOutputTokens?.(model)
       if (explicit !== undefined && explicit > 0) {
-        defaultTokens = explicit
-        upperLimit = explicit
+        // 按模型所属供应商夹取（explicit 由用户配置透传，此前无任何校验）
+        const clamped = clampMaxOutputTokens(explicit, 128_000, model)
+        if (clamped !== explicit) {
+          logForDebugging(
+            `adapter maxOutputTokens ${explicit} exceeds provider limit for ${model}, clamped to ${clamped}`,
+          )
+        }
+        defaultTokens = clamped
+        upperLimit = clamped
         // 环境变量覆盖（与 provider 分支一致）
         const envOverride = parseInt(process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS || '', 10)
         if (!isNaN(envOverride) && envOverride > 0) {

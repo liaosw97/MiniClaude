@@ -1,5 +1,9 @@
 // MiniClaude/src/services/api/protocol/openai-adapter.ts
 import OpenAI from 'openai'
+import {
+  clampMaxOutputTokens,
+  getProviderMaxOutputTokens,
+} from '../../../utils/model/modelOutputLimits.js'
 import type { ProtocolAdapter, ProtocolFeature } from './adapter'
 import type { AdapterRequest, ContentBlock, UnifiedResponse, UnifiedStreamEvent, Usage } from './types'
 
@@ -315,10 +319,18 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
       stream,
     }
     // A1：maxTokensParam（o 系用 max_completion_tokens；默认 max_tokens）
+    // 兜底夹取：上游（context.ts / retry / compact / forkedAgent）的 override 路径
+    // 不受供应商上限约束，超限会被网关以 400 "max_tokens parameter is illegal" 拒绝。
+    // 夹取按模型识别供应商上限（deepseek 384000 / GLM 131072），不做全局硬编码。
+    const providerLimit = getProviderMaxOutputTokens(model)
+    const maxTokens =
+      providerLimit === undefined
+        ? Math.max(1, Math.trunc(request.maxTokens || 0) || 1)
+        : clampMaxOutputTokens(request.maxTokens, 1, model)
     if (maxTokensParam === 'max_completion_tokens') {
-      body.max_completion_tokens = request.maxTokens
+      body.max_completion_tokens = maxTokens
     } else {
-      body.max_tokens = request.maxTokens
+      body.max_tokens = maxTokens
     }
 
     const thinking = this.thinkingEnabled(model) && request.thinking !== undefined
