@@ -377,6 +377,11 @@ async function getFilesUsingGit(
 
     return normalizedTracked
   } catch (error) {
+    // 索引失败降级为 ripgrep，但不应静默：execa 参数改名一类问题曾因此潜伏
+    // （2026-09-04 会话中 git ls-files 连续失败 121 次却只留 DEBUG 一行）。
+    logError(
+      new Error(`[FileIndex] git ls-files error: ${errorMessage(error)}`),
+    )
     logForDebugging(`[FileIndex] git ls-files error: ${errorMessage(error)}`)
     return null
   }

@@ -109,7 +109,10 @@ export function execFileNoThrowWithCwd(
     // Use execa for cross-platform .bat/.cmd compatibility on Windows
     execa(file, args, {
       maxBuffer,
-      signal: abortSignal,
+      // execa 9.x：该选项已由 signal 改名为 cancelSignal。
+      // 传旧名会抛 "The \"signal\" option has been renamed to \"cancelSignal\""，
+      // 使所有 git 索引调用失败并退化到 ripgrep（见 2026-09-04 会话日志 121 次）。
+      cancelSignal: abortSignal,
       timeout: finalTimeout,
       cwd: finalCwd,
       env: finalEnv,
