@@ -37,8 +37,15 @@ function trackTraceWrite(promise: Promise<unknown>): Promise<unknown> {
   return promise
 }
 
-/** 等待所有在途 trace 写入完成（注册到 graceful shutdown） */
-function flushPendingTraceWrites(): Promise<void> {
+/**
+ * 等待所有在途 trace 写入完成。
+ *
+ * 除 graceful shutdown 外，**测试也需显式调用**：写入是 fire-and-forget，
+ * 若在写入未完成时删除临时目录，Windows 上会抛 EPERM
+ * （见 tests/services/trace/traceRecorder.test.ts 的 afterEach；
+ * 2026-09-16 全量并行下已实际观察到该失败）。
+ */
+export function flushPendingTraceWrites(): Promise<void> {
   return Promise.allSettled([...pendingTraceWrites]).then(() => {})
 }
 

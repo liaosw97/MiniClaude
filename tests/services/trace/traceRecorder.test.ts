@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { existsSync, rmSync, mkdirSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
+import { flushPendingTraceWrites } from '../../../src/services/trace/traceRecorder'
 
 let testDir: string
 
@@ -10,7 +11,11 @@ beforeEach(() => {
   mkdirSync(testDir, { recursive: true })
 })
 
-afterEach(() => {
+afterEach(async () => {
+  // traceRecorder 的写入是 fire-and-forget（trackTraceWrite），仅在进程优雅退出时
+  // 才统一 flush。若直接 rmSync，Windows 上写入句柄仍持有目录 → EPERM。
+  // 先等待在途写入落地，再删临时目录。
+  await flushPendingTraceWrites()
   if (existsSync(testDir)) {
     rmSync(testDir, { recursive: true, force: true })
   }
@@ -58,7 +63,7 @@ describe('createTraceFetch', () => {
     })
 
     // 等待异步记录
-    await new Promise(r => setTimeout(r, 200))
+    await flushPendingTraceWrites()
 
     // 验证 trace 文件被创建
     const today = new Date().toISOString().split('T')[0]
@@ -97,7 +102,7 @@ describe('createTraceFetch', () => {
     })
 
     // 等待异步记录
-    await new Promise(r => setTimeout(r, 300))
+    await flushPendingTraceWrites()
 
     // 验证 trace 记录
     const records = await getSessionTrace(sessionId, testDir)
@@ -137,7 +142,7 @@ describe('createTraceFetch', () => {
     }
 
     // 等待异步记录
-    await new Promise(r => setTimeout(r, 300))
+    await flushPendingTraceWrites()
 
     // 验证 trace 记录了请求（超时前的请求应该被记录）
     const records = await getSessionTrace(sessionId, testDir)
@@ -175,7 +180,7 @@ describe('createTraceFetch', () => {
     expect(response.status).toBe(401)
 
     // 等待异步记录
-    await new Promise(r => setTimeout(r, 300))
+    await flushPendingTraceWrites()
 
     // 验证 trace 记录了错误响应
     const records = await getSessionTrace(sessionId, testDir)
@@ -215,7 +220,7 @@ describe('createTraceFetch', () => {
     })
 
     // 等待异步记录
-    await new Promise(r => setTimeout(r, 300))
+    await flushPendingTraceWrites()
 
     // 验证 header 脱敏
     const records = await getSessionTrace(sessionId, testDir)
@@ -249,7 +254,7 @@ describe('createTraceFetch', () => {
 
     await createSessionEntry(sessionId, 'claude-3-opus', testDir)
 
-    // Mock fetch 模拟延迟
+    // Mock fetch 模拟延迟（此处为被测行为的一部分，不可改为 flush）
     const originalFetch = globalThis.fetch
     globalThis.fetch = async () => {
       await new Promise(r => setTimeout(r, 50)) // 模拟 50ms 延迟
@@ -318,7 +323,7 @@ describe('createTraceFetch', () => {
     }
 
     // 等待异步记录
-    await new Promise(r => setTimeout(r, 300))
+    await flushPendingTraceWrites()
 
     // 验证 trace 记录了请求（网络错误前的请求应该被记录）
     const records = await getSessionTrace(sessionId, testDir)
@@ -418,7 +423,7 @@ describe('SSE streaming response', () => {
     })
 
     // 等待异步记录
-    await new Promise(r => setTimeout(r, 500))
+    await flushPendingTraceWrites()
 
     // 验证 trace 记录
     const records = await getSessionTrace(sessionId, testDir)
@@ -452,7 +457,7 @@ describe('SSE streaming response', () => {
       body: JSON.stringify({ model: 'claude-3-opus' })
     })
 
-    await new Promise(r => setTimeout(r, 400))
+    await flushPendingTraceWrites()
 
     // 会话自动进入索引
     const index = await readIndex(testDir)
@@ -486,7 +491,7 @@ describe('SSE streaming response', () => {
       body: JSON.stringify({ model: 'claude-3-opus' })
     })
 
-    await new Promise(r => setTimeout(r, 400))
+    await flushPendingTraceWrites()
 
     const records = await getSessionTrace(sessionId, testDir)
     const requestRecord = records.find((r: any) => r.type === 'request')
