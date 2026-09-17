@@ -76,7 +76,9 @@ originalModelId: "zai/glm-5.3-flash"   resolvedProvider: "zai"   isRetryable: fa
 
 ### ✅ 附带结论 — `bashParser` 注入型输入健壮性（提交 `0784291`）
 
-排查 425 次 `tree-sitter unavailable, using legacy shell-quote path` 时发现**原报告前提已变化**：`src/utils/bash/bashParser.ts` 已是 **4436 行纯 TS** 解析器（`getParserModule()` 恒返回模块，无 WASM、无异步 init），`TREE_SITTER_BASH` 开关的作用是启用该解析器而非加载 WASM。
+排查 425 次 `tree-sitter unavailable, using legacy shell-quote path` 时发现**原报告前提已变化**：`src/utils/bash/bashParser.ts` 已是 **4305 行（非空行；含空行共 4436 行）纯 TS** 解析器（`getParserModule()` 恒返回模块，无 WASM、无异步 init），`TREE_SITTER_BASH` 开关的作用是启用该解析器而非加载 WASM。
+
+> 行数口径说明：`wc -l` = 4436（LF 数）、`(Get-Content).Count` = 4436，但 `Get-Content | Measure-Object -Line` = **4305**（该 cmdlet 统计的是**非空白行**，即 4436 − 131 个空行）。两种口径均正确，此处同时列出以免后续复核再次误判为偏差。
 
 启用该路径的主要顾虑是解析器在攻击性输入上抛错或返回 null（会迫使调用方回退 legacy）。实测 20 个形态（分号 / `&&` / `||` / 管道 / 重定向 / `$()` / 反引号 / 注释吞掉注入 / 换行 / `&` / IFS / ANSI-C 引用等）**零抛错、零 null**，已固化为 `tests/utils/bashParserAdversarial.test.ts`（43 用例：不抛异常 + 返回 AST 或显式 null + 超长输入 + 深层嵌套 + 空串）。
 
