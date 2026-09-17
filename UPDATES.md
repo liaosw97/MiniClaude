@@ -99,6 +99,9 @@ originalModelId: "zai/glm-5.3-flash"   resolvedProvider: "zai"   isRetryable: fa
 | 全量测试 | **1891 passed / 2 skipped / 0 failed**（+67 为本次新增用例，基线 1824） |
 | `bun run build` | exit 0，`cli` 10.0 MB |
 | `bun run build:node` | exit 0，`dist/miniclaude-node.js` 10.7 MB |
+| 新增测试抗负载 | 4 文件 **67/67 通过**（20 路 CPU 争抢下） |
+
+> ⚠️ 全量测试的口径说明：本轮提交后首次运行曾报 `1 failed`，归因见下节——**预存 flaky，非本轮引入**（基线在同等负载下同样失败 6 项）。上表为干净运行（无人工负载）的口径。
 
 **改动范围**：6 个源文件修改（+139/-10）、4 个文件新增、4 个测试文件新增（+254 行）。提交按作用拆分为 4 个：`9ecefe7`、`ac021ed`、`7686d6d`、`0784291`。
 
@@ -115,6 +118,81 @@ originalModelId: "zai/glm-5.3-flash"   resolvedProvider: "zai"   isRetryable: fa
 - 附录 `node -e`（顶层 await）**无需** `--input-type=module`——Node ≥ 22 已支持（本机 v24.18.1 实测原命令直接跑通）。
 
 > **P1-1 的 1M 上下文**（`effectiveWindow = contextWindow − min(maxOut, 20000)` 反推 `contextWindow = 1,000,000`）本轮**未修**：代码内无任何 1M 默认（适配器 128000 / `MODEL_CONTEXT_WINDOW_DEFAULT` 200000），故为配置注入，但这属用户配置问题而非代码缺陷。本轮补充的 `registry.ts` 健全性校验（夹取至 10,000,000 上限）可拦截明显荒谬值，但不改变 1M 本身——是否需要按供应商校验 `contextWindow` 由维护者决策。
+
+### 🔬 追查：全量测试偶发失败（结论：预存 flaky，非本轮引入）
+
+提交后首次全量运行报 `1 failed | 1890 passed`，后续连续多次均 1891 全绿。为排除"本轮改动引入"，做了一轮完整归因。
+
+**判定依据（基线对照）**
+
+| 实验 | 结果 |
+| --- | --- |
+| 基线 `d457673`（本轮改动前）**空载** | 1813 passed / 13 skipped / **0 failed** |
+| 基线 `d457673` **+ 20 路 CPU 负载** | **6 failed** / 1818 passed，失败类别完全相同 |
+| 本轮新增的 4 个测试文件 **+ 满负载** | **67/67 通过** |
+| 本轮改动后干净全量 | **1891 passed / 0 failed** |
+
+基线在负载下同样失败 → **排除本轮改动引入**。
+
+**三类机制**
+
+**① 真实构建 × 4 文件 × 同一输出路径 × 默认 30s 超时**
+
+| 文件 | 命令 |
+| --- | --- |
+| `tests/build-node.test.ts:22` | `execSync('bun run build:node --metafile')` |
+| `tests/build/node-build.test.ts:16` | `execSync('bun run build:node')` |
+| `tests/build/offline-pack.test.ts:16,30` | `build:node` + `pack:offline` |
+| `tests/compat/deps-integration.test.ts:15` | `execSync('bun run build:node')` |
+
+四者均写 `dist/miniclaude-node.js`，其中两个还争 `dist/metafile.json`（`scripts/build-node.ts:114,215`）。实测构建耗时：
+
+| 环境 | 耗时 |
+| --- | --- |
+| 空载 | **229 / 237 / 243 ms** |
+| 满负载 | **2089 / 2399 / 2801 ms** |
+| vitest 内四路并行 + 负载 | 日志中达 **17.0s / 34.1s / 112.7s** → 撞 30s 默认超时 |
+
+仅 `offline-pack.test.ts:29` 一处显式写了 `timeout: 600000`，其余靠默认 30s。
+
+**② wall-clock 断言在 CPU 争抢下越界（共 12 处）**
+
+最典型 `tests/response-speed.test.ts:10` 的 `expect(elapsed).toBeLessThan(100)`。单独加载 20 个 CPU 占用进程后**确定性复现**：
+
+```
+Prompt 加载耗时: 100ms
+× Prompt 加载应快速完成 106ms   ← AssertionError: expected 100 to be less than 100
+```
+
+同类：`diff-performance.test.ts:21,32,42`、`diff.test.ts:41`、`runtime-benchmark.test.ts:69`、`traceRecorder.test.ts:269`。仓库已有同现象记录：`docs/2026-08-07-conversation-export.md:1293`（"runtime-benchmark 负载波动 flaky，单独复跑通过"）。
+
+**③ 不等待在途写盘就 `rmSync`（首次那次 13ms 失败的元凶）**
+
+`tests/services/trace/traceRecorder.test.ts:15`：
+
+```ts
+ afterEach(() => { if (existsSync(testDir)) rmSync(testDir, { recursive: true, force: true }) })
+```
+
+但 `src/services/trace/traceRecorder.ts:200/241/302` 的写入是 **fire-and-forget**（`trackTraceWrite`），仅在进程优雅退出时 flush（`ensureTraceCleanupRegistered`）；测试末尾也没调 `flushPendingTraceWrites()`，个别用例仅靠 `await new Promise(r => setTimeout(r, 200))` 硬等。于是 afterEach 可能在写入进行中删目录，复现到的正是：
+
+```
+Error: EPERM, Permission denied: \\?\C:\...\Temp\trace-recorder-test-1789591533484
+❯ tests/services/trace/traceRecorder.test.ts:15:5
+```
+
+首次报的 `1 failed | 1890 passed` 是 **13ms 失败（非超时）**，与该类吻合。该文件与 `rmSync` 一行在基线中已存在（`git log` → `8669468`）。
+
+**为何先前 7 次全量全绿**：该 flaky 是概率性的，依赖 CPU 争抢与 IO 时序，那 7 次恰好均未触发。
+
+**未修（待决策）**：现有 4 条建议均属测试基础设施改造，影响面超出本轮日志修复范围——① 构建类测试移出单元测试（mock 或独立脚本）、② `dist/` 互斥与唯一输出路径、③ wall-clock 断言改相对基线或加 `retry`、④ `traceRecorder.test.ts` 的 afterEach 先 flush 再删目录。
+
+### ⚠️ 本轮操作失误记录（供后人避坑）
+
+定位 flaky 时用 `git worktree add /tmp/baseline` 建基线，为省事把 worktree 的 `node_modules` 做成 **junction（mklink /J）**指向主仓库；随后 `git worktree remove --force` **顺着 junction 删除了主仓库的 `node_modules`**（变空目录），后续命令报 `Cannot find package 'vitest'`。
+
+- **恢复**：`bun install` 重装 406 个包；已验证 `npx tsc --noEmit` exit 0、全量测试回到 1891 passed。
+- **教训**：worktree 内不得使用指向主仓库的 `node_modules` junction；基线对照应改用 `git stash`，或在 worktree 内独立 install。
 
 ## 2026-09-12 — 第七轮：内联 sourcemap 全量清理（推翻第五轮"维持现状"结论）
 
