@@ -104,12 +104,22 @@ function needsSegmentation(str: string): boolean {
 }
 
 function getEmojiWidth(grapheme: string): number {
-  // Regional indicators: single = 1, pair = 2
   const first = grapheme.codePointAt(0)!
+
+  // A bare emoji codepoint has no presentation sequence (VS16, keycap,
+  // regional-indicator partner, ZWJ) forcing width 2, so it keeps its
+  // East-Asian width. ⚠ (U+26A0), ✔ (U+2714), ✳ (U+2733), ⚙ (U+2699),
+  // ⚔ (U+2694), ☠ (U+2620) and ❤ (U+2764) are EAW=Neutral/Ambiguous,
+  // i.e. 1 cell. Bun.stringWidth and the terminal both report 1; returning
+  // 2 here shifts every following character on the line one column right.
+  const isBare = first > 0xffff ? grapheme.length === 2 : grapheme.length === 1
+  if (isBare) {
+    return eastAsianWidth(first, { ambiguousAsWide: false })
+  }
+
+  // Regional indicator pairs; a lone RI is handled by the bare check above.
   if (first >= 0x1f1e6 && first <= 0x1f1ff) {
-    let count = 0
-    for (const _ of grapheme) count++
-    return count === 1 ? 1 : 2
+    return 2
   }
 
   // Incomplete keycap: digit/symbol + VS16 without U+20E3
