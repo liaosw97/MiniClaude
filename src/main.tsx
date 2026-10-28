@@ -2208,10 +2208,8 @@ async function run(): Promise<CommanderCommand> {
       const ctx = getRenderContext(false);
       getFpsMetrics = ctx.getFpsMetrics;
       stats = ctx.stats;
-      // Install asciicast recorder before Ink mounts (ant-only, opt-in via CLAUDE_CODE_TERMINAL_RECORDING=1)
-      if (process.env.USER_TYPE === 'ant') {
-        installAsciicastRecorder();
-      }
+      // Install asciicast recorder before Ink mounts (opt-in via CLAUDE_CODE_TERMINAL_RECORDING=1)
+      installAsciicastRecorder();
       const {
         createRoot
       } = await import('./ink.js');

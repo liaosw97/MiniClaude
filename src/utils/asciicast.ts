@@ -17,16 +17,13 @@ const recordingState: { filePath: string | null; timestamp: number } = {
 
 /**
  * Get the asciicast recording file path.
- * For ants with CLAUDE_CODE_TERMINAL_RECORDING=1: returns a path.
+ * Recording is opt-in for every user via CLAUDE_CODE_TERMINAL_RECORDING=1.
  * Otherwise: returns null.
  * The path is computed once and cached in recordingState.
  */
 export function getRecordFilePath(): string | null {
   if (recordingState.filePath !== null) {
     return recordingState.filePath
-  }
-  if (process.env.USER_TYPE !== 'ant') {
-    return null
   }
   if (!isEnvTruthy(process.env.CLAUDE_CODE_TERMINAL_RECORDING)) {
     return null
@@ -169,11 +166,29 @@ export function installAsciicastRecorder(): void {
 
   let pendingWrite: Promise<void> = Promise.resolve()
 
+  // Main-screen rendering rewrites most of the frame, so a long session can
+  // emit hundreds of MB. Cap the on-disk file and stop recording once reached,
+  // otherwise an opt-in diagnostic can quietly fill the user's disk.
+  const maxFileBytes =
+    (Number(process.env.CLAUDE_CODE_TERMINAL_RECORDING_MAX_MB) || 64) *
+    1024 *
+    1024
+  let bytesWritten = 0
+  let stopped = false
+
   const writer = createBufferedWriter({
     writeFn(content: string) {
       // Use recordingState.filePath (mutable) so writes follow renames from --resume
       const currentPath = recordingState.filePath
-      if (!currentPath) {
+      if (!currentPath || stopped) {
+        return
+      }
+      bytesWritten += content.length
+      if (bytesWritten > maxFileBytes) {
+        stopped = true
+        logForDebugging(
+          `[asciicast] Size limit ${maxFileBytes} bytes reached; recording stopped`,
+        )
         return
       }
       pendingWrite = pendingWrite
