@@ -26,6 +26,8 @@ src/services/trace/viewer/dashboard.html
 *.swo
 *~
 .claude/
+# 本地 MCP 配置（含本机绝对路径，不入库）
+.mcp.json
 .pi/
 openspec/
 .prettierrc.cjs
