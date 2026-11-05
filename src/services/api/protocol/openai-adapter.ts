@@ -539,6 +539,7 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
     chunk: OpenAI.Chat.Completions.ChatCompletionChunk,
     accumulators: Map<number, ToolCallAcc>,
     model = '',
+    fallbackMessageId = '',
   ): UnifiedStreamEvent[] {
     const events: UnifiedStreamEvent[] = []
     const delta = chunk.choices?.[0]?.delta
@@ -546,10 +547,15 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
     if (!delta) return events
 
     // message_start（每个 stream 仅发射一次：-1 键作为"已发射"标记，
-    // 否则逐 chunk 重复发射会重置 ccrClient 流式累积器/usage）
-    if (chunk.id && chunk.model && !accumulators.has(-1)) {
-      accumulators.set(-1, { id: chunk.id, name: '', arguments: '' })
-      events.push({ type: 'message_start', id: chunk.id, model: chunk.model })
+    // 否则逐 chunk 重复发射会重置 ccrClient 流式累积器/usage）。
+    // 缺 id/model 的非标准网关回退到请求级 id + 已知 model —— 否则永远发不出
+    // message_start，claude.ts 的 partialMessage 为空，流结束时判定为
+    // "Stream ended without receiving any events" 并整条请求转非流式重发。
+    if (!accumulators.has(-1)) {
+      const messageId = chunk.id || fallbackMessageId
+      const messageModel = chunk.model || model
+      accumulators.set(-1, { id: messageId, name: '', arguments: '' })
+      events.push({ type: 'message_start', id: messageId, model: messageModel })
     }
 
     // A1：thinking delta（delta.reasoning_content，按 reasoningContentFields 探测；
@@ -664,6 +670,8 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
     )
 
     const accumulators = new Map<number, ToolCallAcc>()
+    // message_start 的回退 id：网关不下发 chunk.id 时保证事件仍可发出且稳定
+    const fallbackMessageId = `chatcmpl_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
     // OpenAI 流式 usage 只在最后一个 chunk 附带：部分端点与 finish_reason 同 chunk，
     // 严格 OpenAI 协议则是流末独立 chunk（choices: []，不产生任何事件）。
     // 独立暂存 usage 与最后 stopReason，流结束时若未随 message_delta 发出则补发。
@@ -676,7 +684,7 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
         // A4：usage 含缓存统计（prompt_cache_hit/miss_tokens → cacheRead/cacheCreation）
         lastUsage = this.toUsage(chunk.usage, request.model)
       }
-      const events = this.toUnifiedEvents(chunk, accumulators, request.model)
+      const events = this.toUnifiedEvents(chunk, accumulators, request.model, fallbackMessageId)
       for (const event of events) {
         if (event.type === 'message_delta') {
           lastStopReason = event.stopReason

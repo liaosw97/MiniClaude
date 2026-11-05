@@ -618,4 +618,44 @@ describe('openai-fetch-adapter', () => {
     // OpenAI SDK 默认 maxRetries=2 → 上游会收到 3 次请求；显式 0 后只应有 1 次
     expect(mock.requests).toHaveLength(1)
   })
+
+  it('message_start：首个 chunk 缺 id/model 时仍发出且只一次（#6 回归）', async () => {
+    const mock = await startMockServer(() => ({
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      // 非标准网关：chunk 不带 id / model
+      body: sse([
+        {
+          object: 'chat.completion.chunk',
+          choices: [{ index: 0, delta: { content: 'Hello' }, finish_reason: null }],
+        },
+        {
+          object: 'chat.completion.chunk',
+          choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+        },
+      ]),
+    }))
+    servers.push(mock)
+
+    const adapter = new OpenAICompatibleAdapter({
+      baseURL: `${mock.url}/v1`,
+      apiKey: 'test-key',
+    })
+    const shim = createOpenAIFetchAdapter({ adapter })
+
+    const resp = await shim(
+      new Request('http://placeholder/v1/messages', {
+        method: 'POST',
+        body: anthropicStreamBody(),
+      }),
+    )
+    expect(resp.status).toBe(200)
+    const text = await resp.text()
+
+    expect(text.match(/event: message_start/g)).toHaveLength(1)
+    // 缺失时回退到请求级 id + 已知 model（不能是空串）
+    const start = text.slice(text.indexOf('event: message_start'))
+    expect(start).toContain('"model":"deepseek-chat"')
+    expect(start).not.toContain('"id":""')
+  })
 })
