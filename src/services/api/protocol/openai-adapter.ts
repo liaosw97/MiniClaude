@@ -720,7 +720,17 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
       },
     )
 
-    const choice = response.choices[0]
+    // choices 空数组是上游协议违约：显式抛带 status 的错误（shim 映射为 api_error），
+    // 而不是留给 choice.message 解构抛 TypeError（无法分类、日志无上下文）。
+    const choice = response.choices?.[0]
+    if (!choice) {
+      throw Object.assign(
+        new Error(
+          `OpenAI-compatible provider returned no choices (model=${request.model}, id=${response.id ?? 'unknown'})`,
+        ),
+        { status: 502 },
+      )
+    }
     const toolCalls = choice.message.tool_calls ?? []
     const content: ContentBlock[] = []
     // A1：非流式 thinking 块置于 text 之前（reasoning_content，按字段探测；

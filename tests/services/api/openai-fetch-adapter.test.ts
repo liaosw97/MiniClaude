@@ -718,4 +718,43 @@ describe('openai-fetch-adapter', () => {
     expect(text.match(/event: content_block_stop/g)).toHaveLength(1)
     expect(text).toContain('"stop_reason":"tool_use"')
   })
+
+  it('非流式 choices 空数组：抛可识别的上游错误而非 TypeError（#9 回归）', async () => {
+    const mock = await startMockServer(() => ({
+      status: 200,
+      body: JSON.stringify({
+        id: 'chatcmpl-empty',
+        model: 'deepseek-chat',
+        choices: [],
+        usage: { prompt_tokens: 1, completion_tokens: 0 },
+      }),
+    }))
+    servers.push(mock)
+
+    const adapter = new OpenAICompatibleAdapter({
+      baseURL: `${mock.url}/v1`,
+      apiKey: 'test-key',
+    })
+
+    let err: unknown
+    try {
+      await adapter.sendNonStreaming({
+        model: 'deepseek-chat',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+        system: [],
+        tools: [],
+        maxTokens: 16,
+        stream: false,
+      })
+    } catch (e) {
+      err = e
+    }
+
+    expect(err).toBeInstanceOf(Error)
+    // 不能是空数组解构出来的 TypeError
+    expect((err as Error).name).not.toBe('TypeError')
+    expect((err as Error).message).toContain('choices')
+    // 带 status → shim 能映射为 Anthropic api_error 而不是 500 兜底
+    expect((err as { status?: number }).status).toBe(502)
+  })
 })
