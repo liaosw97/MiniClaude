@@ -86,8 +86,14 @@ export class AdapterRegistry {
 
         // 无 provider 级适配器（anthropic/firstParty/auto 共享路径）→ 协议解析单一来源
         const resolvedType = resolveCurrentType(effectiveName);
-        const byType = this.getAdapterForType(resolvedType as ProtocolType);
-        if (byType) return byType;
+        // 仅「无具名 provider」（纯 env 配置）时才按协议类型挑选适配器。
+        // 具名 provider 没注册自己的适配器时绝不能借用其它 provider 的适配器：
+        // 同协议多 provider 各自持有 baseURL / apiKey，借用会把请求发到别家端点，
+        // 也可能把别家密钥当成自己的用。此类情况走下方告警 + anthropic 回退。
+        if (!effectiveName) {
+            const byType = this.getAdapterForType(resolvedType as ProtocolType);
+            if (byType) return byType;
+        }
 
         // #11/#12：非 anthropic 协议无注册适配器时明确警告，不静默 fallback
         if (resolvedType !== 'anthropic') {

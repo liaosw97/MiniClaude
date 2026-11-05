@@ -120,6 +120,42 @@ describe('getCurrentAdapter', () => {
         const viaGetCurrentAdapter = getCurrentAdapter('deepseek');
         expect(viaGetCurrentAdapter).toBe(deepseek);
     });
+
+    it('provider 无自有适配器时不借用其它 provider 的适配器（#8 衍生）', () => {
+        // 场景：gw 是 Anthropic 协议的第三方网关但漏配 type（host 非官方），
+        // 另一个 provider 声明了 openai-compatible —— 旧实现会按协议类型
+        // 取到「第一个同协议适配器」，即把 gw 的请求发到 deepseek 的 baseURL/密钥。
+        const savedBaseUrl = process.env.ANTHROPIC_BASE_URL;
+        process.env.ANTHROPIC_BASE_URL = 'https://gw.example.com';
+        try {
+            vi.mocked(getInitialSettings).mockReturnValue({
+                activeProvider: 'gw',
+                providers: {
+                    gw: {
+                        env: {
+                            ANTHROPIC_BASE_URL: 'https://gw.example.com',
+                            ANTHROPIC_AUTH_TOKEN: 'sk-gw',
+                        },
+                    },
+                    deepseek: {
+                        type: 'openai-compatible',
+                        env: {
+                            ANTHROPIC_BASE_URL: 'https://api.deepseek.com/v1',
+                            ANTHROPIC_AUTH_TOKEN: 'sk-ds',
+                        },
+                    },
+                },
+            } as never);
+            adapterRegistry.reset();
+            initAdapters();
+
+            // 回退到 anthropic（并告警），而不是 deepseek 的 OpenAI 适配器
+            expect(getCurrentAdapter().protocolType).toBe('anthropic');
+        } finally {
+            if (savedBaseUrl === undefined) delete process.env.ANTHROPIC_BASE_URL;
+            else process.env.ANTHROPIC_BASE_URL = savedBaseUrl;
+        }
+    });
 });
 
 describe('resolveActiveProviderEnv', () => {
