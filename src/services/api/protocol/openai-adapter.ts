@@ -631,13 +631,24 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
     return events
   }
 
-  async *sendStream(request: AdapterRequest): AsyncIterable<UnifiedStreamEvent> {
-    const openai = new OpenAI({
+  /**
+   * 构造 OpenAI SDK 客户端。
+   * maxRetries 显式 0：重试统一由项目 withRetry 负责（claude.ts 主循环传 maxRetries: 0），
+   * 否则 SDK 默认 2 次内部重试会与项目层叠加，单次 withRetry 退避内可能包含多次上游请求。
+   */
+  private createClient(): OpenAI {
+    const headers = parseCustomHeaders()
+    return new OpenAI({
       baseURL: this.config.baseURL,
       apiKey: this.config.apiKey,
+      maxRetries: 0,
       ...(this.config.fetch ? { fetch: this.config.fetch } : {}),
-      ...(parseCustomHeaders() ? { defaultHeaders: parseCustomHeaders() } : {}),
+      ...(headers ? { defaultHeaders: headers } : {}),
     })
+  }
+
+  async *sendStream(request: AdapterRequest): AsyncIterable<UnifiedStreamEvent> {
+    const openai = this.createClient()
 
     const stream = await openai.chat.completions.create(
       {
@@ -689,12 +700,7 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
   }
 
   async sendNonStreaming(request: AdapterRequest): Promise<UnifiedResponse> {
-    const openai = new OpenAI({
-      baseURL: this.config.baseURL,
-      apiKey: this.config.apiKey,
-      ...(this.config.fetch ? { fetch: this.config.fetch } : {}),
-      ...(parseCustomHeaders() ? { defaultHeaders: parseCustomHeaders() } : {}),
-    })
+    const openai = this.createClient()
 
     const response = await openai.chat.completions.create(
       this.buildRequestBody(request, false),

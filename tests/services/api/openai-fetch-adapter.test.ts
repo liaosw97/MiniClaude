@@ -590,4 +590,32 @@ describe('openai-fetch-adapter', () => {
     expect(fetchOverride).toHaveBeenCalledTimes(1)
     expect(await resp.text()).toBe('passthrough')
   })
+
+  it('重试层：429 时 OpenAI SDK 内部不再重试（#2 回归，maxRetries=0 交由 withRetry）', async () => {
+    const mock = await startMockServer(() => ({
+      status: 429,
+      headers: { 'x-should-retry': 'true' },
+      body: JSON.stringify({ error: { message: 'rate limited' } }),
+    }))
+    servers.push(mock)
+
+    const adapter = new OpenAICompatibleAdapter({
+      baseURL: `${mock.url}/v1`,
+      apiKey: 'test-key',
+    })
+
+    await expect(
+      adapter.sendNonStreaming({
+        model: 'deepseek-chat',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+        system: [],
+        tools: [],
+        maxTokens: 16,
+        stream: false,
+      }),
+    ).rejects.toThrow()
+
+    // OpenAI SDK 默认 maxRetries=2 → 上游会收到 3 次请求；显式 0 后只应有 1 次
+    expect(mock.requests).toHaveLength(1)
+  })
 })
