@@ -658,4 +658,64 @@ describe('openai-fetch-adapter', () => {
     expect(start).toContain('"model":"deepseek-chat"')
     expect(start).not.toContain('"id":""')
   })
+
+  it('工具调用 ID：首 chunk 无 id、后续 chunk 才下发时不改变已发出的 id（#5 回归）', async () => {
+    const mock = await startMockServer(() => ({
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      // 非标准：首个 tool_call chunk 不带 id，后续 chunk 才补上真实 id
+      body: sse([
+        {
+          id: 'chatcmpl-t',
+          model: 'deepseek-chat',
+          choices: [
+            {
+              index: 0,
+              delta: { tool_calls: [{ index: 0, function: { name: 'get_weather', arguments: '{"ci' } }] },
+              finish_reason: null,
+            },
+          ],
+        },
+        {
+          id: 'chatcmpl-t',
+          model: 'deepseek-chat',
+          choices: [
+            {
+              index: 0,
+              delta: { tool_calls: [{ index: 0, id: 'call_real', function: { arguments: 'ty":"SF"}' } }] },
+              finish_reason: null,
+            },
+          ],
+        },
+        {
+          id: 'chatcmpl-t',
+          model: 'deepseek-chat',
+          choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+        },
+      ]),
+    }))
+    servers.push(mock)
+
+    const adapter = new OpenAICompatibleAdapter({
+      baseURL: `${mock.url}/v1`,
+      apiKey: 'test-key',
+    })
+    const shim = createOpenAIFetchAdapter({ adapter })
+
+    const resp = await shim(
+      new Request('http://placeholder/v1/messages', {
+        method: 'POST',
+        body: anthropicStreamBody(),
+      }),
+    )
+    const text = await resp.text()
+
+    // 改前：后续 id 覆盖累加器 → unifiedToSdkStream 抛“未知 tool_use id” → SSE error
+    expect(text).not.toContain('event: error')
+    expect(text).toContain('"type":"tool_use","id":"call_0"')
+    // 已发出的 id 不中途变更（否则下游 idToIndex 失配）
+    expect(text).not.toContain('call_real')
+    expect(text.match(/event: content_block_stop/g)).toHaveLength(1)
+    expect(text).toContain('"stop_reason":"tool_use"')
+  })
 })

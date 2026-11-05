@@ -596,9 +596,11 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
         if (tc.function?.name) {
           acc.name = tc.function.name
         }
-        if (tc.id) {
-          acc.id = tc.id
-        }
+        // 注意：不在此处用 tc.id 覆盖 acc.id。首个 chunk 缺 id 时已用 `call_${index}`
+        // 建立 content_block_start 与 unifiedToSdkStream 的 idToIndex 映射，若后续
+        // chunk 再补真实 id，后续 delta/stop 会引用一个下游不认识的 id 而整条流报错
+        // （'tool_use_delta 引用了未知 tool_use id'）。回传上游时 assistant 的
+        // tool_calls[].id 与 tool_result 的 tool_call_id 均取自该稳定 id，语义自洽。
         // F2：空 arguments 不产出空 delta（unifiedToSdkStream 也会显式跳过空 arguments）
         if (tc.function?.arguments) {
           events.push({
