@@ -758,6 +758,74 @@ describe('openai-fetch-adapter', () => {
     expect((err as { status?: number }).status).toBe(502)
   })
 
+  it('stop_reason：finish_reason=stop 但有工具调用时归一化为 tool_use（#5B 回归）', async () => {
+    const mock = await startMockServer(() => ({
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      // 部分兼容端点：有 tool_calls 却回 finish_reason:'stop'
+      body: sse([
+        {
+          id: 'chatcmpl-s',
+          model: 'deepseek-chat',
+          choices: [
+            {
+              index: 0,
+              delta: { tool_calls: [{ index: 0, id: 'call_a', function: { name: 'get_weather', arguments: '{"city":"SF"}' } }] },
+              finish_reason: null,
+            },
+          ],
+        },
+        { id: 'chatcmpl-s', model: 'deepseek-chat', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+      ]),
+    }))
+    servers.push(mock)
+
+    const adapter = new OpenAICompatibleAdapter({ baseURL: `${mock.url}/v1`, apiKey: 'test-key' })
+    const shim = createOpenAIFetchAdapter({ adapter })
+    const resp = await shim(
+      new Request('http://placeholder/v1/messages', { method: 'POST', body: anthropicStreamBody() }),
+    )
+    const text = await resp.text()
+
+    expect(text).toContain('"stop_reason":"tool_use"')
+    expect(text).not.toContain('"stop_reason":"end_turn"')
+    expect(text.match(/event: content_block_stop/g)).toHaveLength(1)
+  })
+
+  it('tool_use_stop 去重：finish_reason 重复下发时不重复关闭工具块（#5B 回归）', async () => {
+    const mock = await startMockServer(() => ({
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      body: sse([
+        {
+          id: 'chatcmpl-d',
+          model: 'deepseek-chat',
+          choices: [
+            {
+              index: 0,
+              delta: { tool_calls: [{ index: 0, id: 'call_b', function: { name: 'f', arguments: '{}' } }] },
+              finish_reason: null,
+            },
+          ],
+        },
+        { id: 'chatcmpl-d', model: 'deepseek-chat', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+        { id: 'chatcmpl-d', model: 'deepseek-chat', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+      ]),
+    }))
+    servers.push(mock)
+
+    const adapter = new OpenAICompatibleAdapter({ baseURL: `${mock.url}/v1`, apiKey: 'test-key' })
+    const shim = createOpenAIFetchAdapter({ adapter })
+    const resp = await shim(
+      new Request('http://placeholder/v1/messages', { method: 'POST', body: anthropicStreamBody() }),
+    )
+    const text = await resp.text()
+
+    expect(text).toContain('"stop_reason":"tool_use"')
+    // 改前：两个 tool_use_stop → 两个 content_block_stop
+    expect(text.match(/event: content_block_stop/g)).toHaveLength(1)
+  })
+
   it('count_tokens：不进入聊天翻译层（#1 回归，避免一次真实推理）', async () => {
     let streamCalls = 0
     let nonStreamingCalls = 0

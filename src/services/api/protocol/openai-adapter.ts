@@ -540,6 +540,7 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
     accumulators: Map<number, ToolCallAcc>,
     model = '',
     fallbackMessageId = '',
+    closedToolCalls: Set<number> = new Set(),
   ): UnifiedStreamEvent[] {
     const events: UnifiedStreamEvent[] = []
     const delta = chunk.choices?.[0]?.delta
@@ -612,27 +613,34 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
       }
     }
 
-    // message_delta
+    // message_delta + tool_use_stop
+    // finish_reason 不可全信：部分兼容端点存在工具调用时仍返 'stop'。已有工具调用
+    // 时统一归一化为 tool_use（同时作为发送 tool_use_stop 的判据），否则 agent 侧
+    // 统计/展示拿到 end_turn；length 截断保持 max_tokens（参数 JSON 可能被截断）。
     const choice = chunk.choices?.[0]
     if (choice?.finish_reason) {
+      const hasToolCalls = [...accumulators.keys()].some(k => k >= 0)
       const stopReason =
-        choice.finish_reason === 'stop'
-          ? 'end_turn'
-          : choice.finish_reason === 'tool_calls'
+        choice.finish_reason === 'length'
+          ? 'max_tokens'
+          : hasToolCalls && (choice.finish_reason === 'stop' || choice.finish_reason === 'tool_calls')
             ? 'tool_use'
-            : choice.finish_reason === 'length'
-              ? 'max_tokens'
+            : choice.finish_reason === 'stop'
+              ? 'end_turn'
               : null
       events.push({ type: 'message_delta', stopReason })
-    }
 
-    // tool_use_stop
-    if (choice?.finish_reason === 'tool_calls') {
-      for (const [index, acc] of accumulators) {
-        // 跳过 -1 键（message_start 已发射标记，值不是 tool_use 累积器；
-        // 不跳会产生 tool_use_stop(message_id) → unifiedToSdkStream 查不到 id 而抛错）
-        if (index === -1) continue
-        events.push({ type: 'tool_use_stop', id: acc.id })
+      if (stopReason === 'tool_use') {
+        for (const [index, acc] of accumulators) {
+          // 跳过 -1 键（message_start 已发射标记，值不是 tool_use 累积器；
+          // 不跳会产生 tool_use_stop(message_id) → unifiedToSdkStream 查不到 id 而抛错）
+          if (index === -1) continue
+          // finish_reason 重复下发（部分网关）时不得重复关闭同一块，
+          // 否则下游会收到两个 content_block_stop → claude.ts 重复成消息
+          if (closedToolCalls.has(index)) continue
+          closedToolCalls.add(index)
+          events.push({ type: 'tool_use_stop', id: acc.id })
+        }
       }
     }
 
@@ -672,6 +680,8 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
     )
 
     const accumulators = new Map<number, ToolCallAcc>()
+    // 已关闭的工具块 index（finish_reason 重复下发时防重复 content_block_stop）
+    const closedToolCalls = new Set<number>()
     // message_start 的回退 id：网关不下发 chunk.id 时保证事件仍可发出且稳定
     const fallbackMessageId = `chatcmpl_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
     // OpenAI 流式 usage 只在最后一个 chunk 附带：部分端点与 finish_reason 同 chunk，
@@ -686,7 +696,13 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
         // A4：usage 含缓存统计（prompt_cache_hit/miss_tokens → cacheRead/cacheCreation）
         lastUsage = this.toUsage(chunk.usage, request.model)
       }
-      const events = this.toUnifiedEvents(chunk, accumulators, request.model, fallbackMessageId)
+      const events = this.toUnifiedEvents(
+        chunk,
+        accumulators,
+        request.model,
+        fallbackMessageId,
+        closedToolCalls,
+      )
       for (const event of events) {
         if (event.type === 'message_delta') {
           lastStopReason = event.stopReason
