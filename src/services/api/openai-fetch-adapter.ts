@@ -262,8 +262,9 @@ export interface OpenAIFetchAdapterOptions {
 
 /**
  * 创建 OpenAI 兼容 fetch shim。
- * 拦截 `url.includes('/v1/messages')` 的调用，当当前适配器协议为 openai-compatible 时
- * 翻译为 OpenAI Chat Completions；其余请求 / anthropic 协议透传原 fetch。
+ * 拦截 `pathname` 为 `/v1/messages` 的调用，当当前适配器协议为 openai-compatible 时
+ * 翻译为 OpenAI Chat Completions；其余请求（含 `/v1/messages/count_tokens`）/
+ * anthropic 协议透传原 fetch。
  */
 export function createOpenAIFetchAdapter(
   options: OpenAIFetchAdapterOptions = {},
@@ -278,8 +279,17 @@ export function createOpenAIFetchAdapter(
     } catch {
       url = ''
     }
-    // 只拦截 Anthropic Messages 调用；其余（OAuth 等）透传
-    if (!url.includes('/v1/messages')) {
+    // 只拦截精确的 /v1/messages（可带路径前缀与查询串）。不能再用 includes 子串：
+    // /v1/messages/count_tokens（SDK 的 countTokens 路径，带 ?beta=true）也包含该
+    // 子串，会被当成聊天请求翻译 → 对上游发起一次真实推理（计费），返回的又是
+    // message 形状（无 input_tokens），调用方只能回退估算，纯浪费。
+    let pathname = url
+    try {
+      pathname = new URL(url, 'http://localhost').pathname
+    } catch {
+      // url 不可解析（空串/非 URL）→ 不拦截，交给下层 fetch 处理
+    }
+    if (!/\/v1\/messages\/?$/.test(pathname)) {
       return inner(input, init)
     }
 

@@ -757,4 +757,55 @@ describe('openai-fetch-adapter', () => {
     // 带 status → shim 能映射为 Anthropic api_error 而不是 500 兜底
     expect((err as { status?: number }).status).toBe(502)
   })
+
+  it('count_tokens：不进入聊天翻译层（#1 回归，避免一次真实推理）', async () => {
+    let streamCalls = 0
+    let nonStreamingCalls = 0
+    const adapter = {
+      protocolType: 'openai-compatible',
+      providerName: 'stub',
+      supports: () => true,
+      sendStream: async function* () {
+        streamCalls++
+      },
+      sendNonStreaming: async () => {
+        nonStreamingCalls++
+        return {
+          message: { role: 'assistant', content: [] },
+          stopReason: null,
+          usage: { inputTokens: 1, outputTokens: 1 },
+          model: 'deepseek-chat',
+          id: 'x',
+        }
+      },
+    } as never
+
+    const inner = vi.fn(async () => new Response('{"input_tokens":42}', { status: 200 }))
+    const shim = createOpenAIFetchAdapter({ adapter, fetchOverride: inner })
+
+    // 1) count_tokens → 透传（含 SDK 追加的 beta 查询串）
+    const countResp = await shim(
+      new Request('https://gw.example.com/v1/messages/count_tokens?beta=true', {
+        method: 'POST',
+        body: JSON.stringify({ model: 'deepseek-chat', messages: [{ role: 'user', content: 'hi' }] }),
+      }),
+    )
+    expect(inner).toHaveBeenCalledTimes(1)
+    expect(await countResp.text()).toBe('{"input_tokens":42}')
+    expect(nonStreamingCalls).toBe(0)
+    expect(streamCalls).toBe(0)
+
+    // 2) 真正的 /v1/messages 仍翻译（带路径前缀 + 查询串）
+    const msgResp = await shim(
+      new Request('https://gw.example.com/openai/v1/messages?beta=true', {
+        method: 'POST',
+        body: anthropicStreamBody(),
+      }),
+    )
+    expect(msgResp.status).toBe(200)
+    // 流式请求 → sendStream（不是 sendNonStreaming）
+    expect(streamCalls).toBe(1)
+    expect(nonStreamingCalls).toBe(0)
+    expect(inner).toHaveBeenCalledTimes(1)
+  })
 })
