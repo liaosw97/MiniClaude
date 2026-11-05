@@ -56,6 +56,31 @@ describe('resolveProtocolType', () => {
     // （isAllowedAnthropicHost catch 返回 false，与方案"非白名单 → openai-compatible"一致）
     expect(resolveProtocolType('auto', 'not-a-url')).toBe('openai-compatible')
   })
+
+  it('Anthropic-compatible 第三方端点：显式 firstParty + 非官方 host → anthropic（#8）', () => {
+    // LiteLLM / 各家 Anthropic-compatible 网关的正确配置方式：
+    // 只设 ANTHROPIC_BASE_URL 会被 host 自动检测判为 openai-compatible 并错误翻译
+    expect(resolveProtocolType('firstParty', 'https://api.deepseek.com/anthropic')).toBe(
+      'anthropic',
+    )
+    expect(resolveProtocolType('firstParty', 'https://litellm.example.com')).toBe('anthropic')
+  })
+
+  it('CLAUDE_CODE_API_PROVIDER 优先于 host 自动检测（#8 优先级）', () => {
+    // 显式 type 缺位时：env 覆盖 > host 检测
+    process.env.CLAUDE_CODE_API_PROVIDER = 'firstParty'
+    expect(resolveProtocolType('auto', 'https://litellm.example.com')).toBe('anthropic')
+
+    process.env.CLAUDE_CODE_API_PROVIDER = 'openai-compatible'
+    expect(resolveProtocolType(undefined, 'https://api.anthropic.com')).toBe('openai-compatible')
+  })
+
+  it('子串陷阱域名不会被判为 anthropic（删除 includes 子串匹配的决策）', () => {
+    expect(resolveProtocolType('auto', 'https://anthropic-mirror.example.com')).toBe(
+      'openai-compatible',
+    )
+    expect(isAllowedAnthropicHost('https://api.anthropic.com.evil.com')).toBe(false)
+  })
 })
 
 describe('isAllowedAnthropicHost', () => {
