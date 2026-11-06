@@ -28,6 +28,7 @@ import type { PermissionMode } from '../permissions/PermissionMode.js'
 import { LIGHTNING_BOLT } from '../../constants/figures.js'
 import { isModelAllowed } from './modelAllowlist.js'
 import { type ModelAlias, isModelAlias } from './aliases.js'
+import { getActiveProviderTierModels, type ProviderTierModels } from './providerTierModels.js'
 import { capitalize } from '../stringUtils.js'
 
 export type ModelShortName = string
@@ -36,6 +37,31 @@ export type ModelSetting = ModelName | ModelAlias | null
 
 export function getSmallFastModel(): ModelName {
   return process.env.ANTHROPIC_SMALL_FAST_MODEL || getDefaultHaikuModel()
+}
+
+/**
+ * provider 档位模型（`providers.<name>.defaultModels`）。
+ *
+ * 与 `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL` 一一对应，且**覆盖对应 env**：
+ * 用户显式写在 provider 配置里的值优先于环境变量（见 docs/openai-provider-guide.md
+ * 「模型档位映射」）。例外：`getSmallFastModel()` 里显式的 `ANTHROPIC_SMALL_FAST_MODEL`
+ * 仍优先于 haiku 档（它语义上是「small/fast 专用模型」，比档位更具体）。
+ *
+ * 读取顺序：激活态（含 /provider -s 会话级切换）→ settings.activeProvider → undefined。
+ * 两处都是小对象/缓存读取，不会在模型解析热路径上产生额外磁盘 IO。
+ */
+function getProviderTierModel(tier: keyof ProviderTierModels): string | undefined {
+  const fromActivation = getActiveProviderTierModels()?.[tier]
+  if (fromActivation) return fromActivation
+  const settings = getSettings_DEPRECATED() as
+    | {
+        activeProvider?: string
+        providers?: Record<string, { defaultModels?: ProviderTierModels }>
+      }
+    | undefined
+  const name = settings?.activeProvider
+  if (!name) return undefined
+  return settings?.providers?.[name]?.defaultModels?.[tier] || undefined
 }
 
 export function isNonCustomOpusModel(model: ModelName): boolean {
@@ -104,6 +130,9 @@ export function getBestModel(): ModelName {
 
 // @[MODEL LAUNCH]: Update the default Opus model.
 export function getDefaultOpusModel(): ModelName {
+  // provider 档位映射（defaultModels.opus）优先于 env
+  const fromProvider = getProviderTierModel('opus')
+  if (fromProvider) return fromProvider
   if (process.env.ANTHROPIC_DEFAULT_OPUS_MODEL) {
     return process.env.ANTHROPIC_DEFAULT_OPUS_MODEL
   }
@@ -112,6 +141,9 @@ export function getDefaultOpusModel(): ModelName {
 
 // @[MODEL LAUNCH]: Update the default Sonnet model.
 export function getDefaultSonnetModel(): ModelName {
+  // provider 档位映射（defaultModels.sonnet）优先于 env
+  const fromProvider = getProviderTierModel('sonnet')
+  if (fromProvider) return fromProvider
   if (process.env.ANTHROPIC_DEFAULT_SONNET_MODEL) {
     return process.env.ANTHROPIC_DEFAULT_SONNET_MODEL
   }
@@ -120,6 +152,10 @@ export function getDefaultSonnetModel(): ModelName {
 
 // @[MODEL LAUNCH]: Update the default Haiku model.
 export function getDefaultHaikuModel(): ModelName {
+  // provider 档位映射（defaultModels.haiku）优先于 env；
+  // 但 ANTHROPIC_SMALL_FAST_MODEL 在 getSmallFastModel() 里仍比本函数优先。
+  const fromProvider = getProviderTierModel('haiku')
+  if (fromProvider) return fromProvider
   if (process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL) {
     return process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL
   }

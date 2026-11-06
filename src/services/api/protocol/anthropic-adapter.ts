@@ -187,18 +187,6 @@ export class AnthropicAdapter implements ProtocolAdapter {
         };
     }
 
-    getDefaultModel(tier: 'sonnet' | 'haiku' | 'opus'): string {
-        // 当前 canonical 名（src/utils/model/configs.ts firstParty 字段）
-        switch (tier) {
-            case 'sonnet':
-                return 'claude-sonnet-4-6';
-            case 'haiku':
-                return 'claude-haiku-4-5';
-            case 'opus':
-                return 'claude-opus-4-6';
-        }
-    }
-
     getDefaultCapabilities(_model?: string): { contextWindow: number; maxOutputTokens: number } {
         return { contextWindow: 200000, maxOutputTokens: 8192 };
     }

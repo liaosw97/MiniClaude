@@ -18,13 +18,6 @@ describe('AnthropicAdapter', () => {
     expect(adapter.supports('streaming')).toBe(true)
   })
 
-  it('should return correct default models', () => {
-    const adapter = new AnthropicAdapter()
-    expect(adapter.getDefaultModel('sonnet')).toContain('claude-sonnet')
-    expect(adapter.getDefaultModel('haiku')).toContain('claude-haiku')
-    expect(adapter.getDefaultModel('opus')).toContain('claude-opus')
-  })
-
   it('should return default capabilities', () => {
     const adapter = new AnthropicAdapter()
     const caps = adapter.getDefaultCapabilities()

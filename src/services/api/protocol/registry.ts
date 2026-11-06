@@ -225,17 +225,22 @@ export function initAdapters(): void {
                         // 能力声明字段（thinkingMode/imageInput）不做类型校验外的过滤；
                         // override true 告警在 validateCapabilityOverrides 完成。
                         validateCapabilityOverrides(adapterConfig, providerName);
+                        // #22 遗留：adapterConfig.defaultModel 从未生效（唯一消费方 adapter.getDefaultModel
+                        // 已删除，档位模型改由 providers.<name>.defaultModels 在 model.ts 解析）。
+                        // 旧配置不报错，但给一次可操作告警，避免用户以为它还在起作用。
+                        if (typeof adapterConfig?.defaultModel === 'string' && adapterConfig.defaultModel) {
+                            console.warn(
+                                `[initAdapters] Provider "${providerName}" 的 adapterConfig.defaultModel 已废弃且从未生效；` +
+                                    `请改用 providers.${providerName}.defaultModels {sonnet,haiku,opus}，` +
+                                    `或 env.ANTHROPIC_DEFAULT_{SONNET,HAIKU,OPUS}_MODEL。`,
+                            );
+                        }
                         const adapter = new OpenAICompatibleAdapter({
                             baseURL,
                             apiKey,
                             modelMapping:
                                 (adapterConfig?.modelMapping as Record<string, string>) ||
                                 undefined,
-                            defaultModels: config.defaultModels as
-                                | { sonnet?: string; haiku?: string; opus?: string }
-                                | undefined,
-                            defaultModel:
-                                (adapterConfig?.defaultModel as string) || undefined,
                             // #4：旧版 vLLM / 部分网关 400 拒绝 stream_options 时可关 usage 上报
                             includeUsage:
                                 (adapterConfig?.includeUsage as boolean) ?? undefined,

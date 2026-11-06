@@ -20,7 +20,6 @@ describe('ProtocolAdapter', () => {
       supports: (_feature: ProtocolFeature, _model?: string) => true,
       sendStream: async function* (_request: any) {},
       sendNonStreaming: async (_request: any) => ({}) as any,
-      getDefaultModel: (_tier: 'sonnet' | 'haiku' | 'opus') => 'test',
       getDefaultCapabilities: () => ({ contextWindow: 100, maxOutputTokens: 100 }),
     }
     expect(adapter.protocolType).toBe('anthropic')

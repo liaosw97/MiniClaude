@@ -578,7 +578,6 @@ describe('openai-fetch-adapter', () => {
       supports: () => true,
       sendStream: async function* () {},
       sendNonStreaming: async () => ({ message: { role: 'assistant', content: [] }, stopReason: null, usage: { inputTokens: 0, outputTokens: 0 }, model: '', id: '' }),
-      getDefaultModel: () => '',
       getDefaultCapabilities: () => ({ contextWindow: 0, maxOutputTokens: 0 }),
     } as never
 
@@ -901,7 +900,6 @@ describe('#9 中止信号兜底', () => {
       sendNonStreaming: async () => {
         throw new Error('unused')
       },
-      getDefaultModel: () => '',
       getDefaultCapabilities: () => ({ contextWindow: 1, maxOutputTokens: 1 }),
     }
     const shim = createOpenAIFetchAdapter({ adapter: fakeAdapter as never })
@@ -1037,7 +1035,6 @@ describe('#3 上下文超长错误归一化', () => {
       sendNonStreaming: async () => {
         throw new Error('unused')
       },
-      getDefaultModel: () => '',
       getDefaultCapabilities: () => ({ contextWindow: 1, maxOutputTokens: 1 }),
     }
     const shim = createOpenAIFetchAdapter({ adapter: fakeAdapter as never })

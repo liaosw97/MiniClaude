@@ -7,6 +7,10 @@ import {
   resetActivationStateForTestingOnly,
 } from 'src/commands/provider/providerActivation'
 import { isProviderManagedEnvVar } from 'src/utils/managedEnvConstants'
+import {
+  getActiveProviderTierModels,
+  resetActiveProviderTierModelsForTestingOnly,
+} from 'src/utils/model/providerTierModels'
 
 // --- 模块级 mock ---
 const updateSettingsForSourceMock = vi.fn()
@@ -244,6 +248,52 @@ describe('providerActivation', () => {
     updateSettingsForSourceMock.mockReturnValue({ error: new Error('disk full') })
     const result = activateProvider('deepseek', { ...BASE_PROVIDER }, {})
     expect(result.error).toMatch(/disk full/)
+  })
+
+  it('激活时把 defaultModels 写入进程内档位映射（model.ts 读取）', () => {
+    activateProvider(
+      'deepseek',
+      {
+        ...BASE_PROVIDER,
+        defaultModels: { sonnet: 'deepseek-chat', haiku: 'deepseek-chat' },
+      },
+      {},
+    )
+    expect(getActiveProviderTierModels()).toEqual({
+      sonnet: 'deepseek-chat',
+      haiku: 'deepseek-chat',
+    })
+  })
+
+  it('会话级切换（-s）同样写入档位映射（不依赖 settings.activeProvider）', () => {
+    activateProvider(
+      'session-provider',
+      { ...BASE_PROVIDER, defaultModels: { sonnet: 'session-sonnet' } },
+      { sessionOnly: true },
+    )
+    expect(getActiveProviderTierModels()).toEqual({ sonnet: 'session-sonnet' })
+  })
+
+  it('未配置 defaultModels 的 provider 激活后清空档位映射（不残留上一家）', () => {
+    activateProvider(
+      'with-tiers',
+      { ...BASE_PROVIDER, defaultModels: { sonnet: 'a' } },
+      {},
+    )
+    expect(getActiveProviderTierModels()).toEqual({ sonnet: 'a' })
+
+    activateProvider('without-tiers', { ...BASE_PROVIDER }, {})
+    expect(getActiveProviderTierModels()).toBeUndefined()
+  })
+
+  it('resetActivationStateForTestingOnly 同时清空档位映射', () => {
+    activateProvider(
+      'with-tiers',
+      { ...BASE_PROVIDER, defaultModels: { haiku: 'b' } },
+      {},
+    )
+    resetActiveProviderTierModelsForTestingOnly()
+    expect(getActiveProviderTierModels()).toBeUndefined()
   })
 
   it('verify managed env var list is consistent with filter (issue #31)', () => {

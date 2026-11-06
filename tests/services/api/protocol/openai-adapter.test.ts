@@ -215,20 +215,6 @@ describe('#9 剩余小项', () => {
     })
   })
 
-  it('getDefaultModel 未配置 defaultModel 时返回空串（不再兜底 deepseek-chat）', () => {
-    const adapter = createAdapter()
-    expect(adapter.getDefaultModel('sonnet')).toBe('')
-    // modelMapping 命中时仍优先返回映射值
-    expect(adapter.getDefaultModel('sonnet')).not.toBe('deepseek-chat')
-
-    const withDefault = new OpenAICompatibleAdapter({
-      baseURL: 'https://api.example.com/v1',
-      apiKey: 'k',
-      defaultModel: 'qwen-plus',
-    })
-    expect(withDefault.getDefaultModel('sonnet')).toBe('qwen-plus')
-  })
-
   it('非流式 tool_use 参数 JSON 非法 → 回退 {}（与流式 normalizeContentFromAPI 一致）', async () => {
     const fetchMock = vi.fn(
       async () =>

@@ -13,9 +13,6 @@ export interface OpenAIAdapterConfig {
   apiKey: string
   modelMapping?: Record<string, string>
   modelCapabilityOverrides?: Record<string, Partial<Record<ProtocolFeature, boolean>>>
-  defaultModels?: { sonnet?: string; haiku?: string; opus?: string }
-  /** 最后兜底默认模型（应对 modelMapping/defaultModels 均未配置的非 DeepSeek 供应商） */
-  defaultModel?: string
   /** 流式 usage 上报开关（默认 true；旧版 vLLM / 部分网关 400 拒绝 stream_options 时设 false） */
   includeUsage?: boolean
   /** provider 级上下文窗口 / 最大输出（默认 128K / 4096；DeepSeek 64K / Qwen 32K 需显式配置） */
@@ -837,24 +834,6 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
         content,
       },
     }
-  }
-
-  getDefaultModel(tier: 'sonnet' | 'haiku' | 'opus'): string {
-    if (this.config.defaultModels?.[tier]) return this.config.defaultModels[tier]!
-    if (this.config.modelMapping) {
-      // 键用当前 canonical 名（firstPartyNameToCanonical 输出，src/utils/model/configs.ts）
-      const claudeName =
-        tier === 'sonnet'
-          ? 'claude-sonnet-4-6'
-          : tier === 'haiku'
-            ? 'claude-haiku-4-5'
-            : 'claude-opus-4-6'
-      if (this.config.modelMapping[claudeName]) return this.config.modelMapping[claudeName]
-    }
-    // 未配置 defaultModel 时返回空串（表示"未设置"），不再兜底 'deepseek-chat'：
-    // 非 DeepSeek 供应商（vLLM / Groq / Moonshot 等）拿到该模型名会被上游 404，
-    // 属于"看起来有值、实际更糟"的兜底。调用方须把空串当未配置处理。
-    return this.config.defaultModel ?? ''
   }
 
   getDefaultCapabilities(model?: string): { contextWindow: number; maxOutputTokens: number } {

@@ -27,9 +27,6 @@ class MockAdapter implements ProtocolAdapter {
     async sendNonStreaming(_request: AdapterRequest): Promise<UnifiedResponse> {
         throw new Error('Not implemented yet');
     }
-    getDefaultModel(_tier: 'sonnet' | 'haiku' | 'opus'): string {
-        return 'mock';
-    }
     getDefaultCapabilities() {
         return { contextWindow: 100, maxOutputTokens: 100 };
     }

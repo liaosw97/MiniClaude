@@ -22,6 +22,10 @@ import { isProviderManagedEnvVar } from '../../utils/managedEnvConstants.js'
 import type { ProviderConfig } from '../../utils/settings/types.js'
 import type { SettingsJson } from '../../utils/settings/types.js'
 import type { ResolvableProviderType } from './resolve.js'
+import {
+  resetActiveProviderTierModelsForTestingOnly,
+  setActiveProviderTierModels,
+} from '../../utils/model/providerTierModels.js'
 
 // ---------------------------------------------------------------------------
 // 进程内会话状态
@@ -48,6 +52,7 @@ export function resetActivationStateForTestingOnly(): void {
   sessionEnvKeys = []
   lastInjectedGlobalKeys = []
   lastTypeOverrideKey = null
+  resetActiveProviderTierModelsForTestingOnly()
 }
 
 // ---------------------------------------------------------------------------
@@ -166,6 +171,9 @@ export function activateProvider(
   if (sessionOnly) {
     injectEnvWithCleanup(filteredEnv, true)
     sessionProvider = providerName
+    // 档位映射（defaultModels）随激活态一起切：会话级切换不写 settings，
+    // 只能靠进程内状态让 getDefault{Sonnet,Haiku,Opus}Model() 读到。
+    setActiveProviderTierModels(provider.defaultModels)
     return { error: null }
   }
 
@@ -194,6 +202,7 @@ export function activateProvider(
     }
 
     injectEnvWithCleanup(filteredEnv, false)
+    setActiveProviderTierModels(provider.defaultModels)
     return { error: null }
   }
 
@@ -234,6 +243,7 @@ export function activateProvider(
 
   // 先删上次注入的 key（含旧 baseURL），再补缺注入目标 env（#10/#19）
   injectEnvWithCleanup(filteredEnv, false)
+  setActiveProviderTierModels(provider.defaultModels)
   sessionProvider = null
 
   // 热刷新 proxy/mTLS 缓存重建

@@ -24,7 +24,6 @@ export interface ProtocolAdapter {
    */
   withFetch?(fetchFn: typeof fetch): ProtocolAdapter
 
-  getDefaultModel(tier: 'sonnet' | 'haiku' | 'opus'): string
   /** 默认能力；可选 model 供支持 per-model 覆盖的适配器解析（anthropic 忽略） */
   getDefaultCapabilities(model?: string): { contextWindow: number; maxOutputTokens: number }
 }
