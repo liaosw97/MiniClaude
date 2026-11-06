@@ -7,9 +7,9 @@ import { AnthropicAdapter } from './anthropic-adapter';
 import { OpenAICompatibleAdapter, type OpenAIAdapterConfig } from './openai-adapter';
 import { getInitialSettings } from '../../../utils/settings/settings.js';
 import { isProviderManagedEnvVar } from '../../../utils/managedEnvConstants.js';
-import { resolveProtocolType } from '../../../commands/provider/resolve.js';
-import type { ResolvedProtocolType } from '../../../commands/provider/resolve.js';
+import { resolveProtocolWithSource } from '../../../commands/provider/resolve.js';
 import type { ResolvableProviderType } from '../../../commands/provider/resolve.js';
+import type { ProtocolResolution } from '../../../commands/provider/resolve.js';
 import { getSessionProvider } from '../../../commands/provider/providerActivation.js';
 
 /** 共享 AnthropicAdapter 的注册键（anthropic / firstParty / auto 共用；client 每请求按 env 构建，共享安全） */
@@ -85,7 +85,11 @@ export class AdapterRegistry {
         }
 
         // 无 provider 级适配器（anthropic/firstParty/auto 共享路径）→ 协议解析单一来源
-        const resolvedType = resolveCurrentType(effectiveName);
+        const resolution = resolveCurrentResolution(effectiveName);
+        // 协议由 host 启发式「猜」出来时告警：Anthropic 格式的第三方网关会被误翻成
+        // Chat Completions 并 404（#8 衍生）。每 provider+baseUrl 只报一次。
+        warnIfHostInferred(effectiveName, resolution);
+        const resolvedType = resolution.protocol;
         // 仅「无具名 provider」（纯 env 配置）时才按协议类型挑选适配器。
         // 具名 provider 没注册自己的适配器时绝不能借用其它 provider 的适配器：
         // 同协议多 provider 各自持有 baseURL / apiKey，借用会把请求发到别家端点，
@@ -124,8 +128,25 @@ function resolveActiveProviderName(): string | null {
     }
 }
 
-/** 取当前生效 provider 的 type（或 undefined），交 resolveProtocolType 统一判定 */
-function resolveCurrentType(providerName: string | null): ResolvedProtocolType {
+/** 已告警过的「host 推断」组合（provider|baseUrl），避免每次请求刷屏 */
+const warnedHostInference = new Set<string>();
+
+/**
+ * 当前生效 provider 的协议判定 + 来源。
+ *
+ * `source === 'host'` 表示协议是「猜」的（既没声明 type，也没设
+ * CLAUDE_CODE_API_PROVIDER，仅凭 ANTHROPIC_BASE_URL 的 host 推断）。
+ * 此时 Anthropic Messages 格式的第三方网关（LiteLLM / anthropic-compatible 代理）
+ * 会被误翻成 Chat Completions 并 404 —— 调用方需据此给出可操作建议。
+ */
+export function getCurrentProtocolResolution(providerName?: string): ProtocolResolution {
+    const effectiveName = providerName ?? resolveActiveProviderName();
+    const resolution = resolveCurrentResolution(effectiveName);
+    warnIfHostInferred(effectiveName, resolution);
+    return resolution;
+}
+
+function resolveCurrentResolution(providerName: string | null): ProtocolResolution {
     let providerType: ResolvableProviderType | undefined;
     if (providerName) {
         try {
@@ -140,7 +161,25 @@ function resolveCurrentType(providerName: string | null): ResolvedProtocolType {
             providerType = undefined;
         }
     }
-    return resolveProtocolType(providerType, process.env.ANTHROPIC_BASE_URL);
+    return resolveProtocolWithSource(providerType, process.env.ANTHROPIC_BASE_URL);
+}
+
+/** 协议由 host 启发式推断时打一条可操作告警（每 provider+baseUrl 一次） */
+function warnIfHostInferred(
+    providerName: string | null,
+    resolution: ProtocolResolution,
+): void {
+    if (resolution.source !== 'host') return;
+    const baseUrl = process.env.ANTHROPIC_BASE_URL ?? '';
+    const key = `${providerName ?? 'default'}|${baseUrl}`;
+    if (warnedHostInference.has(key)) return;
+    warnedHostInference.add(key);
+    console.warn(
+        `[registry] provider "${providerName ?? 'default'}" 未声明 type，仅凭 ANTHROPIC_BASE_URL 的 host ` +
+            `推断为 "openai-compatible"（${baseUrl}）。若该端点是 Anthropic Messages 格式` +
+            `（LiteLLM / anthropic-compatible 代理等），请求会被错误翻译并 404 —— 请配置 ` +
+            `providers.${providerName ?? '<name>'}.type = "firstParty"，或设 CLAUDE_CODE_API_PROVIDER=firstParty。`,
+    );
 }
 
 export function initAdapters(): void {

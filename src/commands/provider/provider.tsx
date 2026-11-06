@@ -5,11 +5,12 @@ import { useSetAppState } from '../../state/AppState.js'
 import { getSettingsForSource, getInitialSettings } from '../../utils/settings/settings.js'
 import { logEvent } from '../../services/analytics/index.js'
 import type { ProviderConfig } from '../../utils/settings/types.js'
-import { getCurrentAdapter, initAdapters } from '../../services/api/protocol/registry.js'
+import { getCurrentAdapter, getCurrentProtocolResolution, initAdapters } from '../../services/api/protocol/registry.js'
 import type { ProtocolFeature } from '../../services/api/protocol/adapter.js'
 import { activateProvider, getActiveProviderName } from './providerActivation.js'
 import {
   isProviderTypeValid,
+  resolveProtocolWithSource,
   VALID_PROVIDER_TYPES,
   type ResolvableProviderType,
 } from './resolve.js'
@@ -62,7 +63,15 @@ function ProviderSwitch({
       const adapter = getCurrentAdapter()
       const features: ProtocolFeature[] = ['thinking', 'cache_control', 'tool_search', 'streaming', 'image_input', 'parallel_tool_use']
       const supportedFeatures = features.filter(f => adapter.supports(f)).join(', ')
-      protocolInfo = `\n  protocol: ${adapter.protocolType}\n  features: ${supportedFeatures}`
+      const resolution = getCurrentProtocolResolution()
+      const inferred =
+        resolution.source === 'host' ? '（由 base_url host 推断，配置未声明 type）' : ''
+      protocolInfo = `\n  protocol: ${adapter.protocolType}${inferred}\n  features: ${supportedFeatures}`
+
+      // 协议是猜出来的 → 提示可能的协议错配（Anthropic 格式网关会被误翻成 Chat Completions）
+      if (resolution.source === 'host') {
+        protocolInfo += `\n\n注意: 该 provider 未声明 type，协议是按 base_url host 推断的。若端点是 Anthropic Messages 格式（LiteLLM / anthropic-compatible 代理等），请配置 type: "firstParty"，否则请求会 404。`
+      }
 
       // 非 Anthropic 路径提示能力差异
       if (adapter.protocolType !== 'anthropic' && !provider.suppressProviderWarnings) {
@@ -108,7 +117,15 @@ function ProviderList({
           (process.env.ANTHROPIC_BASE_URL || '') === (env.ANTHROPIC_BASE_URL || ''))
       const marker = isActive ? chalk.green(' (active)') : ''
       const desc = config.description ? ` — ${config.description}` : ''
-      const typeInfo = config.type ? `, type: ${config.type}` : ''
+      const typeInfo = config.type
+        ? `, type: ${config.type}`
+        : (() => {
+            // 未声明 type：把「会被推断成什么」直接展示出来，避免用户以为走的是 anthropic
+            const inferred = resolveProtocolWithSource(undefined, env.ANTHROPIC_BASE_URL)
+            return inferred.source === 'host'
+              ? `, type: (未声明 → ${inferred.protocol}，按 host 推断)`
+              : `, type: (未声明 → ${inferred.protocol})`
+          })()
       lines.push(
         `  ${chalk.bold(name)}${marker}${desc}\n` +
           `    model: ${config.model || 'N/A'}\n` +
@@ -121,8 +138,11 @@ function ProviderList({
       const adapter = getCurrentAdapter()
       const features: ProtocolFeature[] = ['thinking', 'cache_control', 'tool_search', 'streaming', 'image_input', 'parallel_tool_use']
       const supportedFeatures = features.filter(f => adapter.supports(f)).join(', ')
+      const resolution = getCurrentProtocolResolution()
+      const inferred =
+        resolution.source === 'host' ? '（由 base_url host 推断）' : ''
       lines.push('')
-      lines.push(`Current protocol: ${currentProtocol}`)
+      lines.push(`Current protocol: ${currentProtocol}${inferred}`)
       lines.push(`Features: ${supportedFeatures}`)
     } catch {
       lines.push('')

@@ -348,7 +348,10 @@ export function normalizeContextLengthMessage(
  * （401→AuthenticationError / 404→NotFoundError / 429→RateLimitError / 5xx→InternalServerError），
  * 本函数只负责返回正确的 status + envelope，不实例化错误类。
  */
-function toAnthropicErrorResponse(err: unknown): Response {
+function toAnthropicErrorResponse(
+  err: unknown,
+  opts: { hostInferredProtocol?: boolean } = {},
+): Response {
   const status =
     err &&
     typeof err === 'object' &&
@@ -356,7 +359,11 @@ function toAnthropicErrorResponse(err: unknown): Response {
     typeof (err as { status?: unknown }).status === 'number'
       ? (err as { status: number }).status
       : 500
-  const message = normalizeContextLengthMessage(
+  // 404 + 协议是 host 启发式猜出来的 → 最可能的原因是「端点其实是 Anthropic
+  // Messages 格式，被当成 Chat Completions 发过去」。报错本身给出下一步动作，
+  // 而不是让用户对着一条 404 自行猜测（#8 衍生的可诊断性改造）。
+  // #3：上下文超长文案归一化（errors.ts 只认 "prompt is too long: N tokens > M"）
+  const normalizedMessage = normalizeContextLengthMessage(
     err instanceof Error ? err.message : String(err),
     {
       status,
@@ -366,6 +373,14 @@ function toAnthropicErrorResponse(err: unknown): Response {
           : undefined,
     },
   )
+
+  const message =
+    status === 404 && opts.hostInferredProtocol
+      ? `${normalizedMessage} · 当前协议由 base_url host 自动推断为 openai-compatible（配置未声明 type）。` +
+        `若该端点是 Anthropic Messages 格式（LiteLLM / anthropic-compatible 代理等），` +
+        `请在 settings.json 配置 providers.<name>.type = "firstParty"。`
+      : normalizedMessage
+
   const type =
     status === 401
       ? 'authentication_error'
@@ -393,6 +408,13 @@ export interface OpenAIFetchAdapterOptions {
   fetchOverride?: typeof fetch
   /** 测试注入；缺省取当前激活适配器（getCurrentAdapter） */
   adapter?: ProtocolAdapter
+  /**
+   * 当前协议是由 base_url host 启发式推断出来的（配置既未声明 type，也没设
+   * CLAUDE_CODE_API_PROVIDER）。开启后 404 错误会追加可操作提示：Anthropic
+   * Messages 格式的网关被误翻成 Chat Completions 时正是 404，而旧行为只有一条
+   * 原始 404，用户无从判断是协议错还是模型名错。
+   */
+  hostInferredProtocol?: boolean
 }
 
 /**
@@ -404,7 +426,7 @@ export interface OpenAIFetchAdapterOptions {
 export function createOpenAIFetchAdapter(
   options: OpenAIFetchAdapterOptions = {},
 ): typeof fetch {
-  const { fetchOverride, adapter: explicitAdapter } = options
+  const { fetchOverride, adapter: explicitAdapter, hostInferredProtocol = false } = options
   const inner = fetchOverride ?? globalThis.fetch
 
   const shim = async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -466,11 +488,12 @@ export function createOpenAIFetchAdapter(
           first = await iterator.next()
         } catch (err) {
           if (signal?.aborted) throw err
-          return toAnthropicErrorResponse(err)
+          return toAnthropicErrorResponse(err, { hostInferredProtocol })
         }
         if (first.done) {
           return toAnthropicErrorResponse(
             new Error('Empty stream from OpenAI-compatible provider'),
+            { hostInferredProtocol },
           )
         }
         const sdkEvents = prependAsyncIterable(iterator, first.value)
@@ -498,7 +521,7 @@ export function createOpenAIFetchAdapter(
     } catch (err) {
       // 用户中止：让错误传播（SDK 的 fetch abort → APIUserAbortError），不转成错误 status
       if (signal?.aborted) throw err
-      return toAnthropicErrorResponse(err)
+      return toAnthropicErrorResponse(err, { hostInferredProtocol })
     }
   }
 

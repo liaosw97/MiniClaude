@@ -5,6 +5,7 @@ import {
     initAdapters,
     adapterRegistry,
     resolveActiveProviderEnv,
+    getCurrentProtocolResolution,
 } from 'src/services/api/protocol/registry';
 import { AdapterNotFoundError } from 'src/services/api/protocol/errors';
 import { OpenAICompatibleAdapter } from 'src/services/api/protocol/openai-adapter';
@@ -155,6 +156,73 @@ describe('getCurrentAdapter', () => {
             if (savedBaseUrl === undefined) delete process.env.ANTHROPIC_BASE_URL;
             else process.env.ANTHROPIC_BASE_URL = savedBaseUrl;
         }
+    });
+});
+
+describe('协议判定来源与 host 推断告警（#8 衍生）', () => {
+    const savedBaseUrl = process.env.ANTHROPIC_BASE_URL;
+
+    afterEach(() => {
+        if (savedBaseUrl === undefined) delete process.env.ANTHROPIC_BASE_URL;
+        else process.env.ANTHROPIC_BASE_URL = savedBaseUrl;
+        delete process.env.CLAUDE_CODE_API_PROVIDER;
+        vi.restoreAllMocks();
+    });
+
+    it('显式声明 type → source: type，且不告警', () => {
+        process.env.ANTHROPIC_BASE_URL = 'https://gw-declared.example.com';
+        vi.mocked(getInitialSettings).mockReturnValue({
+            activeProvider: 'gw',
+            providers: {
+                gw: {
+                    type: 'firstParty',
+                    env: { ANTHROPIC_BASE_URL: 'https://gw-declared.example.com' },
+                },
+            },
+        } as never);
+        adapterRegistry.reset();
+        initAdapters();
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        expect(getCurrentProtocolResolution()).toEqual({
+            protocol: 'anthropic',
+            source: 'type',
+        });
+        expect(
+            warnSpy.mock.calls.filter(c => String(c[0]).includes('未声明 type')),
+        ).toHaveLength(0);
+    });
+
+    it('未声明 type + 非官方 host → source: host，且只告警一次（含 firstParty 建议）', () => {
+        // 用唯一 baseUrl，避免与其它用例的告警去重键冲突
+        process.env.ANTHROPIC_BASE_URL = 'https://gw-inferred-warn.example.com';
+        vi.mocked(getInitialSettings).mockReturnValue({
+            activeProvider: 'gw',
+            providers: {
+                gw: {
+                    env: {
+                        ANTHROPIC_BASE_URL: 'https://gw-inferred-warn.example.com',
+                        ANTHROPIC_AUTH_TOKEN: 'sk-gw',
+                    },
+                },
+            },
+        } as never);
+        adapterRegistry.reset();
+        initAdapters();
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        expect(getCurrentProtocolResolution()).toEqual({
+            protocol: 'openai-compatible',
+            source: 'host',
+        });
+        // 重复判定不重复告警（getCurrentAdapter 有 50+ 调用点）
+        getCurrentProtocolResolution();
+        getCurrentProtocolResolution();
+
+        const hits = warnSpy.mock.calls.filter(c =>
+            String(c[0]).includes('未声明 type'),
+        );
+        expect(hits).toHaveLength(1);
+        expect(String(hits[0][0])).toContain('type = "firstParty"');
     });
 });
 

@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import {
   resolveProtocolType,
+  resolveProtocolWithSource,
   isAllowedAnthropicHost,
   isProviderTypeValid,
   VALID_PROVIDER_TYPES,
@@ -139,5 +140,65 @@ describe('VALID_PROVIDER_TYPES / isProviderTypeValid', () => {
     expect(isProviderTypeValid('foo')).toBe(false)
     expect(isProviderTypeValid(undefined)).toBe(false)
     expect(isProviderTypeValid('first-party')).toBe(false)
+  })
+})
+describe('resolveProtocolWithSource（协议判定来源）', () => {
+  beforeEach(() => {
+    delete process.env.CLAUDE_CODE_API_PROVIDER
+  })
+
+  afterEach(() => {
+    delete process.env.CLAUDE_CODE_API_PROVIDER
+  })
+
+  it('显式 type → source: type（host 检测不参与）', () => {
+    expect(resolveProtocolWithSource('firstParty')).toEqual({
+      protocol: 'anthropic',
+      source: 'type',
+    })
+    // 显式 firstParty + 非官方 host：仍是 type 来源、仍是 anthropic
+    expect(resolveProtocolWithSource('firstParty', 'https://gw.example.com')).toEqual({
+      protocol: 'anthropic',
+      source: 'type',
+    })
+    expect(resolveProtocolWithSource('openai-compatible')).toEqual({
+      protocol: 'openai-compatible',
+      source: 'type',
+    })
+  })
+
+  it('CLAUDE_CODE_API_PROVIDER → source: env', () => {
+    process.env.CLAUDE_CODE_API_PROVIDER = 'openai-compatible'
+    expect(resolveProtocolWithSource('auto')).toEqual({
+      protocol: 'openai-compatible',
+      source: 'env',
+    })
+    process.env.CLAUDE_CODE_API_PROVIDER = 'firstParty'
+    expect(resolveProtocolWithSource(undefined, 'https://gw.example.com')).toEqual({
+      protocol: 'anthropic',
+      source: 'env',
+    })
+  })
+
+  it('非官方 host → source: host（"猜"出来的协议）', () => {
+    expect(resolveProtocolWithSource(undefined, 'https://gw.example.com')).toEqual({
+      protocol: 'openai-compatible',
+      source: 'host',
+    })
+    expect(resolveProtocolWithSource('auto', 'https://api.deepseek.com/v1')).toEqual({
+      protocol: 'openai-compatible',
+      source: 'host',
+    })
+  })
+
+  it('官方 host / 无 baseUrl → source: default', () => {
+    expect(resolveProtocolWithSource(undefined, 'https://api.anthropic.com')).toEqual({
+      protocol: 'anthropic',
+      source: 'default',
+    })
+    expect(resolveProtocolWithSource(undefined)).toEqual({
+      protocol: 'anthropic',
+      source: 'default',
+    })
   })
 })

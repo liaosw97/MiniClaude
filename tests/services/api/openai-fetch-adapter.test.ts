@@ -1071,3 +1071,44 @@ describe('#3 归一化幂等性', () => {
     expect(normalizeContextLengthMessage(withoutNumbers, { status: 400 })).toBe(withoutNumbers)
   })
 })
+
+// ---------------------------------------------------------------------------
+// #8 衍生：404 时的协议错配提示（仅当协议由 host 启发式推断）
+// ---------------------------------------------------------------------------
+
+describe('#8 衍生：404 协议错配提示', () => {
+  async function call404(hostInferredProtocol: boolean) {
+    const mock = await startMockServer(() => ({
+      status: 404,
+      body: JSON.stringify({ error: { message: 'Not Found', type: 'invalid_request_error' } }),
+    }))
+    servers.push(mock)
+    const adapter = new OpenAICompatibleAdapter({
+      baseURL: `${mock.url}/v1`,
+      apiKey: 'test-key',
+    })
+    const shim = createOpenAIFetchAdapter({ adapter, hostInferredProtocol })
+    const resp = await shim(
+      new Request('http://placeholder/v1/messages', {
+        method: 'POST',
+        body: anthropicStreamBody({ stream: false }),
+      }),
+    )
+    return { resp, parsed: JSON.parse(await resp.text()) }
+  }
+
+  it('协议由 host 推断 + 上游 404 → 错误里带 type:"firstParty" 的可操作建议', async () => {
+    const { resp, parsed } = await call404(true)
+    expect(resp.status).toBe(404)
+    expect(parsed.error.type).toBe('not_found_error')
+    expect(parsed.error.message).toContain('Not Found')
+    expect(parsed.error.message).toContain('type = "firstParty"')
+    expect(parsed.error.message).toContain('Anthropic Messages 格式')
+  })
+
+  it('显式声明 type（未开启）→ 不追加提示，保持原始 404', async () => {
+    const { resp, parsed } = await call404(false)
+    expect(resp.status).toBe(404)
+    expect(parsed.error.message).not.toContain('firstParty')
+  })
+})

@@ -19,7 +19,7 @@ import {
   getAPIProvider,
   isFirstPartyAnthropicBaseUrl,
 } from 'src/utils/model/providers.js'
-import { getCurrentAdapter } from './protocol/registry.js'
+import { getCurrentAdapter, getCurrentProtocolResolution } from './protocol/registry.js'
 import { createOpenAIFetchAdapter } from './openai-fetch-adapter.js'
 import { getProxyFetchOptions } from 'src/utils/proxy.js'
 import {
@@ -110,6 +110,9 @@ export async function getAnthropicClient({
     getCurrentAdapter().protocolType !== 'anthropic'
       ? createOpenAIFetchAdapter({
           fetchOverride: (fetchOverride ?? undefined) as typeof fetch,
+          // 协议是 host 启发式「猜」出来的（配置未声明 type）→ 404 时在错误里追加
+          // 「可能是 Anthropic 格式网关」的可操作提示，不再让用户对一条 404 猜谜。
+          hostInferredProtocol: getCurrentProtocolResolution().source === 'host',
         })
       : buildFetch(fetchOverride, source)
 
