@@ -2,7 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { OpenAICompatibleAdapter } from 'src/services/api/protocol/openai-adapter'
-import { createOpenAIFetchAdapter } from 'src/services/api/openai-fetch-adapter'
+import {
+  createOpenAIFetchAdapter,
+  normalizeContextLengthMessage,
+} from 'src/services/api/openai-fetch-adapter'
+import { parsePromptTooLongTokenCounts } from 'src/services/api/errors'
 
 // ---------------------------------------------------------------------------
 // 本地 mock OpenAI 服务（/v1/chat/completions）
@@ -875,5 +879,195 @@ describe('openai-fetch-adapter', () => {
     expect(streamCalls).toBe(1)
     expect(nonStreamingCalls).toBe(0)
     expect(inner).toHaveBeenCalledTimes(1)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// #9 剩余小项：中止信号兜底
+// ---------------------------------------------------------------------------
+
+describe('#9 中止信号兜底', () => {
+  it('input 为 Request 且未传 init → 沿用 Request.signal 传给适配器', async () => {
+    const seen: Array<AbortSignal | undefined> = []
+    const fakeAdapter = {
+      protocolType: 'openai-compatible',
+      providerName: 'fake',
+      supports: () => true,
+      async *sendStream(request: { signal?: AbortSignal }) {
+        seen.push(request.signal)
+        yield { type: 'message_start', id: 'msg_1', model: 'deepseek-chat' }
+        yield { type: 'message_delta', stopReason: 'end_turn' }
+      },
+      sendNonStreaming: async () => {
+        throw new Error('unused')
+      },
+      getDefaultModel: () => '',
+      getDefaultCapabilities: () => ({ contextWindow: 1, maxOutputTokens: 1 }),
+    }
+    const shim = createOpenAIFetchAdapter({ adapter: fakeAdapter as never })
+    const controller = new AbortController()
+    const request = new Request('http://placeholder/v1/messages', {
+      method: 'POST',
+      body: anthropicStreamBody(),
+      signal: controller.signal,
+    })
+
+    const resp = await shim(request)
+    expect(resp.status).toBe(200)
+    await resp.text()
+    expect(seen).toHaveLength(1)
+    // Request 会派生一个新的 AbortSignal，不保证与 controller.signal 同一对象；
+    // 断言“确实传了 signal”且该 signal 随 controller 中止即可（改前为 undefined）。
+    expect(seen[0]).toBeInstanceOf(AbortSignal)
+    expect(seen[0]?.aborted).toBe(false)
+    controller.abort()
+    expect(seen[0]?.aborted).toBe(true)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// #3 上下文超长错误归一化（errors.ts 只认 "prompt is too long: N tokens > M"）
+// ---------------------------------------------------------------------------
+
+describe('#3 上下文超长错误归一化', () => {
+  const deepseekAdapter = (url: string) =>
+    new OpenAICompatibleAdapter({ baseURL: `${url}/v1`, apiKey: 'test-key' })
+
+  async function callNonStreaming(status: number, body: unknown) {
+    const mock = await startMockServer(() => ({
+      status,
+      body: JSON.stringify(body),
+    }))
+    servers.push(mock)
+    const shim = createOpenAIFetchAdapter({ adapter: deepseekAdapter(mock.url) })
+    const resp = await shim(
+      new Request('http://placeholder/v1/messages', {
+        method: 'POST',
+        body: anthropicStreamBody({ stream: false }),
+      }),
+    )
+    return { resp, text: await resp.text() }
+  }
+
+  it('OpenAI/Azure 文案 → 归一化后可被 errors.ts 解析出两个数字', async () => {
+    const { resp, text } = await callNonStreaming(400, {
+      error: {
+        message:
+          "This model's maximum context length is 8192 tokens. However, your messages resulted in 9000 tokens. Please reduce the length of the messages.",
+        type: 'invalid_request_error',
+        code: 'context_length_exceeded',
+      },
+    })
+    expect(resp.status).toBe(400)
+    const parsed = JSON.parse(text)
+    expect(parsed.error.message).toContain('prompt is too long: 9000 tokens > 8192 tokens')
+    // 原文保留，便于排障
+    expect(parsed.error.message).toContain("maximum context length is 8192 tokens")
+    expect(parsePromptTooLongTokenCounts(parsed.error.message)).toEqual({
+      actualTokens: 9000,
+      limitTokens: 8192,
+    })
+  })
+
+  it('DeepSeek 提示词超长（messages > limit）→ 取 messages 数作为 actual', async () => {
+    const { text } = await callNonStreaming(400, {
+      error: {
+        message:
+          "This model's maximum context length is 65536 tokens. However, you requested 70000 tokens (70000 in the messages, 0 in the completion).",
+        type: 'invalid_request_error',
+        code: 'invalid_request_error',
+      },
+    })
+    const parsed = JSON.parse(text)
+    expect(parsePromptTooLongTokenCounts(parsed.error.message)).toEqual({
+      actualTokens: 70000,
+      limitTokens: 65536,
+    })
+  })
+
+  it('DeepSeek 仅 max_tokens 超限（messages ≤ limit）→ 不改写，避免误触发压缩', async () => {
+    const { text } = await callNonStreaming(400, {
+      error: {
+        message:
+          "This model's maximum context length is 65536 tokens. However, you requested 70000 tokens (2000 in the messages, 68000 in the completion). Please reduce the length of the messages or completion.",
+        type: 'invalid_request_error',
+        code: 'invalid_request_error',
+      },
+    })
+    const parsed = JSON.parse(text)
+    expect(parsed.error.message).not.toContain('prompt is too long')
+  })
+
+  it('Qwen/DashScope 文案（无实际值）→ PTL 成立但 gap 不可解析（降级逐组压缩）', async () => {
+    const { text } = await callNonStreaming(400, {
+      error: {
+        message: 'Range of input length should be [1, 30720]',
+        type: 'invalid_request_error',
+      },
+    })
+    const parsed = JSON.parse(text)
+    expect(parsed.error.message).toContain('prompt is too long: 30720 tokens maximum')
+    expect(parsePromptTooLongTokenCounts(parsed.error.message)).toEqual({
+      actualTokens: undefined,
+      limitTokens: undefined,
+    })
+  })
+
+  it('429/5xx 即使文案含 context length 也不改写（status 守门）', async () => {
+    const { text } = await callNonStreaming(503, {
+      error: {
+        message: "This model's maximum context length is 8192 tokens.",
+        type: 'server_error',
+      },
+    })
+    expect(JSON.parse(text).error.message).not.toContain('prompt is too long')
+  })
+
+  it('流式中途错误（200 之后 event: error）同样归一化', async () => {
+    const fakeAdapter = {
+      protocolType: 'openai-compatible',
+      providerName: 'fake',
+      supports: () => true,
+      async *sendStream() {
+        yield { type: 'message_start', id: 'msg_1', model: 'deepseek-chat' }
+        throw new Error(
+          "This model's maximum context length is 8192 tokens. However, your messages resulted in 9000 tokens.",
+        )
+      },
+      sendNonStreaming: async () => {
+        throw new Error('unused')
+      },
+      getDefaultModel: () => '',
+      getDefaultCapabilities: () => ({ contextWindow: 1, maxOutputTokens: 1 }),
+    }
+    const shim = createOpenAIFetchAdapter({ adapter: fakeAdapter as never })
+    const resp = await shim(
+      new Request('http://placeholder/v1/messages', {
+        method: 'POST',
+        body: anthropicStreamBody(),
+      }),
+    )
+    expect(resp.status).toBe(200)
+    const text = await resp.text()
+    expect(text).toContain('event: error')
+    // SSE data 是 JSON 字符串，message 里的数字解析需先解出 payload
+    const dataLine = text
+      .split('\n')
+      .find(l => l.startsWith('data: ') && l.includes('"error"'))!
+    const payload = JSON.parse(dataLine.slice('data: '.length))
+    expect(parsePromptTooLongTokenCounts(payload.error.message)).toEqual({
+      actualTokens: 9000,
+      limitTokens: 8192,
+    })
+  })
+})
+
+describe('#3 归一化幂等性', () => {
+  it('已归一化文案不再重复包装（带数字与不带数字两种形态）', () => {
+    const withNumbers = 'prompt is too long: 9000 tokens > 8192 tokens'
+    expect(normalizeContextLengthMessage(withNumbers, { status: 400 })).toBe(withNumbers)
+
+    const withoutNumbers = 'prompt is too long (upstream: token length exceeds model maximum)'
+    expect(normalizeContextLengthMessage(withoutNumbers, { status: 400 })).toBe(withoutNumbers)
   })
 })

@@ -150,7 +150,17 @@ function streamToAnthropicSSE(
         signal?.removeEventListener('abort', abort)
         // 用户中止：让 AbortError 自然传播（SDK 转 APIUserAbortError），不发 error SSE
         if (signal?.aborted) return
-        const message = err instanceof Error ? err.message : String(err)
+        // #3：流式中途错误不走 toAnthropicErrorResponse（响应已是 200），
+        // 这里单独归一化，否则 PTL 在流式路径下仍不触发压缩。
+        const message = normalizeContextLengthMessage(
+          err instanceof Error ? err.message : String(err),
+          {
+            code:
+              err && typeof err === 'object' && 'code' in err
+                ? (err as { code?: unknown }).code
+                : undefined,
+          },
+        )
         try {
           controller.enqueue(
             encoder.encode(
@@ -217,6 +227,122 @@ function nonStreamingToAnthropic(resp: UnifiedResponse): string {
 }
 
 /**
+ * 上下文超长错误文案归一化（#3）。
+ *
+ * errors.ts 的 prompt-too-long 分支只认两个特征：消息文本包含
+ * "prompt is too long"（大小写不敏感），且 parsePromptTooLongTokenCounts 的
+ * 正则能取到 `{actual} tokens > {limit}`。第三方 OpenAI 兼容端点文案各不相同，
+ * 不归一化则响应式压缩与 PTL 专用处理都不触发，用户只看到一条原始 400。
+ *
+ * 返回值保留原文（括号内），便于排障与日志检索；errors.ts 的正则取第一个匹配，
+ * 不受尾随原文影响。
+ */
+export interface ContextLengthInfo {
+  /** 请求实际提示词 token 数（拿不到则 undefined） */
+  actualTokens?: number
+  /** 模型上下文上限 */
+  limitTokens?: number
+}
+
+/**
+ * 已知厂商文案表（样本来源：OpenAI/Azure、DeepSeek、vLLM、Qwen/DashScope）。
+ * 新增厂商只加匹配器，不改调用点。
+ *
+ * 返回 `false` 表示「明确不是提示词超长」（如 max_tokens 超限），立即停止匹配——
+ * 否则会落到下方的无数字通用匹配器而被误判成 PTL。
+ */
+const CONTEXT_LENGTH_MATCHERS: Array<
+  (msg: string) => ContextLengthInfo | false | undefined
+> = [
+  // OpenAI / Azure / vLLM：「This model's maximum context length is 8192 tokens.
+  // However, your messages resulted in 9000 tokens.」→ N 即提示词长度。
+  msg => {
+    const limit = msg.match(/maximum context length is (\d+)\s*tokens?/i)
+    if (!limit) return undefined
+    const limitTokens = Number(limit[1])
+    const resulted = msg.match(/resulted in (\d+)\s*tokens?/i)
+    if (resulted) return { actualTokens: Number(resulted[1]), limitTokens }
+    // DeepSeek：「you requested N tokens (A in the messages, B in the completion)」
+    // A 才是提示词长度。A ≤ limit 说明是 completion/max_tokens 超限而不是提示词超长，
+    // 此时改写会误触发压缩（且压缩降不了 max_tokens，可能反复压缩），故返回 false。
+    const breakdown = msg.match(/\((\d+)\s*in the messages/i)
+    if (breakdown) {
+      const messagesTokens = Number(breakdown[1])
+      return messagesTokens > limitTokens
+        ? { actualTokens: messagesTokens, limitTokens }
+        : false
+    }
+    const requested = msg.match(/you requested (\d+)\s*tokens?/i)
+    if (requested) {
+      const total = Number(requested[1])
+      return total > limitTokens ? { actualTokens: total, limitTokens } : false
+    }
+    // 只有上限、没有实际值（部分网关）→ PTL 成立，gap 交给调用方降级处理
+    return { limitTokens }
+  },
+  // Qwen / DashScope：「Range of input length should be [1, 30720]」→ 只有上限
+  msg => {
+    const m = msg.match(/range of input length should be \[1,\s*(\d+)\]/i)
+    return m ? { limitTokens: Number(m[1]) } : undefined
+  },
+  // 无数字文案：Moonshot/Kimi（token length exceeds ... maximum context length）、
+  // Gemini 兼容层（input token count exceeds ...）、已归一化的 Anthropic 文案
+  msg =>
+    /prompt is too long|maximum context length|context length exceeded|token length exceeds|input token count exceeds|input is too long/i.test(
+      msg,
+    )
+      ? {}
+      : undefined,
+]
+
+/** 匹配上下文超长文案；`false` = 明确不是 PTL，undefined = 未命中 */
+export function matchContextLength(
+  message: string,
+): ContextLengthInfo | false | undefined {
+  for (const matcher of CONTEXT_LENGTH_MATCHERS) {
+    const info = matcher(message)
+    if (info !== undefined) return info
+  }
+  return undefined
+}
+
+/**
+ * 把厂商原始文案归一化为 errors.ts 可识别的 PTL 文案。
+ * @param opts.status 上游状态码；未知（流式中途错误）时按 4xx 处理
+ * @param opts.code   上游 error.code（OpenAI/Azure 的 'context_length_exceeded'）
+ */
+export function normalizeContextLengthMessage(
+  message: string,
+  opts: { status?: number; code?: unknown } = {},
+): string {
+  // 已归一化（Anthropic 直连 / 本函数二次处理）：不重复包装。
+  // 不只匹配带数字的形态："prompt is too long" 无数字（如 Moonshot 类文案归一化后）
+  // 再走一遍也会被通用匹配器重新包一层，故按前缀语义直接返回。
+  if (/prompt is too long/i.test(message)) return message
+  // 只处理请求侧错误（400/413/422）。5xx/429 文案里即使出现 context length
+  // 也不是 PTL，改写会误触发响应式压缩。status 未知时（流式 error 事件）放行，
+  // 由下方文案匹配器把关。
+  const status = opts.status
+  if (typeof status === 'number' && status !== 400 && status !== 413 && status !== 422) {
+    return message
+  }
+  const codeIsContextLength =
+    typeof opts.code === 'string' && /context_length_exceeded/i.test(opts.code)
+  const info = matchContextLength(message)
+  if (info === false) return message
+  if (!info && !codeIsContextLength) return message
+  const actual = info ? info.actualTokens : undefined
+  const limit = info ? info.limitTokens : undefined
+  const canonical =
+    actual !== undefined && limit !== undefined
+      ? `prompt is too long: ${actual} tokens > ${limit} tokens`
+      : limit !== undefined
+        ? `prompt is too long: ${limit} tokens maximum`
+        : 'prompt is too long'
+  return `${canonical} (upstream: ${message})`
+}
+
+/**
  * OpenAI APIError → Anthropic error envelope Response。
  * SDK 的 APIError.generate(status, ...) 依据 status 自动构造错误子类
  * （401→AuthenticationError / 404→NotFoundError / 429→RateLimitError / 5xx→InternalServerError），
@@ -230,7 +356,16 @@ function toAnthropicErrorResponse(err: unknown): Response {
     typeof (err as { status?: unknown }).status === 'number'
       ? (err as { status: number }).status
       : 500
-  const message = err instanceof Error ? err.message : String(err)
+  const message = normalizeContextLengthMessage(
+    err instanceof Error ? err.message : String(err),
+    {
+      status,
+      code:
+        err && typeof err === 'object' && 'code' in err
+          ? (err as { code?: unknown }).code
+          : undefined,
+    },
+  )
   const type =
     status === 401
       ? 'authentication_error'
@@ -293,6 +428,11 @@ export function createOpenAIFetchAdapter(
       return inner(input, init)
     }
 
+    // 中止信号兜底：SDK 0.80 的 fetchWithTimeout 总会传 controller.signal，但
+    // input 为 Request 且调用方未传 init 时只能从 Request 上取；不兜底则中止
+    // 不会传导到上游请求与 SSE 流（属对上游实现的隐式依赖）。
+    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+
     const adapter = explicitAdapter ?? getCurrentAdapter()
     // anthropic 协议（含 gemini/bedrock 未注册时的回退）不翻译
     if (adapter.protocolType === 'anthropic') {
@@ -306,7 +446,7 @@ export function createOpenAIFetchAdapter(
     } catch {
       body = {}
     }
-    const request = toAdapterInput(body, init?.signal)
+    const request = toAdapterInput(body, signal)
 
     // openai-compatible 协议：adapter 内部用 OpenAI SDK 自建 fetch，会绕过 fetchOverride
     // （trace 录制 / 代理）。用 withFetch 换底层 fetch 的独立实例，让真实请求经过 override。
@@ -325,7 +465,7 @@ export function createOpenAIFetchAdapter(
         try {
           first = await iterator.next()
         } catch (err) {
-          if (init?.signal?.aborted) throw err
+          if (signal?.aborted) throw err
           return toAnthropicErrorResponse(err)
         }
         if (first.done) {
@@ -335,7 +475,7 @@ export function createOpenAIFetchAdapter(
         }
         const sdkEvents = prependAsyncIterable(iterator, first.value)
         const requestId = `msg_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
-        return new Response(streamToAnthropicSSE(sdkEvents, init?.signal), {
+        return new Response(streamToAnthropicSSE(sdkEvents, signal), {
           status: 200,
           headers: {
             'content-type': 'text/event-stream',
@@ -357,7 +497,7 @@ export function createOpenAIFetchAdapter(
       })
     } catch (err) {
       // 用户中止：让错误传播（SDK 的 fetch abort → APIUserAbortError），不转成错误 status
-      if (init?.signal?.aborted) throw err
+      if (signal?.aborted) throw err
       return toAnthropicErrorResponse(err)
     }
   }

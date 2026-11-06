@@ -1,5 +1,6 @@
 // MiniClaude/src/services/api/protocol/openai-adapter.ts
 import OpenAI from 'openai'
+import { logForDebugging } from '../../../utils/debug.js'
 import {
   clampMaxOutputTokens,
   getProviderMaxOutputTokens,
@@ -64,10 +65,19 @@ const EFFORT_LEVELS = ['low', 'medium', 'high', 'max'] as const
 /** A1 兜底默认等级（OpenAI 官方默认） */
 const DEFAULT_REASONING_EFFORT = 'medium'
 
-/** A4 usage 缓存字段默认探测表（DeepSeek / OpenAI / 其他网关依次探测） */
+/**
+ * A4 usage 缓存字段默认探测表（DeepSeek / OpenAI / 其他网关依次探测）。
+ *
+ * creation 默认为空 —— DeepSeek 的 `prompt_cache_miss_tokens` 语义是「未命中缓存的
+ * 普通输入」，不是 Anthropic 的「缓存写入（1.25x 计费）」。仓库的 token 统计按
+ * input + cache_creation + cache_read 求和（utils/tokens.ts getTokenCountFromUsage、
+ * analyzeContext.ts 状态栏口径），把 miss 映射到 creation 会让总数超过 prompt_tokens
+ * （prompt=2000/hit=1500/miss=500 → 求和 2500）。确认网关真的上报「缓存写入」
+ * 语义时，用 usageCacheFields.creation 显式开启。
+ */
 const DEFAULT_USAGE_CACHE_FIELDS = {
   read: ['prompt_cache_hit_tokens', 'prompt_tokens_details.cached_tokens', 'cached_tokens'],
-  creation: ['prompt_cache_miss_tokens'],
+  creation: [] as string[],
 }
 
 /**
@@ -246,20 +256,21 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
     model: string,
   ): { cacheReadTokens?: number; cacheCreationTokens?: number } {
     const cfg = this.getModelConfig(model)
-    const fields =
-      cfg.usageCacheFields ??
-      this.config.usageCacheFields ??
-      DEFAULT_USAGE_CACHE_FIELDS
+    const fields = cfg.usageCacheFields ?? this.config.usageCacheFields
+    // 按 key 合并默认表：未声明的 key 沿用默认探测路径（此前整体替换，只写
+    // creation 会静默关掉 read 探测）；显式传空数组则关闭该 key 的探测。
+    const readPaths = fields?.read ?? DEFAULT_USAGE_CACHE_FIELDS.read
+    const creationPaths = fields?.creation ?? DEFAULT_USAGE_CACHE_FIELDS.creation
     let cacheReadTokens: number | undefined
     let cacheCreationTokens: number | undefined
-    for (const path of fields.read ?? []) {
+    for (const path of readPaths) {
       const v = this.getNested(usage, path)
       if (typeof v === 'number' && v > 0) {
         cacheReadTokens = v
         break
       }
     }
-    for (const path of fields.creation ?? []) {
+    for (const path of creationPaths) {
       const v = this.getNested(usage, path)
       if (typeof v === 'number' && v > 0) {
         cacheCreationTokens = v
@@ -279,13 +290,19 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
   ): Usage {
     if (!usage) return { inputTokens: 0, outputTokens: 0 }
     const raw = usage as unknown as Record<string, unknown>
-    // A5：Anthropic input_tokens 语义不含缓存命中——OpenAI prompt_tokens 包含
-    // cached_tokens（全部命中时 prompt_tokens == cached_tokens，UI 显示
-    // 「cache read == input」且输入统计虚高）。扣除缓存命中部分对齐 Anthropic 语义。
+    // A5：Anthropic input_tokens 语义不含缓存命中与缓存写入——OpenAI prompt_tokens
+    // 包含 cached_tokens（全部命中时 prompt_tokens == cached_tokens，UI 显示
+    // 「cache read == input」且输入统计虚高）。扣除缓存部分对齐 Anthropic 语义。
     const cache = this.extractCacheTokens(raw, model)
     return {
+      // input 语义 = prompt_tokens 中既非缓存命中、也非缓存写入的部分。两者都减，
+      // 保证 input + read + creation === prompt_tokens（仓库按三者求和，
+      // 只减 read 会在 creation 显式开启时重复计数）。creation 默认为空
+      // （见 DEFAULT_USAGE_CACHE_FIELDS），此时 input 即 DeepSeek 的 miss 数。
       inputTokens: Math.max(
-        (usage.prompt_tokens ?? 0) - (cache.cacheReadTokens ?? 0),
+        (usage.prompt_tokens ?? 0) -
+          (cache.cacheReadTokens ?? 0) -
+          (cache.cacheCreationTokens ?? 0),
         0,
       ),
       // 仅缺失才兑底（避免中途 usage-only chunk 缺 completion_tokens 时产出 0）
@@ -432,7 +449,15 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
           // （"An assistant message with 'tool_calls' must be followed by tool messages"）。
           const flushUser = () => {
             if (content.length === 0) return
-            messages.push({ role: 'user', content: [...content] })
+            // 单文本块降级为字符串：OpenAI 规范允许 content 为 string，而较老的 vLLM
+            // 模板与个别网关只接受字符串形态（数组会被 400 拒绝）。含 image_url 或
+            // 多块时仍用 parts 数组（多模态必须用数组）。
+            const only = content.length === 1 ? content[0] : undefined
+            if (only?.type === 'text') {
+              messages.push({ role: 'user', content: only.text })
+            } else {
+              messages.push({ role: 'user', content: [...content] })
+            }
             content.length = 0
           }
           for (const block of msg.content) {
@@ -775,7 +800,14 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
           ? (JSON.parse(fn.arguments) as Record<string, unknown>)
           : {}
       } catch {
-        input = { raw: fn.arguments }
+        // 与流式路径对齐：流式的 partial_json 解析失败由 normalizeContentFromAPI
+        // 回退为 {}（并打 tengu_tool_input_json_parse_fail）。此前非流式回退为
+        // { raw: ... } 会让模型拿到形状错误的参数（校验能通过，字段全不对）。
+        logForDebugging(
+          `openai-adapter: tool_use 参数 JSON 解析失败（model=${request.model}, tool=${fn.name}, len=${fn.arguments?.length ?? 0}）: ${(fn.arguments ?? '').slice(0, 200)}`,
+          { level: 'warn' },
+        )
+        input = {}
       }
       content.push({ type: 'tool_use', id: tc.id, name: fn.name, input })
     }
@@ -810,9 +842,10 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
             : 'claude-opus-4-6'
       if (this.config.modelMapping[claudeName]) return this.config.modelMapping[claudeName]
     }
-    // 供应商硬编码默认值仅作为最后兜底。优先使用 config.defaultModel，
-    // 避免非 DeepSeek 供应商（vLLM / Groq / Moonshot 等）拿到错误模型。
-    return this.config.defaultModel ?? 'deepseek-chat'
+    // 未配置 defaultModel 时返回空串（表示"未设置"），不再兜底 'deepseek-chat'：
+    // 非 DeepSeek 供应商（vLLM / Groq / Moonshot 等）拿到该模型名会被上游 404，
+    // 属于"看起来有值、实际更糟"的兜底。调用方须把空串当未配置处理。
+    return this.config.defaultModel ?? ''
   }
 
   getDefaultCapabilities(model?: string): { contextWindow: number; maxOutputTokens: number } {

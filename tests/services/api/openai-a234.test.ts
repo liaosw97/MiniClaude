@@ -303,7 +303,8 @@ describe('A2 图片输入（用例 11-13）', () => {
       stream: true,
     } as never)
     const userMsg = messages.find((m: { role: string }) => m.role === 'user')
-    expect(userMsg.content.some((p: { type: string }) => p.type === 'image_url')).toBe(false)
+    // 图片被丢弃后只剩单个文本块 → content 降级为字符串（不再是无意义的单元素数组）
+    expect(userMsg.content).toBe('hi')
   })
 
   it('模型级图片差异化：provider imageInput:true + override {model:{image_input:false}} → 该模型丢弃（用例 13）', () => {
@@ -735,7 +736,7 @@ describe('A3 结构化输出（用例 14-16）', () => {
 // ---------------------------------------------------------------------------
 
 describe('A4 usage 缓存统计（用例 17-20）', () => {
-  it('DeepSeek 字段 → message_delta 含 cache_read/cache_creation（用例 17）', async () => {
+  it('DeepSeek 字段 → cache_read 命中，miss 计为普通 input（不再映射 creation）（用例 17）', async () => {
     const mock = await startMockServer(() => ({
       status: 200,
       headers: { 'content-type': 'text/event-stream' },
@@ -768,7 +769,10 @@ describe('A4 usage 缓存统计（用例 17-20）', () => {
     )
     const text = await resp.text()
     expect(text).toContain('"cache_read_input_tokens":7')
-    expect(text).toContain('"cache_creation_input_tokens":3')
+    // #4 方案 2：prompt_cache_miss_tokens 是「未命中缓存的普通输入」，不是缓存写入。
+    // 映射到 creation 会让 input+read+creation 求和（10-7=3, +7, +3 = 13）超出 prompt_tokens。
+    expect(text).not.toContain('cache_creation_input_tokens')
+    expect(text).toContain('"input_tokens":3') // 10 - 7 命中 = 3 miss，作为 input
   })
 
   it('OpenAI 嵌套字段 prompt_tokens_details.cached_tokens → 提取成功（用例 18）', async () => {
@@ -913,11 +917,56 @@ describe('A4 usage 缓存统计（用例 17-20）', () => {
     expect(parsed.content[0]).toEqual({ type: 'thinking', thinking: 'thinking...', signature: '' })
     expect(parsed.content[1]).toEqual({ type: 'text', text: 'Answer' })
     expect(parsed.usage).toEqual({
-      // R1：input_tokens 不含缓存命中（10 − 6 cache hit = 4，对齐 Anthropic 语义）
+      // R1：input_tokens 不含缓存命中（10 − 6 cache hit = 4，对齐 Anthropic 语义）；
+      // #4 方案 2：miss=4 不再映射 creation，它就是这 4 个 input（求和 == prompt_tokens 10）
       input_tokens: 4,
       output_tokens: 4,
       cache_read_input_tokens: 6,
+    })
+  })
+
+  it('显式 usageCacheFields.creation 开启缓存写入统计：input 扣减后三者求和仍等于 prompt_tokens', async () => {
+    const mock = await startMockServer(() => ({
+      status: 200,
+      body: JSON.stringify({
+        id: 'chatcmpl-12',
+        object: 'chat.completion',
+        model: 'gateway-model',
+        choices: [
+          { index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' },
+        ],
+        usage: {
+          prompt_tokens: 10,
+          completion_tokens: 2,
+          prompt_cache_hit_tokens: 6,
+          prompt_cache_miss_tokens: 4,
+        },
+      }),
+    }))
+    servers.push(mock)
+
+    const adapter = new OpenAICompatibleAdapter({
+      baseURL: `${mock.url}/v1`,
+      apiKey: 'test-key',
+      // 确认网关的 miss 字段确实代表「缓存写入」时显式开启
+      usageCacheFields: { creation: ['prompt_cache_miss_tokens'] },
+    })
+    const shim = createOpenAIFetchAdapter({ adapter })
+
+    const resp = await shim(
+      new Request('http://placeholder/v1/messages', {
+        method: 'POST',
+        body: anthropicStreamBody({ stream: false }),
+      }),
+    )
+    const parsed = JSON.parse(await resp.text())
+    expect(parsed.usage).toEqual({
+      input_tokens: 0, // 10 − 6 read − 4 creation
+      output_tokens: 2,
+      cache_read_input_tokens: 6,
       cache_creation_input_tokens: 4,
     })
+    const { input_tokens, cache_read_input_tokens, cache_creation_input_tokens } = parsed.usage
+    expect(input_tokens + cache_read_input_tokens + cache_creation_input_tokens).toBe(10)
   })
 })
