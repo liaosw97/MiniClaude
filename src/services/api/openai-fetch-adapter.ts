@@ -422,6 +422,10 @@ export interface OpenAIFetchAdapterOptions {
  * 拦截 `pathname` 为 `/v1/messages` 的调用，当当前适配器协议为 openai-compatible 时
  * 翻译为 OpenAI Chat Completions；其余请求（含 `/v1/messages/count_tokens`）/
  * anthropic 协议透传原 fetch。
+ *
+ * 注：count_tokens 在这里仍然**不翻译**（透传）。openai-compatible 协议下没有该端点，
+ * 但 `tokenEstimation.countMessagesTokensWithAPI` 已对非 anthropic 协议短路为本地估算，
+ * 正常链路不会再发这个请求。若将来有直接调用 SDK countTokens 的新入口，需在那里另做处理。
  */
 export function createOpenAIFetchAdapter(
   options: OpenAIFetchAdapterOptions = {},

@@ -49,13 +49,21 @@ vi.mock('src/services/vcr.js', () => ({
   withTokenCountVCR: vi.fn((_messages: any, _tools: any, fn: any) => fn()),
 }))
 
+// 协议判定：默认 anthropic（走 API），单测里按需改成 openai-compatible
+vi.mock('src/services/api/protocol/registry.js', () => ({
+  getCurrentAdapter: vi.fn(() => ({ protocolType: 'anthropic' })),
+}))
+
 import {
+  countMessagesTokensWithAPI,
   roughTokenCountEstimation,
   bytesPerTokenForFileType,
   roughTokenCountEstimationForFileType,
   roughTokenCountEstimationForMessage,
   roughTokenCountEstimationForMessages,
 } from '../../src/services/tokenEstimation'
+import { getCurrentAdapter } from '../../src/services/api/protocol/registry'
+import { getAnthropicClient } from '../../src/services/api/client'
 
 describe('tokenEstimation', () => {
   describe('roughTokenCountEstimation', () => {
@@ -189,5 +197,106 @@ describe('tokenEstimation', () => {
       // "test" = 4/4 = 1, "response" = 8/4 = 2
       expect(roughTokenCountEstimationForMessages(messages)).toBe(3)
     })
+  })
+})
+
+// ---------------------------------------------------------------------------
+// #1：openai-compatible 协议无 count_tokens 端点 → 本地估算（不打失败请求）
+// ---------------------------------------------------------------------------
+
+describe('countMessagesTokensWithAPI 协议分流', () => {
+  beforeEach(() => {
+    vi.mocked(getCurrentAdapter).mockReturnValue({
+      protocolType: 'anthropic',
+    } as never)
+  })
+
+  it('anthropic 协议 → 调用 API 并返回 input_tokens', async () => {
+    const n = await countMessagesTokensWithAPI(
+      [{ role: 'user', content: 'hi' }],
+      [],
+    )
+    expect(n).toBe(100)
+    expect(vi.mocked(getAnthropicClient)).toHaveBeenCalled()
+  })
+
+  it('openai-compatible → 本地估算，不发任何请求', async () => {
+    vi.mocked(getCurrentAdapter).mockReturnValue({
+      protocolType: 'openai-compatible',
+    } as never)
+    vi.mocked(getAnthropicClient).mockClear()
+
+    const n = await countMessagesTokensWithAPI(
+      [{ role: 'user', content: 'hello world' }],
+      [],
+    )
+    expect(n).toBe(3) // 11 字符 / 4 → 3
+    expect(vi.mocked(getAnthropicClient)).not.toHaveBeenCalled()
+  })
+
+  it('openai-compatible：system/tools 计入（工具 schema 序列化后按长度估）', async () => {
+    vi.mocked(getCurrentAdapter).mockReturnValue({
+      protocolType: 'openai-compatible',
+    } as never)
+    const messages = [{ role: 'user' as const, content: 'hi' }]
+    const withoutTools = await countMessagesTokensWithAPI(messages, [])
+    const withTools = await countMessagesTokensWithAPI(messages, [
+      {
+        name: 'search',
+        description: 'Search the web',
+        input_schema: { type: 'object', properties: { q: { type: 'string' } } },
+      },
+    ] as never)
+    expect(withTools).toBeGreaterThan(withoutTools!)
+  })
+
+  it('openai-compatible：tool_use / tool_result / image 块计入估算', async () => {
+    vi.mocked(getCurrentAdapter).mockReturnValue({
+      protocolType: 'openai-compatible',
+    } as never)
+    const n = await countMessagesTokensWithAPI(
+      [
+        { role: 'user', content: [{ type: 'text', text: 'read it' }] },
+        {
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'toolu_1',
+              name: 'Read',
+              input: { file_path: '/tmp/a.txt' },
+            },
+          ],
+        },
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'toolu_1',
+              content: [{ type: 'text', text: 'file contents here' }],
+            },
+            {
+              type: 'image',
+              source: { type: 'base64', media_type: 'image/png', data: 'AAAA' },
+            },
+          ],
+        },
+      ] as never,
+      [],
+    )
+    // 文本 + tool_use(name+JSON) + tool_result 文本 + 图片固定 2000
+    expect(n).toBeGreaterThan(2000)
+  })
+
+  it('适配器不可用（异常）→ 回落到 API 路径', async () => {
+    vi.mocked(getCurrentAdapter).mockImplementation(() => {
+      throw new Error('registry unavailable')
+    })
+    const n = await countMessagesTokensWithAPI(
+      [{ role: 'user', content: 'hi' }],
+      [],
+    )
+    expect(n).toBe(100)
   })
 })

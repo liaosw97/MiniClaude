@@ -13,6 +13,7 @@ import { jsonStringify } from '../utils/slowOperations.js'
 import { isToolReferenceBlock } from '../utils/toolSearch.js'
 import { getAPIMetadata, getExtraBodyParams } from './api/claude.js'
 import { getAnthropicClient } from './api/client.js'
+import { getCurrentAdapter } from './api/protocol/registry.js'
 import { withTokenCountVCR } from './vcr.js'
 
 // Minimal values for token counting with thinking enabled
@@ -125,10 +126,57 @@ export async function countTokensWithAPI(
   return countMessagesTokensWithAPI([message], [])
 }
 
+/**
+ * 上游是否支持 Anthropic 的 `/v1/messages/count_tokens` 端点（仅 anthropic 协议支持）。
+ * openai-compatible 端点没有该路径：透传过去只会 404，再回退到本地估算。
+ */
+function supportsRemoteTokenCount(): boolean {
+  try {
+    return getCurrentAdapter().protocolType === 'anthropic'
+  } catch {
+    // 适配器不可用（极端启动路径）→ 走原路径，失败后由调用方回退
+    return true
+  }
+}
+
+/**
+ * 本地估算 API 消息的 token 数（openai-compatible 专用）。
+ *
+ * 口径与仓库其它本地估算一致（`roughTokenCountEstimationForContent`）：
+ * 文本 4 字符/token、图片/文档固定 2000、tool_use 计 name+input JSON。
+ * 工具定义按序列化后长度计入（与 API 侧将 schema 计入 input_tokens 的行为一致）。
+ */
+function roughTokenCountEstimationForAPIMessages(
+  messages: Anthropic.Beta.Messages.BetaMessageParam[],
+  tools: Anthropic.Beta.Messages.BetaToolUnion[],
+): number {
+  let total = 0
+  for (const message of messages) {
+    total += roughTokenCountEstimationForContent(
+      message.content as unknown as
+        | string
+        | Array<Anthropic.ContentBlock>
+        | Array<Anthropic.ContentBlockParam>
+        | undefined,
+    )
+  }
+  for (const tool of tools) {
+    total += roughTokenCountEstimation(jsonStringify(tool))
+  }
+  return total
+}
+
 export async function countMessagesTokensWithAPI(
   messages: Anthropic.Beta.Messages.BetaMessageParam[],
   tools: Anthropic.Beta.Messages.BetaToolUnion[],
 ): Promise<number | null> {
+  // openai-compatible 协议：上游没有 count_tokens 端点（请求会被透传 → 404）。
+  // 此前每次 `/context`、读大文件的估算都会打一次失败请求并 `logError`，再回退到
+  // 本地估算 —— 直接在本地算，省一次请求与错误日志噪音。
+  if (!supportsRemoteTokenCount()) {
+    return roughTokenCountEstimationForAPIMessages(messages, tools)
+  }
+
   return withTokenCountVCR(messages, tools, async () => {
     try {
       const model = getMainLoopModel()
