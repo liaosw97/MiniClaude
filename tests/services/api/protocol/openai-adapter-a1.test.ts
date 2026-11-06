@@ -76,15 +76,32 @@ describe('A1 supports 门控（用例 1）', () => {
 })
 
 describe('A1 请求体（用例 2）', () => {
-  it("effort='high' → reasoning_effort:'medium'（默认映射 high→medium）", () => {
+  it("effort='high' → reasoning_effort:'high'（#7：默认恒等映射，不再四档下移）", () => {
     const adapter = createAdapter({ thinkingMode: 'reasoning_effort' })
     const body = (adapter as any).buildRequestBody(
       baseRequest({ thinking: { type: 'enabled', budgetTokens: 2048 }, effort: 'high', temperature: 0.7 }),
       true,
     )
-    expect(body.reasoning_effort).toBe('medium')
+    expect(body.reasoning_effort).toBe('high')
     // 思考开启时省略 temperature（双保险）
     expect(body.temperature).toBeUndefined()
+  })
+
+  it('默认映射：low→low / medium→medium / max→high（max 收敛，不发 xhigh/max）', () => {
+    const adapter = createAdapter({ thinkingMode: 'reasoning_effort' })
+    const cases: Array<[string, string]> = [
+      ['low', 'low'],
+      ['medium', 'medium'],
+      ['high', 'high'],
+      ['max', 'high'],
+    ]
+    for (const [effort, expected] of cases) {
+      const body = (adapter as any).buildRequestBody(
+        baseRequest({ thinking: { type: 'enabled', budgetTokens: 2048 }, effort }),
+        true,
+      )
+      expect(body.reasoning_effort).toBe(expected)
+    }
   })
 
   it('无 effort + defaultReasoningEffort → 直接下发该 OpenAI 等级（不过映射）', () => {

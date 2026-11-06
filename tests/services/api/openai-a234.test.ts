@@ -121,7 +121,7 @@ describe('A1 shim 透传（用例 6）', () => {
 
     expect(mock.requests).toHaveLength(1)
     const sent = mock.requests[0].body as any
-    expect(sent.reasoning_effort).toBe('medium') // 默认映射 high → medium
+    expect(sent.reasoning_effort).toBe('high') // #7：默认恒等映射，effort=high → high（不再下移为 medium）
     expect(sent.max_tokens).toBe(1000)
     // reasoning_effort 模式思考开启 → 无 temperature
     expect(sent.temperature).toBeUndefined()

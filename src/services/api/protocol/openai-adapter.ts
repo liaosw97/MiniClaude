@@ -51,11 +51,20 @@ export interface OpenAIAdapterConfig {
   modelConfigs?: Record<string, Partial<OpenAIAdapterConfig>>
 }
 
-/** A1 默认 effort → reasoning_effort 映射（Claude 等级 → OpenAI 等级） */
+/**
+ * A1 默认 effort → reasoning_effort 映射（Claude 等级 → OpenAI 等级）。
+ *
+ * 恒等映射，`max` 收敛到 `high`。此前是四档整体下移一级
+ * （low→minimal / medium→low / high→medium / max→high），用户在 Claude 侧选
+ * `high` 实际只发 `medium`，属静默降质（#7）。`minimal` 一并去掉：SDK 类型允许
+ * 不等于端点支持，旧 vLLM / 部分兼容端点会因未知值 400。`max` 不直接发
+ * `xhigh`/`max` 也是同一理由（OpenAI 官方 o 系上限为 high），需要时用
+ * reasoningEffortMap 显式覆盖。
+ */
 const DEFAULT_REASONING_EFFORT_MAP: Record<string, string | null> = {
-  low: 'minimal',
-  medium: 'low',
-  high: 'medium',
+  low: 'low',
+  medium: 'medium',
+  high: 'high',
   max: 'high',
 }
 
