@@ -145,10 +145,18 @@ export async function toolToAPISchema(
   // call — name-only keying returned a stale schema (5.4% → 51% err rate, see
   // PR#25424). MCP tools also set inputJSONSchema but each has a stable schema,
   // so including it preserves their GB-flip cache stability.
-  const cacheKey =
+  // 缓存键除 name/schema 外还须包含「决定 base 字段的环境」：
+  // - strict 取决于 options.model（modelSupportsStructuredOutputs）
+  // - eager_input_streaming 取决于协议与 host（仅 direct api.anthropic.com）
+  // 否则 /provider 或 /model 切换后会复用上一家算出的字段：代理/Bedrock 收到
+  // eager_input_streaming 会 400（#10 同类：旧实体结果服务新请求）。
+  const schemaPart =
     'inputJSONSchema' in tool && tool.inputJSONSchema
       ? `${tool.name}:${jsonStringify(tool.inputJSONSchema)}`
       : tool.name
+  const cacheKey = `${schemaPart}|model=${options.model ?? ''}|proto=${
+    getCurrentAdapter().protocolType
+  }|1p=${isFirstPartyAnthropicBaseUrl() ? '1' : '0'}`
   const cache = getToolSchemaCache()
   let base = cache.get(cacheKey)
   if (!base) {

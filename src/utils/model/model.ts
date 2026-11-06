@@ -28,7 +28,7 @@ import type { PermissionMode } from '../permissions/PermissionMode.js'
 import { LIGHTNING_BOLT } from '../../constants/figures.js'
 import { isModelAllowed } from './modelAllowlist.js'
 import { type ModelAlias, isModelAlias } from './aliases.js'
-import { getActiveProviderTierModels, type ProviderTierModels } from './providerTierModels.js'
+import { getProviderTierModel } from './providerTierModels.js'
 import { capitalize } from '../stringUtils.js'
 
 export type ModelShortName = string
@@ -40,30 +40,10 @@ export function getSmallFastModel(): ModelName {
 }
 
 /**
- * provider 档位模型（`providers.<name>.defaultModels`）。
- *
- * 与 `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL` 一一对应，且**覆盖对应 env**：
- * 用户显式写在 provider 配置里的值优先于环境变量（见 docs/openai-provider-guide.md
- * 「模型档位映射」）。例外：`getSmallFastModel()` 里显式的 `ANTHROPIC_SMALL_FAST_MODEL`
- * 仍优先于 haiku 档（它语义上是「small/fast 专用模型」，比档位更具体）。
- *
- * 读取顺序：激活态（含 /provider -s 会话级切换）→ settings.activeProvider → undefined。
- * 两处都是小对象/缓存读取，不会在模型解析热路径上产生额外磁盘 IO。
+ * 档位模型解析统一走 `providerTierModels.getProviderTierModel()`：
+ * `defaultModels.<档位>` 覆盖 `ANTHROPIC_DEFAULT_<档位>_MODEL`，再回落内置 canonical 名。
+ * 例外：`getSmallFastModel()` 里显式的 `ANTHROPIC_SMALL_FAST_MODEL` 仍优先于 haiku 档。
  */
-function getProviderTierModel(tier: keyof ProviderTierModels): string | undefined {
-  const fromActivation = getActiveProviderTierModels()?.[tier]
-  if (fromActivation) return fromActivation
-  const settings = getSettings_DEPRECATED() as
-    | {
-        activeProvider?: string
-        providers?: Record<string, { defaultModels?: ProviderTierModels }>
-      }
-    | undefined
-  const name = settings?.activeProvider
-  if (!name) return undefined
-  return settings?.providers?.[name]?.defaultModels?.[tier] || undefined
-}
-
 export function isNonCustomOpusModel(model: ModelName): boolean {
   return (
     model === getModelStrings().opus40 ||

@@ -61,44 +61,56 @@ export const optimizedSystemPrompt = `你是一个专业的 AI 编程助手。
 type ModelProvider = 'mimo' | 'deepseek' | 'glm' | 'minimax' | 'claude' | 'unknown'
 
 let cachedProvider: ModelProvider | null = null
+/** 缓存对应的输入（baseUrl|model）；env 变了就必须失效 */
+let cachedProviderKey: string | null = null
 
 /**
  * 重置模型检测缓存（仅用于测试）
  */
 export function resetModelProviderCache(): void {
   cachedProvider = null
+  cachedProviderKey = null
 }
 
 export function detectModelProvider(): ModelProvider {
-  if (cachedProvider) return cachedProvider
-
   const baseUrl = (process.env.ANTHROPIC_BASE_URL || '').toLowerCase()
   const model = (process.env.ANTHROPIC_MODEL || '').toLowerCase()
+  const cacheKey = `${baseUrl}|${model}`
 
+  // 缓存按输入键控：`/provider` 切换（含 -s 会话级）会改 env。旧实现只缓存一次，
+  // 切换后仍返回上一家的 provider → context.ts 用错输出上限（deepseek 384000 /
+  // glm 131072）、系统提示补丁也错配（#10 同类：用旧实体的结果服务新请求）。
+  if (cachedProvider !== null && cachedProviderKey === cacheKey) {
+    return cachedProvider
+  }
+
+  let provider: ModelProvider
   // 优先检测模型名（代理场景下 URL 可能不包含模型信息）
   if (model.includes('mimo')) {
-    cachedProvider = 'mimo'
+    provider = 'mimo'
   } else if (model.includes('deepseek')) {
-    cachedProvider = 'deepseek'
+    provider = 'deepseek'
   } else if (model.includes('glm')) {
-    cachedProvider = 'glm'
+    provider = 'glm'
   } else if (model.includes('minimax')) {
-    cachedProvider = 'minimax'
+    provider = 'minimax'
   }
   // 回退到 URL 检测
   else if (baseUrl.includes('mimo')) {
-    cachedProvider = 'mimo'
+    provider = 'mimo'
   } else if (baseUrl.includes('deepseek')) {
-    cachedProvider = 'deepseek'
+    provider = 'deepseek'
   } else if (baseUrl.includes('glm')) {
-    cachedProvider = 'glm'
+    provider = 'glm'
   } else if (baseUrl.includes('minimax')) {
-    cachedProvider = 'minimax'
+    provider = 'minimax'
   } else {
-    cachedProvider = 'unknown'
+    provider = 'unknown'
   }
 
-  return cachedProvider
+  cachedProvider = provider
+  cachedProviderKey = cacheKey
+  return provider
 }
 
 // 模型补丁

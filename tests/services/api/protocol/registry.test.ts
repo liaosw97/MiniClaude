@@ -53,6 +53,26 @@ describe('AdapterRegistry', () => {
         registry.register(new MockAdapter());
         expect(registry.isInitialized()).toBe(false);
     });
+
+    it('getAdapter：具名 provider 未注册时不借用同协议其它 provider 的适配器（#10 同类）', () => {
+        const openaiA = {
+            protocolType: 'openai-compatible',
+            providerName: 'A',
+            supports: () => true,
+            sendStream: async function* () {},
+            sendNonStreaming: async () => ({}) as never,
+            getDefaultCapabilities: () => ({ contextWindow: 1, maxOutputTokens: 1 }),
+        } as never;
+        registry.register(openaiA, 'providerA');
+        registry.register(new MockAdapter()); // 共享 anthropic 回退
+
+        // 按名直达
+        expect(registry.getAdapter('providerA')).toBe(openaiA);
+        // 未知具名 provider：回退 anthropic，而不是 providerA 的 openai 适配器
+        expect(registry.getAdapter('unknown-provider').protocolType).toBe('anthropic');
+        // 协议类型字面量仍保留旧的「同协议第一个」语义
+        expect(registry.getAdapter('openai-compatible')).toBe(openaiA);
+    });
 });
 
 describe('getCurrentAdapter', () => {

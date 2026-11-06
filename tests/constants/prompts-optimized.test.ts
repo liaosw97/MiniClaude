@@ -100,13 +100,14 @@ describe('detectModelProvider', () => {
     expect(detectModelProvider()).toBe('unknown')
   })
 
-  it('should cache detection result', () => {
+  it('should invalidate cache when env changes（/provider 切换场景）', () => {
     process.env.ANTHROPIC_MODEL = 'mimo-v2.5-pro'
     const first = detectModelProvider()
     process.env.ANTHROPIC_MODEL = 'deepseek-v4-pro'
     const second = detectModelProvider()
     expect(first).toBe('mimo')
-    expect(second).toBe('mimo') // 缓存生效
+    // 旧实现只缓存一次 → 切换 provider 后仍返回上一家（输出上限/系统提示补丁错配）
+    expect(second).toBe('deepseek')
   })
 
   it('should detect deepseek by base URL', () => {

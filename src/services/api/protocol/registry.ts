@@ -32,15 +32,28 @@ export class AdapterRegistry {
         this.adapters.set(providerName ?? DEFAULT_ADAPTER_KEY, adapter);
     }
 
-    /** 按 providerName 或 ProtocolType 取适配器；均未命中返回共享 anthropic，仍无则抛错 */
+    /**
+     * 按 providerName 或 ProtocolType 取适配器；均未命中返回共享 anthropic，仍无则抛错。
+     *
+     * #10 同类加固：**只对协议类型字面量**（'anthropic' / 'openai-compatible' / …）
+     * 开放「同协议第一个」回退。具名 provider 未注册时不得借用同协议其它 provider 的
+     * 适配器——那会把请求发到别家的 baseURL / apiKey（#10 在 getInitializedAdapter 的
+     * 同款写法）。此方法目前只有测试在用，但保留无限制回退容易被误用，故收窄。
+     */
     getAdapter(providerName: string): ProtocolAdapter {
         const direct = this.adapters.get(providerName);
         if (direct) return direct;
-        // 兼容旧调用点：按协议类型查找（同协议第一个注册的）
-        const byType = [...this.adapters.values()].find(
-            a => a.protocolType === (providerName as ProtocolType),
-        );
-        if (byType) return byType;
+        const PROTOCOL_TYPES: readonly string[] = [
+            'anthropic',
+            'openai-compatible',
+            'gemini',
+            'bedrock',
+        ];
+        if (PROTOCOL_TYPES.includes(providerName)) {
+            // 兼容旧调用点：按协议类型查找（同协议第一个注册的）
+            const byType = this.getAdapterForType(providerName as ProtocolType);
+            if (byType) return byType;
+        }
         const fallback = this.adapters.get(DEFAULT_ADAPTER_KEY);
         if (fallback) return fallback;
         throw new AdapterNotFoundError(providerName as ProtocolType);

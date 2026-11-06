@@ -9,7 +9,6 @@ import {
   type CanonicalModelId,
   type ModelKey,
 } from './configs.js'
-import { getCurrentAdapter } from 'src/services/api/protocol/registry.js'
 import { type APIProvider } from './providers.js'
 
 /**
@@ -84,8 +83,17 @@ function initModelStrings(): void {
 export function getModelStrings(): ModelStrings {
   const ms = getModelStringsState()
   if (ms === null) {
+    // 首次调用：initModelStrings() 已把 state 设为 firstParty 内置名，直接用它。
+    //
+    // 此前这里会把 `getCurrentAdapter().protocolType` 强转成 APIProvider 再查
+    // ALL_MODEL_CONFIGS —— 但 ProtocolType 的 'anthropic' 不是 APIProvider 的键
+    // （配置表只有 firstParty），查出来全是 undefined（实测：首次调用
+    // `opus46 === undefined`），等于把 undefined 当模型名发出去。
+    // 供应商差异统一由 settings.modelOverrides 覆盖，与 provider 无关。
     initModelStrings()
-    return applyModelOverrides(getBuiltinModelStrings(getCurrentAdapter().protocolType as APIProvider))
+    return applyModelOverrides(
+      getModelStringsState() ?? getBuiltinModelStrings('firstParty'),
+    )
   }
   return applyModelOverrides(ms)
 }

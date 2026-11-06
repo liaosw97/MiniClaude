@@ -15,6 +15,8 @@
 // 启动时尚未激活过 provider（本模块为空）→ 由 model.ts 回落到
 // `settings.activeProvider` 对应条目的 defaultModels。
 
+import { getSettings_DEPRECATED } from '../settings/settings.js'
+
 export interface ProviderTierModels {
   sonnet?: string
   haiku?: string
@@ -22,19 +24,51 @@ export interface ProviderTierModels {
 }
 
 let activeTierModels: ProviderTierModels | undefined
+/** 激活次数：供依赖「当前 provider」的 memoize 缓存失效（比逐次读盘便宜） */
+let activationEpoch = 0
 
 /** 激活 provider 时写入（global 与 session 两条路径都要写） */
 export function setActiveProviderTierModels(
   models: ProviderTierModels | undefined,
 ): void {
   activeTierModels = models
+  activationEpoch++
 }
 
 export function getActiveProviderTierModels(): ProviderTierModels | undefined {
   return activeTierModels
 }
 
+/** 每次 provider 激活 +1；用于给依赖当前 provider 的缓存做键 */
+export function getProviderActivationEpoch(): number {
+  return activationEpoch
+}
+
 /** 仅供测试：重置模块级状态 */
 export function resetActiveProviderTierModelsForTestingOnly(): void {
   activeTierModels = undefined
+  activationEpoch = 0
+}
+
+/**
+ * 档位 → 模型名（`defaultModels.<档位>` 优先，覆盖 `ANTHROPIC_DEFAULT_*_MODEL`）。
+ * 读取顺序：激活态（含 /provider -s）→ settings.activeProvider → undefined。
+ *
+ * 与 `model.ts` 的 `getDefault{Sonnet,Haiku,Opus}Model()` 共用同一口径，
+ * 避免两处各写一套优先级（#10 同类：同一实体在不同模块解析出不同结果）。
+ */
+export function getProviderTierModel(
+  tier: keyof ProviderTierModels,
+): string | undefined {
+  const fromActivation = getActiveProviderTierModels()?.[tier]
+  if (fromActivation) return fromActivation
+  const settings = getSettings_DEPRECATED() as
+    | {
+        activeProvider?: string
+        providers?: Record<string, { defaultModels?: ProviderTierModels }>
+      }
+    | undefined
+  const name = settings?.activeProvider
+  if (!name) return undefined
+  return settings?.providers?.[name]?.defaultModels?.[tier] || undefined
 }

@@ -77,17 +77,30 @@ describe('detectModelProvider', () => {
     expect(() => detectModelProvider()).not.toThrow()
   })
 
-  it('应缓存首次检测结果', async () => {
+  it('env 变化时缓存失效（/provider 切换后不再返回上一家的 provider）', async () => {
     process.env.ANTHROPIC_BASE_URL = 'https://api.deepseek.com/v1'
+    process.env.ANTHROPIC_MODEL = ''
     const { detectModelProvider } = await import('src/constants/prompts-optimized')
     const first = detectModelProvider()
+    expect(first).toBe('deepseek')
 
-    // 修改环境变量
+    // 模拟 /provider 切换：env 变了，检测结果必须跟着变
     process.env.ANTHROPIC_BASE_URL = 'https://api.openai.com/v1'
     const second = detectModelProvider()
+    expect(second).toBe('unknown')
 
-    // 应返回缓存值
-    expect(first).toBe('deepseek')
-    expect(second).toBe('deepseek')
+    // 切回去也能正确重新识别
+    process.env.ANTHROPIC_BASE_URL = 'https://api.deepseek.com/v1'
+    expect(detectModelProvider()).toBe('deepseek')
+  })
+
+  it('相同输入命中缓存（不重复解析）', async () => {
+    process.env.ANTHROPIC_BASE_URL = 'https://api.deepseek.com/v1'
+    process.env.ANTHROPIC_MODEL = ''
+    const { detectModelProvider } = await import('src/constants/prompts-optimized')
+    expect(detectModelProvider()).toBe('deepseek')
+    // 只改大小写也会命中同一键（输入已 toLowerCase）
+    process.env.ANTHROPIC_BASE_URL = 'https://API.DeepSeek.com/v1'
+    expect(detectModelProvider()).toBe('deepseek')
   })
 })
