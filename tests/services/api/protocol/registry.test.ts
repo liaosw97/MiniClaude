@@ -255,6 +255,33 @@ describe('协议判定来源与 host 推断告警（#8 衍生）', () => {
             source: 'host',
         });
     });
+
+    it('type: "auto" + CLAUDE_CODE_API_PROVIDER=openai-compatible → 注册并命中 OpenAI 适配器（#8.2）', () => {
+        process.env.CLAUDE_CODE_API_PROVIDER = 'openai-compatible';
+        process.env.ANTHROPIC_BASE_URL = 'https://auto-gw.example.com';
+        vi.mocked(getInitialSettings).mockReturnValue({
+            activeProvider: 'autoGw',
+            providers: {
+                autoGw: {
+                    type: 'auto',
+                    env: {
+                        ANTHROPIC_BASE_URL: 'https://auto-gw.example.com',
+                        ANTHROPIC_AUTH_TOKEN: 'sk-auto',
+                    },
+                },
+            },
+        } as never);
+        adapterRegistry.reset();
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        initAdapters();
+
+        // auto 保留后仍能按 env 覆盖解析为 openai-compatible，且适配器已按名注册
+        expect(getCurrentProtocolResolution()).toEqual({
+            protocol: 'openai-compatible',
+            source: 'env',
+        });
+        expect(getCurrentAdapter().protocolType).toBe('openai-compatible');
+    });
 });
 
 describe('resolveActiveProviderEnv', () => {

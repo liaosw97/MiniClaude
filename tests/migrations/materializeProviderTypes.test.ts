@@ -72,7 +72,7 @@ describe('materializeProviderTypes（#8.1 迁移）', () => {
     expect(writtenProviders().noBaseUrl?.type).toBe('firstParty')
   })
 
-  it('type: auto → 按当前推断结果固化', () => {
+  it('显式 type: "auto" 不被固化（#8.2：保留跟随 CLAUDE_CODE_API_PROVIDER 的语义）', () => {
     mockGet.mockReturnValue(
       settingsWithProviders({
         autoGw: {
@@ -84,7 +84,28 @@ describe('materializeProviderTypes（#8.1 迁移）', () => {
 
     materializeProviderTypes()
 
-    expect(writtenProviders().autoGw?.type).toBe('openai-compatible')
+    // 没有任何 provider 需要固化 → 不写盘，auto 原样保留
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('混合场景：只固化缺失 type 的 provider，auto 保持原样', () => {
+    mockGet.mockReturnValue(
+      settingsWithProviders({
+        autoGw: {
+          type: 'auto',
+          env: { ANTHROPIC_BASE_URL: 'https://gw.example.com' },
+        },
+        legacy: {
+          env: { ANTHROPIC_BASE_URL: 'https://api.deepseek.com/v1' },
+        },
+      }),
+    )
+
+    materializeProviderTypes()
+
+    const written = writtenProviders()
+    expect(written.autoGw?.type).toBe('auto')
+    expect(written.legacy?.type).toBe('openai-compatible')
   })
 
   it('显式 type（含 firstParty / openai-compatible / gemini / bedrock）一律不动', () => {

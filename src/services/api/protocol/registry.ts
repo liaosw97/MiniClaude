@@ -246,7 +246,16 @@ export function initAdapters(): void {
             | undefined;
         if (providers) {
             for (const [providerName, config] of Object.entries(providers)) {
-                if (config.type === 'openai-compatible') {
+                // #8.2：按「解析后的协议」注册，而不是只看 type === 'openai-compatible'。
+                // 否则 `type: "auto"` + CLAUDE_CODE_API_PROVIDER=openai-compatible 会解析为
+                // openai-compatible 却没有注册适配器 → 回退 anthropic 并按错格式发送。
+                // 具名 provider 关闭 host 推断，与 getInitializedAdapter 同口径。
+                const resolvedProtocol = resolveProtocolWithSource(
+                    config.type as ResolvableProviderType | undefined,
+                    config.env?.ANTHROPIC_BASE_URL,
+                    { allowHostInference: false },
+                ).protocol;
+                if (resolvedProtocol === 'openai-compatible') {
                     const baseURL = config.env?.ANTHROPIC_BASE_URL;
                     // #20：apiKey 同时接受 ANTHROPIC_AUTH_TOKEN（旧）与 ANTHROPIC_API_KEY（SDK 惯例）
                     const apiKey =

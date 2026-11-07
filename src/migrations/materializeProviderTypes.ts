@@ -40,8 +40,10 @@ export function materializeProviderTypes(): void {
         nextProviders[name] = config
         continue
       }
-      // 显式声明（含 firstParty）不动；只有缺失或 'auto' 才固化
-      if (config.type && config.type !== 'auto') {
+      // 只处理**完全缺失 type** 的 provider。
+      // 显式 `type: 'auto'` 是用户「跟随 CLAUDE_CODE_API_PROVIDER」的声明，不能被固化：
+      // 固化后写回的显式 type 会反过来覆盖环境变量，破坏 auto 语义（#8.2）。
+      if (config.type) {
         nextProviders[name] = config
         continue
       }
