@@ -289,6 +289,24 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
     }
   }
 
+  private mergeUsage(previous: Usage | undefined, next: Usage): Usage {
+    if (!previous) return next
+    return {
+      inputTokens: next.inputTokens || previous.inputTokens,
+      outputTokens: next.outputTokens || previous.outputTokens,
+      ...(next.cacheReadTokens !== undefined
+        ? { cacheReadTokens: next.cacheReadTokens }
+        : previous.cacheReadTokens !== undefined
+          ? { cacheReadTokens: previous.cacheReadTokens }
+          : {}),
+      ...(next.cacheCreationTokens !== undefined
+        ? { cacheCreationTokens: next.cacheCreationTokens }
+        : previous.cacheCreationTokens !== undefined
+          ? { cacheCreationTokens: previous.cacheCreationTokens }
+          : {}),
+    }
+  }
+
   /** A4：OpenAI usage → Unified Usage（含缓存统计） */
   private toUsage(
     usage: OpenAI.Completions.CompletionUsage | undefined,
@@ -330,10 +348,11 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
     stream: T,
   ): OpenAI.Chat.ChatCompletionCreateParams & { stream: T } {
     const model = request.model
+    const wireModel = this.mapModel(model)
     const cfg = this.getModelConfig(model)
     const maxTokensParam = cfg.maxTokensParam ?? this.config.maxTokensParam ?? 'max_tokens'
     const body: OpenAI.Chat.ChatCompletionCreateParams = {
-      model: this.mapModel(model),
+      model: wireModel,
       messages: this.toOpenAIMessages(request),
       ...(request.tools.length > 0
         ? { tools: request.tools.map(t => this.toOpenAITool(t)) }
@@ -345,11 +364,11 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
     // 兜底夹取：上游（context.ts / retry / compact / forkedAgent）的 override 路径
     // 不受供应商上限约束，超限会被网关以 400 "max_tokens parameter is illegal" 拒绝。
     // 夹取按模型识别供应商上限（deepseek 384000 / GLM 131072），不做全局硬编码。
-    const providerLimit = getProviderMaxOutputTokens(model)
+    const providerLimit = getProviderMaxOutputTokens(wireModel)
     const maxTokens =
       providerLimit === undefined
         ? Math.max(1, Math.trunc(request.maxTokens || 0) || 1)
-        : clampMaxOutputTokens(request.maxTokens, 1, model)
+        : clampMaxOutputTokens(request.maxTokens, 1, wireModel)
     if (maxTokensParam === 'max_completion_tokens') {
       body.max_completion_tokens = maxTokens
     } else {
@@ -572,6 +591,7 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
     model = '',
     fallbackMessageId = '',
     closedToolCalls: Set<number> = new Set(),
+    finishState: { emitted: boolean; stopReason?: string } = { emitted: false },
   ): UnifiedStreamEvent[] {
     const events: UnifiedStreamEvent[] = []
     const delta = chunk.choices?.[0]?.delta
@@ -658,8 +678,14 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
             ? 'tool_use'
             : choice.finish_reason === 'stop'
               ? 'end_turn'
-              : null
-      events.push({ type: 'message_delta', stopReason })
+              : undefined
+      // 兼容端点可能重复下发 finish chunk。工具块关闭与消息结束分别去重；
+      // 这里只发一次 message_delta，避免下游重复统计同一轮 usage/成本。
+      if (!finishState.emitted) {
+        finishState.emitted = true
+        finishState.stopReason = stopReason
+        events.push({ type: 'message_delta', stopReason })
+      }
 
       if (stopReason === 'tool_use') {
         for (const [index, acc] of accumulators) {
@@ -713,6 +739,7 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
     const accumulators = new Map<number, ToolCallAcc>()
     // 已关闭的工具块 index（finish_reason 重复下发时防重复 content_block_stop）
     const closedToolCalls = new Set<number>()
+    const finishState: { emitted: boolean; stopReason?: string } = { emitted: false }
     // message_start 的回退 id：网关不下发 chunk.id 时保证事件仍可发出且稳定
     const fallbackMessageId = `chatcmpl_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
     // OpenAI 流式 usage 只在最后一个 chunk 附带：部分端点与 finish_reason 同 chunk，
@@ -720,12 +747,11 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
     // 独立暂存 usage 与最后 stopReason，流结束时若未随 message_delta 发出则补发。
     let lastUsage: Usage | undefined
     let lastStopReason: string | undefined
-    let usageEmitted = false
 
     for await (const chunk of stream) {
       if (chunk.usage) {
         // A4：usage 含缓存统计（prompt_cache_hit/miss_tokens → cacheRead/cacheCreation）
-        lastUsage = this.toUsage(chunk.usage, request.model)
+        lastUsage = this.mergeUsage(lastUsage, this.toUsage(chunk.usage, request.model))
       }
       const events = this.toUnifiedEvents(
         chunk,
@@ -733,26 +759,26 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
         request.model,
         fallbackMessageId,
         closedToolCalls,
+        finishState,
       )
       for (const event of events) {
         if (event.type === 'message_delta') {
           lastStopReason = event.stopReason
-          if (lastUsage) {
-            usageEmitted = true
-            yield { type: 'message_delta', stopReason: event.stopReason, usage: lastUsage }
-          } else {
-            yield event
-          }
+          // 结束 delta 延迟到流尾统一发出：后续 usage-only chunk 能合并进同一事件，
+          // 且工具块会先收到 content_block_stop。
         } else {
           yield event
         }
       }
     }
-    // 严格 OpenAI 协议：usage-only chunk（choices: []）不产生事件，在此补发。
-    // 必须携带最后已知 stopReason——claude.ts / SDK 对 message_delta 的
-    // stop_reason 是直接赋值，缺失或 null 会覆盖已发出的值。
-    if (lastUsage && !usageEmitted) {
-      yield { type: 'message_delta', stopReason: lastStopReason, usage: lastUsage }
+    // 统一只发一个最终 message_delta：覆盖重复 finish chunk、finish 后 usage-only
+    // chunk，以及无 finish_reason 但带 usage 的兼容端点。
+    if (finishState.emitted || lastUsage) {
+      yield {
+        type: 'message_delta',
+        stopReason: finishState.stopReason ?? lastStopReason,
+        ...(lastUsage ? { usage: lastUsage } : {}),
+      }
     }
   }
 

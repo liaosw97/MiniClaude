@@ -6,11 +6,10 @@ import { AdapterNotFoundError } from './errors';
 import { AnthropicAdapter } from './anthropic-adapter';
 import { OpenAICompatibleAdapter, type OpenAIAdapterConfig } from './openai-adapter';
 import { getInitialSettings } from '../../../utils/settings/settings.js';
-import { isProviderManagedEnvVar } from '../../../utils/managedEnvConstants.js';
 import { resolveProtocolWithSource } from '../../../commands/provider/resolve.js';
 import type { ResolvableProviderType } from '../../../commands/provider/resolve.js';
 import type { ProtocolResolution } from '../../../commands/provider/resolve.js';
-import { getSessionProvider } from '../../../commands/provider/providerActivation.js';
+import { getSessionProvider, injectProviderEnvAtStartup } from '../../../commands/provider/providerActivation.js';
 
 /** 共享 AnthropicAdapter 的注册键（anthropic / firstParty / auto 共用；client 每请求按 env 构建，共享安全） */
 const DEFAULT_ADAPTER_KEY = '__default_anthropic__';
@@ -637,14 +636,7 @@ export function resolveActiveProviderEnv(): void {
         const providerEnv = providers[activeProviderName]?.env;
         if (!providerEnv) return;
 
-        const isHostManaged = !!process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST;
-        for (const [key, value] of Object.entries(providerEnv)) {
-            // 仅补缺：不覆盖已显式设置的环境变量（顶层 env / shell 显式 set）
-            if (process.env[key] !== undefined) continue;
-            // 受管 gating：host 管理路由时，受管 provider 变量不得注入
-            if (isHostManaged && isProviderManagedEnvVar(key)) continue;
-            process.env[key] = value;
-        }
+        injectProviderEnvAtStartup(providerEnv);
     } catch {
         // settings 不可用时忽略（失败安全）
     }

@@ -131,6 +131,32 @@ describe('providerActivation', () => {
     expect(process.env.CLAUDE_CODE_API_PROVIDER).toBeUndefined()
   })
 
+  it('provider env 中的 CLAUDE_CODE_API_PROVIDER 不注入，避免绕过 type 路由', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const result = activateProvider(
+      'deepseek',
+      {
+        ...BASE_PROVIDER,
+        env: {
+          ...BASE_PROVIDER.env,
+          CLAUDE_CODE_API_PROVIDER: 'openai-compatible',
+        },
+      },
+      {},
+    )
+    expect(result.error).toBeNull()
+    expect(process.env.CLAUDE_CODE_API_PROVIDER).toBeUndefined()
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('CLAUDE_CODE_API_PROVIDER'))
+    warnSpy.mockRestore()
+  })
+
+  it('--type auto 保留用户预先设置的全局协议变量', () => {
+    process.env.CLAUDE_CODE_API_PROVIDER = 'openai-compatible'
+    const result = activateProvider('deepseek', { ...BASE_PROVIDER }, { typeOverride: 'auto' })
+    expect(result.error).toBeNull()
+    expect(process.env.CLAUDE_CODE_API_PROVIDER).toBe('openai-compatible')
+  })
+
   it('should return explicit error when provider not found and not in settings (issue #9)', () => {
     const result = activateProvider('ghost', undefined, {})
     expect(result.error).toMatch(/not found/)

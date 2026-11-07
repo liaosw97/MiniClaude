@@ -24,7 +24,21 @@ function baseRequest(overrides: Partial<AdapterRequest> = {}): AdapterRequest {
   }
 }
 
-// 方案 §十一 用例 1-3：supports 门控 + 请求体（reasoning_effort / maxTokensParam）
+describe('wire model 上限夹取（#14）', () => {
+  it('modelMapping 后按最终 wire model 的供应商上限夹取 max_tokens', () => {
+    const adapter = createAdapter({
+      modelMapping: { 'claude-sonnet-4-20250514': 'glm-5.3-flash' },
+    })
+    const body = (adapter as any).buildRequestBody(
+      baseRequest({ maxTokens: 500000 }),
+      true,
+    )
+    expect(body.model).toBe('glm-5.3-flash')
+    expect(body.max_tokens).toBe(131072)
+  })
+})
+
+
 describe('A1 supports 门控（用例 1）', () => {
   it('默认：thinking/adaptive_thinking/image_input 均 false', () => {
     const adapter = createAdapter()

@@ -34,9 +34,14 @@ import {
 let sessionProvider: string | null = null
 let sessionEnvKeys: string[] = []
 let lastInjectedGlobalKeys: string[] = []
+let lastInjectedGlobalValues: Record<string, string> = {}
+let sessionInjectedValues: Record<string, string> = {}
 // --type 覆盖产生的 CLAUDE_CODE_API_PROVIDER 残留跟踪（#30）：
-// 当次切换后保留（--type 生效），下次激活时先清理再按需重注入。
+// 当次切换后保留（--type 生效），下次激活时恢复覆盖前的进程环境值。
 let lastTypeOverrideKey: string | null = null
+let previousTypeOverrideValue: string | undefined
+let previousTypeOverrideWasSet = false
+let warnedProviderRoutingEnv = false
 
 export function getSessionProvider(): string | null {
   return sessionProvider
@@ -51,7 +56,12 @@ export function resetActivationStateForTestingOnly(): void {
   sessionProvider = null
   sessionEnvKeys = []
   lastInjectedGlobalKeys = []
+  lastInjectedGlobalValues = {}
+  sessionInjectedValues = {}
   lastTypeOverrideKey = null
+  previousTypeOverrideValue = undefined
+  previousTypeOverrideWasSet = false
+  warnedProviderRoutingEnv = false
   resetActiveProviderTierModelsForTestingOnly()
 }
 
@@ -71,14 +81,23 @@ function readExistingProvidersUncached(): Record<string, ProviderConfig> | null 
   return (settings?.providers as Record<string, ProviderConfig> | undefined) || null
 }
 
-/** host 管理模式下过滤受管变量；非 host 模式原样返回 */
+/** provider.env 不应承载全局协议路由变量；其余 host 管理过滤仍按原规则执行。 */
 function filterManagedEnv(env: Record<string, string>): Record<string, string> {
-  if (!isEnvTruthy(process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST)) return env
   const filtered: Record<string, string> = {}
   for (const [key, value] of Object.entries(env)) {
-    if (!isProviderManagedEnvVar(key)) {
-      filtered[key] = value
+    if (key.toUpperCase() === 'CLAUDE_CODE_API_PROVIDER') {
+      if (!warnedProviderRoutingEnv) {
+        warnedProviderRoutingEnv = true
+        console.warn(
+          'Provider env 中的 CLAUDE_CODE_API_PROVIDER 已忽略；请使用 providers.<name>.type，或设置顶层 CLAUDE_CODE_API_PROVIDER。',
+        )
+      }
+      continue
     }
+    if (isEnvTruthy(process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST) && isProviderManagedEnvVar(key)) {
+      continue
+    }
+    filtered[key] = value
   }
   return filtered
 }
@@ -99,7 +118,12 @@ function injectEnvWithCleanup(
     lastInjectedGlobalKeys = []
   }
   for (const key of toRemove) {
-    delete process.env[key]
+    const expected = sessionInjectedValues[key] ?? lastInjectedGlobalValues[key]
+    if (expected === undefined || process.env[key] === expected) {
+      delete process.env[key]
+    }
+    delete sessionInjectedValues[key]
+    delete lastInjectedGlobalValues[key]
   }
   sessionEnvKeys = []
 
@@ -113,9 +137,19 @@ function injectEnvWithCleanup(
 
   if (recordAsSession) {
     sessionEnvKeys = injected
+    sessionInjectedValues = Object.fromEntries(injected.map(key => [key, process.env[key]!]))
   } else {
     lastInjectedGlobalKeys = injected
+    lastInjectedGlobalValues = Object.fromEntries(injected.map(key => [key, process.env[key]!]))
   }
+}
+
+/**
+ * 启动阶段注入当前 active provider 的 env，并纳入 global 清理追踪。
+ * 只记录实际由本进程写入的变量，不会删除用户预先设置的变量。
+ */
+export function injectProviderEnvAtStartup(env: Record<string, string>): void {
+  injectEnvWithCleanup(filterManagedEnv(env), false)
 }
 
 // ---------------------------------------------------------------------------
@@ -133,24 +167,7 @@ export function activateProvider(
 ): ActivateProviderResult {
   const { sessionOnly, typeOverride } = options
 
-  // #30：统一管理 --type 的 CLAUDE_CODE_API_PROVIDER 会话态。
-  // 每次激活先清上次 --type 残留，再按本次 typeOverride 设置/清除。
-  // （provider.tsx 不再直接操作该 env —— 收敛到激活服务，避免跨切换污染路由）
-  if (lastTypeOverrideKey) {
-    delete process.env[lastTypeOverrideKey]
-    lastTypeOverrideKey = null
-  }
-  if (typeOverride) {
-    if (typeOverride === 'auto' || typeOverride === 'firstParty') {
-      // auto/firstParty：回落 providers.type / auto-detect 解析，不设 env 覆盖
-      delete process.env.CLAUDE_CODE_API_PROVIDER
-    } else {
-      process.env.CLAUDE_CODE_API_PROVIDER = typeOverride
-      lastTypeOverrideKey = 'CLAUDE_CODE_API_PROVIDER'
-    }
-  }
-
-  // providers[name] 不存在时返回明确错误（问题 #9 遗留 1）
+  // provider 不存在时先校验，不能因为无效命令而破坏当前协议环境。
   if (!provider) {
     const existing = readExistingProvidersUncached()
     if (!existing || !existing[providerName]) {
@@ -159,6 +176,24 @@ export function activateProvider(
       }
     }
     provider = existing[providerName]
+  }
+
+  // #30：只恢复此前由 --type 覆盖保存的原始值；不得删除用户预先设置的变量。
+  if (lastTypeOverrideKey) {
+    if (previousTypeOverrideWasSet) {
+      process.env[lastTypeOverrideKey] = previousTypeOverrideValue
+    } else {
+      delete process.env[lastTypeOverrideKey]
+    }
+    lastTypeOverrideKey = null
+    previousTypeOverrideValue = undefined
+    previousTypeOverrideWasSet = false
+  }
+  if (typeOverride && typeOverride !== 'auto' && typeOverride !== 'firstParty') {
+    previousTypeOverrideWasSet = process.env.CLAUDE_CODE_API_PROVIDER !== undefined
+    previousTypeOverrideValue = process.env.CLAUDE_CODE_API_PROVIDER
+    process.env.CLAUDE_CODE_API_PROVIDER = typeOverride
+    lastTypeOverrideKey = 'CLAUDE_CODE_API_PROVIDER'
   }
 
   const isHostManaged = isEnvTruthy(process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST)

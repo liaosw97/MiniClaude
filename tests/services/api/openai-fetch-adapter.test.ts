@@ -825,8 +825,10 @@ describe('openai-fetch-adapter', () => {
     const text = await resp.text()
 
     expect(text).toContain('"stop_reason":"tool_use"')
-    // 改前：两个 tool_use_stop → 两个 content_block_stop
+    // 改前：两个 tool_use_stop → 两个 content_block_stop；结束 message_delta 也必须只发一次
     expect(text.match(/event: content_block_stop/g)).toHaveLength(1)
+    expect(text.match(/event: message_delta/g)).toHaveLength(1)
+    expect(text.match(/event: message_delta/g)).toHaveLength(1)
   })
 
   it('count_tokens：不进入聊天翻译层（#1 回归，避免一次真实推理）', async () => {

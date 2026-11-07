@@ -10,11 +10,16 @@ import {
 import { AdapterNotFoundError } from 'src/services/api/protocol/errors';
 import { OpenAICompatibleAdapter } from 'src/services/api/protocol/openai-adapter';
 import { getInitialSettings } from 'src/utils/settings/settings';
+import { activateProvider } from 'src/commands/provider/providerActivation';
 import type { ProtocolAdapter, ProtocolFeature } from 'src/services/api/protocol/adapter';
 import type { AdapterRequest, UnifiedResponse, UnifiedStreamEvent } from 'src/services/api/protocol/types';
 
 vi.mock('src/utils/settings/settings', () => ({
     getInitialSettings: vi.fn(),
+    getSettingsFilePathForSource: vi.fn().mockReturnValue(null),
+    getSettings_DEPRECATED: vi.fn().mockReturnValue({}),
+    parseSettingsFile: vi.fn().mockReturnValue({ settings: null }),
+    updateSettingsForSource: vi.fn(() => ({ error: null })),
 }));
 
 class MockAdapter implements ProtocolAdapter {
@@ -398,10 +403,25 @@ describe('resolveActiveProviderEnv', () => {
         expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('sk-provider');
     });
 
+    it('启动注入的 env 纳入 provider 切换清理追踪', () => {
+        mockGetInitialSettings.mockReturnValue({
+            activeProvider: 'my-provider',
+            providers: {
+                'my-provider': { env: { ANTHROPIC_BASE_URL: 'https://startup.example.com', ANTHROPIC_AUTH_TOKEN: 'sk-startup' } },
+            },
+        } as never);
+        resolveActiveProviderEnv();
+        expect(process.env.ANTHROPIC_BASE_URL).toBe('https://startup.example.com');
+        activateProvider('next', { env: { ANTHROPIC_BASE_URL: 'https://next.example.com', ANTHROPIC_AUTH_TOKEN: 'sk-next' } }, {});
+        expect(process.env.ANTHROPIC_BASE_URL).toBe('https://next.example.com');
+        expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('sk-next');
+    });
+
     it('should no-op when settings unavailable (失败安全)', () => {
-        mockGetInitialSettings.mockReturnValue(undefined as never);
-        expect(() => resolveActiveProviderEnv()).not.toThrow();
+        mockGetInitialSettings.mockReturnValue({} as never);
+        resolveActiveProviderEnv();
         expect(process.env.ANTHROPIC_BASE_URL).toBeUndefined();
+        expect(process.env.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
     });
 
     it('should no-op when no activeProvider / providers', () => {

@@ -152,13 +152,12 @@ function streamToAnthropicSSE(
         if (signal?.aborted) return
         // #3：流式中途错误不走 toAnthropicErrorResponse（响应已是 200），
         // 这里单独归一化，否则 PTL 在流式路径下仍不触发压缩。
+        const streamError = err as { status?: unknown; code?: unknown }
         const message = normalizeContextLengthMessage(
           err instanceof Error ? err.message : String(err),
           {
-            code:
-              err && typeof err === 'object' && 'code' in err
-                ? (err as { code?: unknown }).code
-                : undefined,
+            status: typeof streamError?.status === 'number' ? streamError.status : undefined,
+            code: streamError?.code,
           },
         )
         try {
