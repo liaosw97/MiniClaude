@@ -934,7 +934,7 @@ export function getAssistantMessageFromError(
         `${API_ERROR_MESSAGE_PREFIX}: ${error.message}\n\n` +
         '若该端点是 OpenAI 兼容（Chat Completions）端点，请在 settings.json 配置 ' +
         'providers.<name>.type = "openai-compatible"；若确为 Anthropic Messages 格式，' +
-        '请显式声明 providers.<name>.type = "firstParty"。',
+        '请显式声明 providers.<name>.type = "anthropic"（firstParty 为兼容写法）。',
       error: 'invalid_request',
       errorDetails: error.message,
     })

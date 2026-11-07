@@ -16,6 +16,12 @@ describe('resolveProtocolType', () => {
     delete process.env.CLAUDE_CODE_API_PROVIDER
   })
 
+  it('accepts anthropic as a config-level alias for firstParty', () => {
+    // 用非官方 host 区分：未知 type 会被 host 推断成 openai-compatible，
+    // 只有真正支持别名才会返回 anthropic。
+    expect(resolveProtocolType('anthropic', 'https://gw.example.com')).toBe('anthropic')
+  })
+
   it('normalizes firstParty to anthropic (issue #6)', () => {
     expect(resolveProtocolType('firstParty')).toBe('anthropic')
   })
@@ -120,9 +126,10 @@ describe('isAllowedAnthropicHost', () => {
 })
 
 describe('VALID_PROVIDER_TYPES / isProviderTypeValid', () => {
-  it('has all 5 valid types', () => {
+  it('has all 6 valid types', () => {
     expect(VALID_PROVIDER_TYPES).toEqual([
       'firstParty',
+      'anthropic',
       'openai-compatible',
       'gemini',
       'bedrock',
@@ -156,8 +163,17 @@ describe('resolveProtocolWithSource（协议判定来源）', () => {
       protocol: 'anthropic',
       source: 'type',
     })
-    // 显式 firstParty + 非官方 host：仍是 type 来源、仍是 anthropic
+    // anthropic 别名与 firstParty 同义
+    expect(resolveProtocolWithSource('anthropic')).toEqual({
+      protocol: 'anthropic',
+      source: 'type',
+    })
+    // 显式 firstParty / anthropic + 非官方 host：仍是 type 来源、仍是 anthropic
     expect(resolveProtocolWithSource('firstParty', 'https://gw.example.com')).toEqual({
+      protocol: 'anthropic',
+      source: 'type',
+    })
+    expect(resolveProtocolWithSource('anthropic', 'https://gw.example.com')).toEqual({
       protocol: 'anthropic',
       source: 'type',
     })
@@ -174,6 +190,12 @@ describe('resolveProtocolWithSource（协议判定来源）', () => {
       source: 'env',
     })
     process.env.CLAUDE_CODE_API_PROVIDER = 'firstParty'
+    expect(resolveProtocolWithSource(undefined, 'https://gw.example.com')).toEqual({
+      protocol: 'anthropic',
+      source: 'env',
+    })
+    // anthropic 别名同样可用于环境变量
+    process.env.CLAUDE_CODE_API_PROVIDER = 'anthropic'
     expect(resolveProtocolWithSource(undefined, 'https://gw.example.com')).toEqual({
       protocol: 'anthropic',
       source: 'env',

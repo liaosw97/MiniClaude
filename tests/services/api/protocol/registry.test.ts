@@ -256,6 +256,34 @@ describe('协议判定来源与 host 推断告警（#8 衍生）', () => {
         });
     });
 
+    it('显式 type: "anthropic" + 非官方 host → 仍为 anthropic，不告警（别名）', () => {
+        process.env.ANTHROPIC_BASE_URL = 'https://gw-anthropic-alias.example.com';
+        vi.mocked(getInitialSettings).mockReturnValue({
+            activeProvider: 'gw',
+            providers: {
+                gw: {
+                    type: 'anthropic',
+                    env: {
+                        ANTHROPIC_BASE_URL: 'https://gw-anthropic-alias.example.com',
+                        ANTHROPIC_AUTH_TOKEN: 'sk-gw',
+                    },
+                },
+            },
+        } as never);
+        adapterRegistry.reset();
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        initAdapters();
+
+        expect(getCurrentProtocolResolution()).toEqual({
+            protocol: 'anthropic',
+            source: 'type',
+        });
+        expect(getCurrentAdapter().protocolType).toBe('anthropic');
+        expect(
+            warnSpy.mock.calls.filter(c => String(c[0]).includes('未声明 type')),
+        ).toHaveLength(0);
+    });
+
     it('type: "auto" + CLAUDE_CODE_API_PROVIDER=openai-compatible → 注册并命中 OpenAI 适配器（#8.2）', () => {
         process.env.CLAUDE_CODE_API_PROVIDER = 'openai-compatible';
         process.env.ANTHROPIC_BASE_URL = 'https://auto-gw.example.com';

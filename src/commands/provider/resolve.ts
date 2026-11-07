@@ -3,7 +3,7 @@
 // 归一 'firstParty' → 'anthropic'（'firstParty' 为 settings APIProvider 命名，
 // 'anthropic' 为 ProtocolType 命名 —— 两者本为同一协议）。
 
-export type ResolvableProviderType = 'firstParty' | 'openai-compatible' | 'gemini' | 'bedrock' | 'auto'
+export type ResolvableProviderType = 'firstParty' | 'anthropic' | 'openai-compatible' | 'gemini' | 'bedrock' | 'auto'
 
 export type ResolvedProtocolType = 'anthropic' | 'openai-compatible' | 'gemini' | 'bedrock'
 
@@ -74,12 +74,17 @@ export interface ProtocolResolution {
  * 会被错误翻译成 Chat Completions 并 404 —— 调用方（registry 告警 / shim 的 404 提示 /
  * /provider 列表）需要据此给出可操作建议，而不是静默失败。
  */
+/** 配置/环境变量中表示 anthropic 协议的字面量（firstParty 为历史命名，anthropic 为别名） */
+function isAnthropicLiteral(value: string | undefined): boolean {
+  return value === 'firstParty' || value === 'anthropic'
+}
+
 export function resolveProtocolWithSource(
   type: ResolvableProviderType | undefined,
   baseUrl?: string,
   options: ResolveProtocolOptions = {},
 ): ProtocolResolution {
-  if (type === 'firstParty') {
+  if (isAnthropicLiteral(type)) {
     return { protocol: 'anthropic', source: 'type' }
   }
   if (type === 'openai-compatible' || type === 'gemini' || type === 'bedrock') {
@@ -89,7 +94,7 @@ export function resolveProtocolWithSource(
   // 'auto' 或未指定：env 检测
   const envProvider = process.env['CLAUDE_CODE_API_PROVIDER']
 
-  if (envProvider === 'firstParty') {
+  if (isAnthropicLiteral(envProvider)) {
     return { protocol: 'anthropic', source: 'env' }
   }
 
@@ -119,6 +124,7 @@ export function resolveProtocolWithSource(
  */
 export const VALID_PROVIDER_TYPES: readonly ResolvableProviderType[] = [
   'firstParty',
+  'anthropic',
   'openai-compatible',
   'gemini',
   'bedrock',

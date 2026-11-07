@@ -54,6 +54,23 @@ describe('getAPIProvider', () => {
     expect(mod.getAPIProvider()).toBe('openai-compatible')
   })
 
+  it('配置 type: "anthropic" → 内部仍归一为 firstParty，且不受 env 覆盖影响', async () => {
+    process.env['ANTHROPIC_BASE_URL'] = 'https://gw.example.com'
+    // 显式 type 必须优先于 CLAUDE_CODE_API_PROVIDER（未知 type 会落入 env 分支 → openai-compatible）
+    process.env['CLAUDE_CODE_API_PROVIDER'] = 'openai-compatible'
+    const settings = await import('src/utils/settings/settings')
+    vi.mocked(settings.getInitialSettings).mockReturnValue({
+      activeProvider: 'gw',
+      providers: {
+        gw: { type: 'anthropic', env: { ANTHROPIC_BASE_URL: 'https://gw.example.com' } },
+      },
+    } as never)
+    const mod = await import('src/utils/model/providers')
+    expect(mod.getAPIProvider()).toBe('firstParty')
+    vi.mocked(settings.getInitialSettings).mockReturnValue({})
+    delete process.env['CLAUDE_CODE_API_PROVIDER']
+  })
+
   it('具名 provider 未声明 type + 非官方 host → firstParty（#8.1 不再按 host 猜）', async () => {
     process.env['ANTHROPIC_BASE_URL'] = 'https://gw.example.com'
     const settings = await import('src/utils/settings/settings')

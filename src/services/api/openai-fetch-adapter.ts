@@ -378,7 +378,7 @@ function toAnthropicErrorResponse(
     status === 404 && opts.hostInferredProtocol
       ? `${normalizedMessage} · 当前协议由 base_url host 自动推断为 openai-compatible（配置未声明 type）。` +
         `若该端点是 Anthropic Messages 格式（LiteLLM / anthropic-compatible 代理等），` +
-        `请在 settings.json 配置 providers.<name>.type = "firstParty"。`
+        `请在 settings.json 配置 providers.<name>.type = "anthropic"（firstParty 为兼容写法）。`
       : normalizedMessage
 
   const type =

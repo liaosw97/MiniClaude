@@ -70,7 +70,7 @@ function ProviderSwitch({
 
       // 协议是猜出来的 → 提示可能的协议错配（Anthropic 格式网关会被误翻成 Chat Completions）
       if (resolution.source === 'host') {
-        protocolInfo += `\n\n注意: 该 provider 未声明 type，协议是按 base_url host 推断的。若端点是 Anthropic Messages 格式（LiteLLM / anthropic-compatible 代理等），请配置 type: "firstParty"，否则请求会 404。`
+        protocolInfo += `\n\n注意: 该 provider 未声明 type，协议是按 base_url host 推断的。若端点是 Anthropic Messages 格式（LiteLLM / anthropic-compatible 代理等），请配置 type: "anthropic"（firstParty 为兼容写法），否则请求会 404。`
       } else if (resolution.source === 'default') {
         // #8.1：具名 provider 漏写 type → 已按原生 anthropic 处理（不再猜）
         protocolInfo += `\n\n注意: 该 provider 未声明 type，已按 anthropic（原生 Messages 格式）处理。若端点是 OpenAI 兼容（Chat Completions），请配置 type: "openai-compatible"，否则请求会 400。`

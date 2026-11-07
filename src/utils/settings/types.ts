@@ -1159,7 +1159,8 @@ export type PluginConfig = {
  * Supports Anthropic first-party, OpenAI-compatible, Gemini, and Bedrock providers.
  */
 export interface ProviderConfig {
-  type?: APIProvider | 'auto'
+  /** `anthropic` 为 `firstParty` 的配置层别名（协议名更直观），内部归一为 firstParty */
+  type?: APIProvider | 'anthropic' | 'auto'
   env: Record<string, string>
   model?: string
   defaultModels?: { sonnet?: string; haiku?: string; opus?: string }

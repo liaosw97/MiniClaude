@@ -201,7 +201,7 @@ function warnIfProtocolGuessed(
             `[registry] provider "${providerName ?? 'default'}" 未声明 type，仅凭 ANTHROPIC_BASE_URL 的 host ` +
                 `推断为 "openai-compatible"（${baseUrl}）。若该端点是 Anthropic Messages 格式` +
                 `（LiteLLM / anthropic-compatible 代理等），请求会被错误翻译并 404 —— 请配置 ` +
-                `providers.${providerName ?? '<name>'}.type = "firstParty"，或设 CLAUDE_CODE_API_PROVIDER=firstParty。`,
+                `providers.${providerName ?? '<name>'}.type = "anthropic"（firstParty 为兼容写法），或设 CLAUDE_CODE_API_PROVIDER=anthropic。`,
         );
         return;
     }
@@ -216,7 +216,7 @@ function warnIfProtocolGuessed(
             `[registry] provider "${providerName}" 未声明 type，已按 "anthropic"（原生 Messages 格式）处理，` +
                 `不再按 base_url host 推断。若该端点是 OpenAI 兼容（Chat Completions）端点，` +
                 `请配置 providers.${providerName}.type = "openai-compatible"；` +
-                `若确为 Anthropic Messages 格式，请显式声明 providers.${providerName}.type = "firstParty"。`,
+                `若确为 Anthropic Messages 格式，请显式声明 providers.${providerName}.type = "anthropic"（firstParty 为兼容写法）。`,
         );
     }
 }

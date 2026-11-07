@@ -23,6 +23,10 @@ export function getAPIProvider(): APIProvider {
   if (providers && activeProviderName) {
     const activeProvider = providers[activeProviderName]
     if (activeProvider?.type && activeProvider.type !== 'auto') {
+      if (activeProvider.type === 'anthropic') {
+        // 配置层别名：`type: "anthropic"` 与 `firstParty` 同义，内部统一返回 firstParty
+        return 'firstParty'
+      }
       if (activeProvider.type === 'firstParty' || activeProvider.type === 'openai-compatible' || activeProvider.type === 'gemini' || activeProvider.type === 'bedrock') {
         return activeProvider.type
       }

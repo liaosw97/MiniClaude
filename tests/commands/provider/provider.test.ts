@@ -124,6 +124,16 @@ describe('provider command call', () => {
     expect(((result as any).props.provider as { type: string }).type).toBe('openai-compatible')
   })
 
+  it('passes --type anthropic alias (config-level alias for firstParty)', async () => {
+    const onDone = vi.fn()
+    const result = await call(onDone, {} as any, 'firstParty --type anthropic')
+    expect(activateProviderMock).toHaveBeenCalledWith('firstParty', PROVIDERS.firstParty, {
+      sessionOnly: false,
+      typeOverride: 'anthropic',
+    })
+    expect(((result as any).props.provider as { type: string }).type).toBe('anthropic')
+  })
+
   it('renders ProviderList when no provider arg given', async () => {
     const onDone = vi.fn()
     const result = await call(onDone, {} as any, '')

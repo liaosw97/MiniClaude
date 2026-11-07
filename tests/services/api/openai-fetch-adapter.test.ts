@@ -1094,18 +1094,18 @@ describe('#8 衍生：404 协议错配提示', () => {
     return { resp, parsed: JSON.parse(await resp.text()) }
   }
 
-  it('协议由 host 推断 + 上游 404 → 错误里带 type:"firstParty" 的可操作建议', async () => {
+  it('协议由 host 推断 + 上游 404 → 错误里带 type:"anthropic" 的可操作建议', async () => {
     const { resp, parsed } = await call404(true)
     expect(resp.status).toBe(404)
     expect(parsed.error.type).toBe('not_found_error')
     expect(parsed.error.message).toContain('Not Found')
-    expect(parsed.error.message).toContain('type = "firstParty"')
+    expect(parsed.error.message).toContain('type = "anthropic"')
     expect(parsed.error.message).toContain('Anthropic Messages 格式')
   })
 
   it('显式声明 type（未开启）→ 不追加提示，保持原始 404', async () => {
     const { resp, parsed } = await call404(false)
     expect(resp.status).toBe(404)
-    expect(parsed.error.message).not.toContain('firstParty')
+    expect(parsed.error.message).not.toContain('type = "anthropic"')
   })
 })
