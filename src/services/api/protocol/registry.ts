@@ -99,9 +99,8 @@ export class AdapterRegistry {
 
         // 无 provider 级适配器（anthropic/firstParty/auto 共享路径）→ 协议解析单一来源
         const resolution = resolveCurrentResolution(effectiveName);
-        // 协议由 host 启发式「猜」出来时告警：Anthropic 格式的第三方网关会被误翻成
-        // Chat Completions 并 404（#8 衍生）。每 provider+baseUrl 只报一次。
-        warnIfHostInferred(effectiveName, resolution);
+        // 协议是「猜」的或具名 provider 漏写 type 时告警（#8 / #8.1）。
+        warnIfProtocolGuessed(effectiveName, resolution);
         const resolvedType = resolution.protocol;
         // 仅「无具名 provider」（纯 env 配置）时才按协议类型挑选适配器。
         // 具名 provider 没注册自己的适配器时绝不能借用其它 provider 的适配器：
@@ -143,6 +142,8 @@ function resolveActiveProviderName(): string | null {
 
 /** 已告警过的「host 推断」组合（provider|baseUrl），避免每次请求刷屏 */
 const warnedHostInference = new Set<string>();
+/** 已告警过的「具名 provider 漏写 type」组合（#8.1） */
+const warnedMissingProviderType = new Set<string>();
 
 /**
  * 当前生效 provider 的协议判定 + 来源。
@@ -155,7 +156,7 @@ const warnedHostInference = new Set<string>();
 export function getCurrentProtocolResolution(providerName?: string): ProtocolResolution {
     const effectiveName = providerName ?? resolveActiveProviderName();
     const resolution = resolveCurrentResolution(effectiveName);
-    warnIfHostInferred(effectiveName, resolution);
+    warnIfProtocolGuessed(effectiveName, resolution);
     return resolution;
 }
 
@@ -174,25 +175,50 @@ function resolveCurrentResolution(providerName: string | null): ProtocolResoluti
             providerType = undefined;
         }
     }
-    return resolveProtocolWithSource(providerType, process.env.ANTHROPIC_BASE_URL);
+    // 具名 provider 关闭 host 启发式（#8.1）：缺失 type 时按原生 anthropic 处理，
+    // 由迁移（materializeProviderTypes）把历史推断结果固化为显式 type。
+    // 纯 env 配置（providerName === null）保留 host 启发式。
+    return resolveProtocolWithSource(providerType, process.env.ANTHROPIC_BASE_URL, {
+        allowHostInference: !providerName,
+    });
 }
 
-/** 协议由 host 启发式推断时打一条可操作告警（每 provider+baseUrl 一次） */
-function warnIfHostInferred(
+/**
+ * 协议判定不明确时打一条可操作告警（每 provider+baseUrl 一次）：
+ * - `source === 'host'`：纯 env 配置下协议是猜的（#8 衍生）；
+ * - `source === 'default'` 且为具名 provider：漏写 type，已按原生 anthropic 处理（#8.1）。
+ */
+function warnIfProtocolGuessed(
     providerName: string | null,
     resolution: ProtocolResolution,
 ): void {
-    if (resolution.source !== 'host') return;
     const baseUrl = process.env.ANTHROPIC_BASE_URL ?? '';
-    const key = `${providerName ?? 'default'}|${baseUrl}`;
-    if (warnedHostInference.has(key)) return;
-    warnedHostInference.add(key);
-    console.warn(
-        `[registry] provider "${providerName ?? 'default'}" 未声明 type，仅凭 ANTHROPIC_BASE_URL 的 host ` +
-            `推断为 "openai-compatible"（${baseUrl}）。若该端点是 Anthropic Messages 格式` +
-            `（LiteLLM / anthropic-compatible 代理等），请求会被错误翻译并 404 —— 请配置 ` +
-            `providers.${providerName ?? '<name>'}.type = "firstParty"，或设 CLAUDE_CODE_API_PROVIDER=firstParty。`,
-    );
+    if (resolution.source === 'host') {
+        const key = `${providerName ?? 'default'}|${baseUrl}`;
+        if (warnedHostInference.has(key)) return;
+        warnedHostInference.add(key);
+        console.warn(
+            `[registry] provider "${providerName ?? 'default'}" 未声明 type，仅凭 ANTHROPIC_BASE_URL 的 host ` +
+                `推断为 "openai-compatible"（${baseUrl}）。若该端点是 Anthropic Messages 格式` +
+                `（LiteLLM / anthropic-compatible 代理等），请求会被错误翻译并 404 —— 请配置 ` +
+                `providers.${providerName ?? '<name>'}.type = "firstParty"，或设 CLAUDE_CODE_API_PROVIDER=firstParty。`,
+        );
+        return;
+    }
+
+    // #8.1：具名 provider 漏写 type（也无 env 覆盖）→ 已按原生 anthropic 处理。
+    // 提示显式声明，避免「其实是 OpenAI 端点」时反复 400。
+    if (resolution.source === 'default' && providerName) {
+        const key = `missing-type|${providerName}|${baseUrl}`;
+        if (warnedMissingProviderType.has(key)) return;
+        warnedMissingProviderType.add(key);
+        console.warn(
+            `[registry] provider "${providerName}" 未声明 type，已按 "anthropic"（原生 Messages 格式）处理，` +
+                `不再按 base_url host 推断。若该端点是 OpenAI 兼容（Chat Completions）端点，` +
+                `请配置 providers.${providerName}.type = "openai-compatible"；` +
+                `若确为 Anthropic Messages 格式，请显式声明 providers.${providerName}.type = "firstParty"。`,
+        );
+    }
 }
 
 export function initAdapters(): void {

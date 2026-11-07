@@ -31,7 +31,10 @@ export function getAPIProvider(): APIProvider {
 
   // 2. 环境变量 + 3. 自动检测：委托 resolve.ts 单一来源（问题 #6/#28）
   //    anthropic → firstParty 归一（APIProvider 命名 vs ProtocolType 命名）。
-  const resolved = resolveProtocolType(undefined, process.env.ANTHROPIC_BASE_URL)
+  //    #8.1：具名 provider 缺失 type 时不再按 host 猜测（与 registry 同口径）。
+  const resolved = resolveProtocolType(undefined, process.env.ANTHROPIC_BASE_URL, {
+    allowHostInference: !activeProviderName,
+  })
   if (resolved === 'anthropic') {
     return 'firstParty'
   }
@@ -59,4 +62,31 @@ export function getAPIProviderForStatsig(): AnalyticsMetadata_I_VERIFIED_THIS_IS
 export function isFirstPartyAnthropicBaseUrl(): boolean {
   // 委托 resolve.ts 单一实现（问题 #28/final 审核：消除 host 判定重复）
   return isAllowedAnthropicHost(process.env.ANTHROPIC_BASE_URL)
+}
+
+/**
+ * #8.1 反向协议提示：当前按原生 anthropic 协议请求，但 base_url 指向非官方 host，
+ * 且该 provider 没有显式声明 type —— 上游 400 很可能是「端点其实是 OpenAI 兼容，
+ * 被按 Messages 格式请求」。与 shim 的 404 提示对称，给出可操作建议而不是让用户猜。
+ *
+ * 显式声明 type 的配置不提示（用户已明确协议，避免噪音）；纯 env 配置也不提示
+ * （非官方 host 仍走 host 启发式，不会落到 anthropic 协议分支）。
+ */
+export function shouldSuggestOpenAICompatibleType(): boolean {
+  const baseUrl = process.env.ANTHROPIC_BASE_URL
+  if (!baseUrl || isAllowedAnthropicHost(baseUrl)) return false
+  if (getAPIProvider() !== 'firstParty') return false
+
+  try {
+    const settings = getInitialSettings() as {
+      activeProvider?: string
+      providers?: Record<string, { type?: string }>
+    }
+    const name = getSessionProvider() ?? settings?.activeProvider
+    if (!name) return false
+    const declaredType = settings?.providers?.[name]?.type
+    return !declaredType || declaredType === 'auto'
+  } catch {
+    return false
+  }
 }

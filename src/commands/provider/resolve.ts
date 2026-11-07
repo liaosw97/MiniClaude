@@ -38,8 +38,24 @@ export function isAllowedAnthropicHost(baseUrl?: string): boolean {
  *  2. CLAUDE_CODE_API_PROVIDER 环境变量（'auto' 或未指定 type 时）
  *  3. ANTHROPIC_BASE_URL host 自动检测（非官方端点 → openai-compatible，问题 #28）
  */
-export function resolveProtocolType(type: ResolvableProviderType | undefined, baseUrl?: string): ResolvedProtocolType {
-  return resolveProtocolWithSource(type, baseUrl).protocol
+export function resolveProtocolType(
+  type: ResolvableProviderType | undefined,
+  baseUrl?: string,
+  options: ResolveProtocolOptions = {},
+): ResolvedProtocolType {
+  return resolveProtocolWithSource(type, baseUrl, options).protocol
+}
+
+/** resolveProtocolWithSource 的可选行为开关 */
+export interface ResolveProtocolOptions {
+  /**
+   * 是否允许 `ANTHROPIC_BASE_URL` host 启发式推断（第 3 层）。默认 true。
+   *
+   * 具名 provider 关闭该层（#8.1）：缺失 type 时按原生 anthropic 处理并告警，
+   * 不再把 Anthropic Messages 格式的第三方网关猜成 openai-compatible。
+   * 纯 env 配置（无 providers 条目）仍保留启发式——它没有可写 type 的地方。
+   */
+  allowHostInference?: boolean
 }
 
 /** 协议判定来源：显式 type / 环境变量 / host 启发式 / 默认 anthropic */
@@ -61,6 +77,7 @@ export interface ProtocolResolution {
 export function resolveProtocolWithSource(
   type: ResolvableProviderType | undefined,
   baseUrl?: string,
+  options: ResolveProtocolOptions = {},
 ): ProtocolResolution {
   if (type === 'firstParty') {
     return { protocol: 'anthropic', source: 'type' }
@@ -84,8 +101,13 @@ export function resolveProtocolWithSource(
     return { protocol: envProvider, source: 'env' }
   }
 
-  // ANTHROPIC_BASE_URL host 自动检测（第 3 个路由来源，统一到单一来源处理）
-  if (baseUrl && !isAllowedAnthropicHost(baseUrl)) {
+  // ANTHROPIC_BASE_URL host 自动检测（第 3 个路由来源，统一到单一来源处理）。
+  // 具名 provider 显式关闭该层（#8.1）：缺失 type 时按原生 anthropic 处理，不再猜。
+  if (
+    options.allowHostInference !== false &&
+    baseUrl &&
+    !isAllowedAnthropicHost(baseUrl)
+  ) {
     return { protocol: 'openai-compatible', source: 'host' }
   }
 

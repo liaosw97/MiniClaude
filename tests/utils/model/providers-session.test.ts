@@ -56,7 +56,7 @@ describe('getAPIProvider 使用当前生效 provider（#10 同类）', () => {
     expect(getAPIProvider()).toBe('firstParty')
   })
 
-  it('session provider 未声明 type 时回落到 env / host 检测', () => {
+  it('session provider 未声明 type 时不再按 host 猜测 → firstParty（#8.1）', () => {
     state.settings = {
       activeProvider: 'global-p',
       providers: {
@@ -66,6 +66,7 @@ describe('getAPIProvider 使用当前生效 provider（#10 同类）', () => {
     }
     state.sessionProvider = 'session-p'
     process.env.ANTHROPIC_BASE_URL = 'https://api.deepseek.com/v1'
-    expect(getAPIProvider()).toBe('openai-compatible')
+    // 具名 provider 缺失 type：按原生 anthropic 处理，不再被非官方 host 改写成 openai-compatible
+    expect(getAPIProvider()).toBe('firstParty')
   })
 })

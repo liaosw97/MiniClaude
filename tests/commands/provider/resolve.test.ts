@@ -201,4 +201,34 @@ describe('resolveProtocolWithSource（协议判定来源）', () => {
       source: 'default',
     })
   })
+
+  describe('allowHostInference（#8.1 具名 provider 关闭 host 推断）', () => {
+    it('默认允许 host 推断（纯 env 行为不变）', () => {
+      expect(resolveProtocolWithSource(undefined, 'https://gw.example.com')).toEqual({
+        protocol: 'openai-compatible',
+        source: 'host',
+      })
+    })
+
+    it('关闭后非官方 host 不再判 openai-compatible → anthropic/default', () => {
+      expect(
+        resolveProtocolWithSource(undefined, 'https://gw.example.com', {
+          allowHostInference: false,
+        }),
+      ).toEqual({ protocol: 'anthropic', source: 'default' })
+    })
+
+    it('显式 type 不受该开关影响', () => {
+      expect(
+        resolveProtocolWithSource('openai-compatible', 'https://gw.example.com', {
+          allowHostInference: false,
+        }),
+      ).toEqual({ protocol: 'openai-compatible', source: 'type' })
+      expect(
+        resolveProtocolWithSource('firstParty', 'https://gw.example.com', {
+          allowHostInference: false,
+        }),
+      ).toEqual({ protocol: 'anthropic', source: 'type' })
+    })
+  })
 })

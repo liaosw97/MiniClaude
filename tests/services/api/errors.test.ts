@@ -66,6 +66,11 @@ vi.mock('src/utils/model/modelStrings.js', () => ({
   })),
 }))
 
+// #8.1 反向协议提示依赖该判定（默认关，用例里按需开启）
+vi.mock('src/utils/model/providers.js', () => ({
+  shouldSuggestOpenAICompatibleType: vi.fn(() => false),
+}))
+
 vi.mock('src/bootstrap/state.js', () => ({
   getIsNonInteractiveSession: vi.fn(() => false),
 }))
@@ -117,7 +122,10 @@ import {
   isMediaSizeError,
   isValidAPIMessage,
   classifyAPIError,
+  getAssistantMessageFromError,
 } from '../../../src/services/api/errors'
+import { APIError } from '@anthropic-ai/sdk'
+import { shouldSuggestOpenAICompatibleType } from 'src/utils/model/providers'
 
 describe('api/errors', () => {
   describe('startsWithApiErrorPrefix', () => {
@@ -264,6 +272,30 @@ describe('api/errors', () => {
     it('未知错误 → unknown', () => {
       const error = new Error('Something else')
       expect(classifyAPIError(error)).toBe('unknown')
+    })
+  })
+
+  describe('getAssistantMessageFromError（#8.1 反向协议提示）', () => {
+    it('400 + 未声明 type + 非官方 host → 追加 openai-compatible 建议', () => {
+      vi.mocked(shouldSuggestOpenAICompatibleType).mockReturnValue(true)
+      const msg = getAssistantMessageFromError(
+        new APIError('The upstream request could not be completed.', 400),
+        'some-model',
+      )
+      const text = (msg.message.content as Array<{ text: string }>)[0]!.text
+      expect(text).toContain('openai-compatible')
+      expect(text).toContain('The upstream request could not be completed.')
+    })
+
+    it('未触发判定时保持原错误文案', () => {
+      vi.mocked(shouldSuggestOpenAICompatibleType).mockReturnValue(false)
+      const msg = getAssistantMessageFromError(
+        new APIError('plain 400', 400),
+        'some-model',
+      )
+      const text = (msg.message.content as Array<{ text: string }>)[0]!.text
+      expect(text).not.toContain('openai-compatible')
+      expect(text).toContain('plain 400')
     })
   })
 })

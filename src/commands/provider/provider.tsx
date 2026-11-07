@@ -71,6 +71,9 @@ function ProviderSwitch({
       // 协议是猜出来的 → 提示可能的协议错配（Anthropic 格式网关会被误翻成 Chat Completions）
       if (resolution.source === 'host') {
         protocolInfo += `\n\n注意: 该 provider 未声明 type，协议是按 base_url host 推断的。若端点是 Anthropic Messages 格式（LiteLLM / anthropic-compatible 代理等），请配置 type: "firstParty"，否则请求会 404。`
+      } else if (resolution.source === 'default') {
+        // #8.1：具名 provider 漏写 type → 已按原生 anthropic 处理（不再猜）
+        protocolInfo += `\n\n注意: 该 provider 未声明 type，已按 anthropic（原生 Messages 格式）处理。若端点是 OpenAI 兼容（Chat Completions），请配置 type: "openai-compatible"，否则请求会 400。`
       }
 
       // 非 Anthropic 路径提示能力差异
@@ -120,11 +123,11 @@ function ProviderList({
       const typeInfo = config.type
         ? `, type: ${config.type}`
         : (() => {
-            // 未声明 type：把「会被推断成什么」直接展示出来，避免用户以为走的是 anthropic
-            const inferred = resolveProtocolWithSource(undefined, env.ANTHROPIC_BASE_URL)
-            return inferred.source === 'host'
-              ? `, type: (未声明 → ${inferred.protocol}，按 host 推断)`
-              : `, type: (未声明 → ${inferred.protocol})`
+            // #8.1：具名 provider 未声明 type 时不再按 host 推断 → 按原生 anthropic 处理
+            const resolved = resolveProtocolWithSource(undefined, env.ANTHROPIC_BASE_URL, {
+              allowHostInference: false,
+            })
+            return `, type: (未声明 → ${resolved.protocol}，请显式声明)`
           })()
       lines.push(
         `  ${chalk.bold(name)}${marker}${desc}\n` +

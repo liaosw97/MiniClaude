@@ -209,7 +209,7 @@ describe('协议判定来源与 host 推断告警（#8 衍生）', () => {
         ).toHaveLength(0);
     });
 
-    it('未声明 type + 非官方 host → source: host，且只告警一次（含 firstParty 建议）', () => {
+    it('具名 provider 未声明 type + 非官方 host → anthropic/default，且只告警一次（#8.1）', () => {
         // 用唯一 baseUrl，避免与其它用例的告警去重键冲突
         process.env.ANTHROPIC_BASE_URL = 'https://gw-inferred-warn.example.com';
         vi.mocked(getInitialSettings).mockReturnValue({
@@ -227,9 +227,10 @@ describe('协议判定来源与 host 推断告警（#8 衍生）', () => {
         initAdapters();
         const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
+        // #8.1：具名 provider 不再按 host 猜测 → 原生 anthropic
         expect(getCurrentProtocolResolution()).toEqual({
-            protocol: 'openai-compatible',
-            source: 'host',
+            protocol: 'anthropic',
+            source: 'default',
         });
         // 重复判定不重复告警（getCurrentAdapter 有 50+ 调用点）
         getCurrentProtocolResolution();
@@ -239,7 +240,20 @@ describe('协议判定来源与 host 推断告警（#8 衍生）', () => {
             String(c[0]).includes('未声明 type'),
         );
         expect(hits).toHaveLength(1);
-        expect(String(hits[0][0])).toContain('type = "firstParty"');
+        expect(String(hits[0][0])).toContain('openai-compatible');
+    });
+
+    it('纯 env（无 providers 条目）+ 非官方 host → 仍按 host 推断（source: host）', () => {
+        process.env.ANTHROPIC_BASE_URL = 'https://pure-env-inferred.example.com';
+        vi.mocked(getInitialSettings).mockReturnValue({} as never);
+        adapterRegistry.reset();
+        initAdapters();
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        expect(getCurrentProtocolResolution()).toEqual({
+            protocol: 'openai-compatible',
+            source: 'host',
+        });
     });
 });
 

@@ -53,6 +53,18 @@ describe('getAPIProvider', () => {
     const mod = await import('src/utils/model/providers')
     expect(mod.getAPIProvider()).toBe('openai-compatible')
   })
+
+  it('具名 provider 未声明 type + 非官方 host → firstParty（#8.1 不再按 host 猜）', async () => {
+    process.env['ANTHROPIC_BASE_URL'] = 'https://gw.example.com'
+    const settings = await import('src/utils/settings/settings')
+    vi.mocked(settings.getInitialSettings).mockReturnValue({
+      activeProvider: 'gw',
+      providers: { gw: { env: { ANTHROPIC_BASE_URL: 'https://gw.example.com' } } },
+    } as never)
+    const mod = await import('src/utils/model/providers')
+    expect(mod.getAPIProvider()).toBe('firstParty')
+    vi.mocked(settings.getInitialSettings).mockReturnValue({})
+  })
 })
 
 describe('ProviderConfig', () => {

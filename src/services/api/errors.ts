@@ -29,6 +29,7 @@ import {
   isNonCustomOpusModel,
 } from 'src/utils/model/model.js'
 import { getModelStrings } from 'src/utils/model/modelStrings.js'
+import { shouldSuggestOpenAICompatibleType } from 'src/utils/model/providers.js'
 import { getIsNonInteractiveSession } from '../../bootstrap/state.js'
 import {
   API_PDF_MAX_PAGES,
@@ -914,6 +915,26 @@ export function getAssistantMessageFromError(
       content: getIsNonInteractiveSession()
         ? '当前模型不支持图片输入（image_input），请切换到视觉模型（如 *-vision / gpt-4o / qwen-vl）。'
         : '当前模型不支持图片输入（image_input），请切换到视觉模型（如 *-vision / gpt-4o / qwen-vl）。\n可用 modelCapabilityOverrides.<model>.image_input: false 关闭该模型的图片发送。',
+      error: 'invalid_request',
+      errorDetails: error.message,
+    })
+  }
+
+  // #8.1 反向协议提示：协议按原生 anthropic 处理，但 base_url 指向非官方 host
+  // 且该 provider 未显式声明 type —— 上游 400 很可能是「其实是 OpenAI 兼容端点，
+  // 被按 Messages 格式请求」。与 shim 的 404 提示对称，给出可操作建议。
+  // 放在通用兜底之前、具体 400 handler 之后：不抢更精确的错误分类。
+  if (
+    error instanceof APIError &&
+    error.status === 400 &&
+    shouldSuggestOpenAICompatibleType()
+  ) {
+    return createAssistantAPIErrorMessage({
+      content:
+        `${API_ERROR_MESSAGE_PREFIX}: ${error.message}\n\n` +
+        '若该端点是 OpenAI 兼容（Chat Completions）端点，请在 settings.json 配置 ' +
+        'providers.<name>.type = "openai-compatible"；若确为 Anthropic Messages 格式，' +
+        '请显式声明 providers.<name>.type = "firstParty"。',
       error: 'invalid_request',
       errorDetails: error.message,
     })
