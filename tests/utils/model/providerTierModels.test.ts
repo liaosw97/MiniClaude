@@ -119,6 +119,18 @@ describe('provider 档位模型（defaultModels）接线', () => {
     expect(getDefaultSonnetModel()).toBe('session-sonnet')
   })
 
+  it('会话 provider 未配置某档位时，不回落到旧的全局 provider', () => {
+    vi.mocked(getSettings_DEPRECATED).mockReturnValue({
+      activeProvider: 'global-provider',
+      providers: {
+        'global-provider': { defaultModels: { opus: 'global-opus' } },
+      },
+    } as never)
+    setActiveProviderTierModels({ sonnet: 'session-sonnet' })
+
+    expect(getDefaultSonnetModel()).toBe('session-sonnet')
+    expect(getDefaultOpusModel()).not.toBe('global-opus')
+  })
   it('ANTHROPIC_SMALL_FAST_MODEL 仍优先于 defaultModels.haiku（更具体的设置胜出）', () => {
     process.env.ANTHROPIC_SMALL_FAST_MODEL = 'small-fast'
     setActiveProviderTierModels({ haiku: 'provider-haiku' })

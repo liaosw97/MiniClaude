@@ -110,16 +110,19 @@ function injectEnvWithCleanup(
   env: Record<string, string>,
   recordAsSession: boolean,
 ): void {
-  // 清理：session env keys 总是清理（global 切换清除 session env —— 审核补充 7）；
-  // lastInjectedGlobalKeys 在 global 路径再清理（避免误删用户手工 export 的变量）。
-  const toRemove = new Set<string>(sessionEnvKeys)
-  if (!recordAsSession) {
-    for (const key of lastInjectedGlobalKeys) toRemove.add(key)
-    lastInjectedGlobalKeys = []
-  }
+  // 清理本进程之前注入的 session/global key。即使当前是 session 切换，也必须先清理
+  // 启动或上一次全局激活留下的值，否则补缺语义会让新 provider 继续使用旧 endpoint/token。
+  // 仅当 process.env[key] 仍等于本进程注入的值时删除，避免误删用户后来手工修改的变量。
+  const toRemove = new Set<string>([
+    ...sessionEnvKeys,
+    ...lastInjectedGlobalKeys,
+  ])
+  // 本轮清理后旧记录不再代表当前注入值；无论本次是 session 还是 global 切换都要清空。
+  // 若用户已经改写过某个变量，后续切换也不应再把它当作本进程注入值删除。
+  lastInjectedGlobalKeys = []
   for (const key of toRemove) {
     const expected = sessionInjectedValues[key] ?? lastInjectedGlobalValues[key]
-    if (expected === undefined || process.env[key] === expected) {
+    if (expected !== undefined && process.env[key] === expected) {
       delete process.env[key]
     }
     delete sessionInjectedValues[key]

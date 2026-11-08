@@ -4,6 +4,7 @@ import {
   getSessionProvider,
   getSessionEnvKeys,
   getActiveProviderName,
+  injectProviderEnvAtStartup,
   resetActivationStateForTestingOnly,
 } from 'src/commands/provider/providerActivation'
 import { isProviderManagedEnvVar } from 'src/utils/managedEnvConstants'
@@ -193,6 +194,42 @@ describe('providerActivation', () => {
     expect(getSessionEnvKeys()).toContain('ANTHROPIC_BASE_URL')
   })
 
+  it('session-only 切换会清理启动阶段注入的旧 endpoint/token', () => {
+    injectProviderEnvAtStartup({
+      ANTHROPIC_BASE_URL: 'https://provider-a.example.com',
+      ANTHROPIC_AUTH_TOKEN: 'token-a',
+    })
+
+    const result = activateProvider(
+      'provider-b',
+      {
+        env: {
+          ANTHROPIC_BASE_URL: 'https://provider-b.example.com',
+          ANTHROPIC_AUTH_TOKEN: 'token-b',
+        },
+      },
+      { sessionOnly: true },
+    )
+
+    expect(result.error).toBeNull()
+    expect(process.env.ANTHROPIC_BASE_URL).toBe('https://provider-b.example.com')
+    expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-b')
+  })
+
+  it('session-only 切换不会删除用户后来修改过的启动注入变量', () => {
+    injectProviderEnvAtStartup({
+      ANTHROPIC_BASE_URL: 'https://provider-a.example.com',
+    })
+    process.env.ANTHROPIC_BASE_URL = 'https://user.example.com'
+
+    activateProvider(
+      'provider-b',
+      { env: { ANTHROPIC_BASE_URL: 'https://provider-b.example.com' } },
+      { sessionOnly: true },
+    )
+
+    expect(process.env.ANTHROPIC_BASE_URL).toBe('https://user.example.com')
+  })
   it('global switch clears session env keys and resets sessionProvider (review item 7/10)', () => {
     activateProvider('deepseek', { ...BASE_PROVIDER }, { sessionOnly: true })
     activateProvider('other', { env: { ANTHROPIC_BASE_URL: 'https://other.example.com' } }, {})

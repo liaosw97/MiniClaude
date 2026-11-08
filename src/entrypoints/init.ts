@@ -13,7 +13,7 @@ import {
 import { preconnectAnthropicApi } from '../utils/apiPreconnect.js';
 import { applyExtraCACertsFromConfig } from '../utils/caCertsConfig.js';
 import { registerCleanup } from '../utils/cleanupRegistry.js';
-import { enableConfigs, recordFirstStartTime } from '../utils/config.js';
+import { enableConfigs, getGlobalConfig, recordFirstStartTime } from '../utils/config.js';
 import { logForDebugging } from '../utils/debug.js';
 import { detectCurrentRepository } from '../utils/detectRepository.js';
 import { logForDiagnosticsNoPII } from '../utils/diagLogs.js';
@@ -52,12 +52,12 @@ export const init = memoize(async (): Promise<void> => {
         // 保证 initAdapters() 内部 getInitialSettings() 与 provider 环境变量判断正确。
         // 动态 import 避免循环依赖。
         const { initAdapters, resolveActiveProviderEnv } = await import('../services/api/protocol/registry.js');
-        // #8.1：先把 host 推断结果固化为显式 providers.<name>.type，再建注册表。
-        // 顺序不可颠倒：runMigrations() 在 preAction 的 init() 之后才执行，
-        // 若迁移晚于 initAdapters，本次启动的适配器会按「缺 type」注册（漏掉 openai-compatible）。
-        // 迁移是幂等的（已显式声明的 provider 不写盘），重复调用无副作用。
-        const { materializeProviderTypes } = await import('../migrations/materializeProviderTypes.js');
-        materializeProviderTypes();
+        // 仅在迁移版本尚未达到 #8.1 时执行。不能每次启动无条件固化，否则用户删除 type
+        // 后下一次启动又会被 host 推断结果写回，显式声明制失效。
+        const { materializeProviderTypes, PROVIDER_TYPE_MIGRATION_VERSION } = await import('../migrations/materializeProviderTypes.js');
+        if ((getGlobalConfig().migrationVersion ?? 0) < PROVIDER_TYPE_MIGRATION_VERSION) {
+            materializeProviderTypes();
+        }
         initAdapters();
         // 将当前激活 provider 的 env 合并进 process.env（仅补缺，不覆盖已设置变量）。
         // 时序：此时顶层 env 已入 process.env（applySafeConfigEnvironmentVariables 在

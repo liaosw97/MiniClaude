@@ -24,6 +24,8 @@ export interface ProviderTierModels {
 }
 
 let activeTierModels: ProviderTierModels | undefined
+/** 当前进程是否已经激活过 provider；区分「无档位配置」与「尚未激活」。 */
+let hasActiveProvider = false
 /** 激活次数：供依赖「当前 provider」的 memoize 缓存失效（比逐次读盘便宜） */
 let activationEpoch = 0
 
@@ -32,6 +34,7 @@ export function setActiveProviderTierModels(
   models: ProviderTierModels | undefined,
 ): void {
   activeTierModels = models
+  hasActiveProvider = true
   activationEpoch++
 }
 
@@ -47,6 +50,7 @@ export function getProviderActivationEpoch(): number {
 /** 仅供测试：重置模块级状态 */
 export function resetActiveProviderTierModelsForTestingOnly(): void {
   activeTierModels = undefined
+  hasActiveProvider = false
   activationEpoch = 0
 }
 
@@ -61,6 +65,9 @@ export function getProviderTierModel(
   tier: keyof ProviderTierModels,
 ): string | undefined {
   const fromActivation = getActiveProviderTierModels()?.[tier]
+  // 已激活 provider 后，未配置的档位必须保持未配置，不能回落到旧的全局 provider。
+  // 只有进程启动且尚未激活过 provider 时，才使用 settings.activeProvider 作为初始值。
+  if (hasActiveProvider) return fromActivation
   if (fromActivation) return fromActivation
   const settings = getSettings_DEPRECATED() as
     | {

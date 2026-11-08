@@ -7,8 +7,10 @@
 // 用户」从 openai-compatible 突然变成 anthropic（原生 Messages 打到 Chat Completions 端点）。
 // 因此先用本迁移把**当前推断结果**写回配置：升级前后行为完全一致，之后解析层不再猜。
 //
-// 只处理 type 缺失或为 'auto' 的 provider；显式声明（含 firstParty / openai-compatible /
-// gemini / bedrock）一律不动。写回走 updateSettingsForSource（内部会失效 settings 缓存）。
+// 只处理 type 缺失的 provider；显式声明（含 auto / firstParty / openai-compatible / gemini /
+// bedrock）一律不动。写回走 updateSettingsForSource（内部会失效 settings 缓存）。
+
+export const PROVIDER_TYPE_MIGRATION_VERSION = 12
 
 import { resolveProtocolWithSource } from '../commands/provider/resolve.js'
 import { logForDebugging } from '../utils/debug.js'
@@ -43,7 +45,7 @@ export function materializeProviderTypes(): void {
       // 只处理**完全缺失 type** 的 provider。
       // 显式 `type: 'auto'` 是用户「跟随 CLAUDE_CODE_API_PROVIDER」的声明，不能被固化：
       // 固化后写回的显式 type 会反过来覆盖环境变量，破坏 auto 语义（#8.2）。
-      if (config.type) {
+      if (config.type !== undefined) {
         nextProviders[name] = config
         continue
       }
