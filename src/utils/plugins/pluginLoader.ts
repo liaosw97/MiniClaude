@@ -45,7 +45,8 @@ import {
   symlink,
 } from 'fs/promises'
 import memoize from 'lodash-es/memoize.js'
-import { basename, dirname, join, relative, resolve, sep } from 'path'
+import { homedir } from 'os'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { getInlinePlugins } from '../../bootstrap/state.js'
 import {
   BUILTIN_MARKETPLACE_NAME,
@@ -851,6 +852,83 @@ export async function installFromGitSubdir(
 }
 
 /**
+ * Run a command source and materialize the plugin it prints.
+ *
+ * Command sources are intentionally executed through the platform shell: the
+ * marketplace format defines `command` as a user-reviewable shell command.
+ * The command must print exactly one absolute directory path and nothing else.
+ */
+export async function installFromCommand(
+  command: string,
+  targetPath: string,
+  options: { timeout?: number; mode?: 'copy' | 'link' } = {},
+): Promise<void> {
+  if (options.mode === 'link' && process.platform === 'win32') {
+    throw new Error('Command plugin sources with mode "link" are not supported on Windows')
+  }
+
+  const shell = process.platform === 'win32' ? 'cmd.exe' : 'sh'
+  const args = process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-c', command]
+  const result = await execFileNoThrowWithCwd(shell, args, {
+    cwd: homedir(),
+    timeout: (options.timeout ?? 60) * 1000,
+    preserveOutputOnError: true,
+  })
+
+  if (result.code !== 0) {
+    throw new Error(
+      `Command source failed with exit code ${result.code}: ${result.stderr || result.stdout}`,
+    )
+  }
+
+  const output = result.stdout.trim()
+  const lines = output.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+  if (lines.length !== 1 || !isAbsolute(lines[0]!)) {
+    throw new Error('Command source must print exactly one absolute plugin directory path')
+  }
+
+  const sourcePath = resolve(lines[0]!)
+  const sourceStat = await stat(sourcePath)
+  if (!sourceStat.isDirectory()) {
+    throw new Error(`Command source path is not a directory: ${sourcePath}`)
+  }
+
+  const entries = await readdir(sourcePath, { withFileTypes: true })
+  if (
+    entries.length === 0 ||
+    !entries.some(entry =>
+      ['.claude-plugin', 'skills', 'commands', 'agents', 'hooks'].includes(
+        entry.name,
+      ),
+    )
+  ) {
+    throw new Error(`Command source does not contain plugin content: ${sourcePath}`)
+  }
+
+  if (options.mode === 'link') {
+    await getFsImplementation().mkdir(targetPath)
+    const sourceRoot = resolve(sourcePath) + sep
+    for (const entry of entries) {
+      const entryPath = join(sourcePath, entry.name)
+      if (entry.isSymbolicLink()) {
+        const resolvedEntry = await realpath(entryPath)
+        if (
+          resolvedEntry !== resolve(sourcePath) &&
+          !resolvedEntry.startsWith(sourceRoot)
+        ) {
+          throw new Error(
+            `Command source link points outside the plugin directory: ${entry.name}`,
+          )
+        }
+      }
+      await symlink(entryPath, join(targetPath, entry.name))
+    }
+  } else {
+    await copyDir(sourcePath, targetPath)
+  }
+}
+
+/**
  * Install a plugin from a local path
  */
 async function installFromLocal(
@@ -896,6 +974,9 @@ export function generateTemporaryCacheNameForPlugin(
         break
       case 'git-subdir':
         prefix = 'subdir'
+        break
+      case 'command':
+        prefix = 'command'
         break
       default:
         prefix = 'unknown'
@@ -955,6 +1036,12 @@ export async function cachePlugin(
             source.ref,
             source.sha,
           )
+          break
+        case 'command':
+          await installFromCommand(source.command, tempPath, {
+            timeout: source.timeout,
+            mode: source.mode,
+          })
           break
         case 'pip':
           throw new Error('Python package plugins are not yet supported')
@@ -2282,25 +2369,31 @@ async function loadPluginFromMarketplaceEntry(
       //    3. Marketplace entry version, 4. source.sha (pinned commits — the
       //    exact value the post-clone call at cached.gitCommitSha would see),
       //    5. 'unknown' → ref-tracked, falls through to clone by design.
-      const version = await calculatePluginVersion(
-        pluginId,
-        entry.source,
-        undefined,
-        undefined,
-        installedVersion ?? entry.version,
-        'sha' in entry.source ? entry.source.sha : undefined,
-      )
+      const isCommandSource = entry.source.source === 'command'
+      // Command sources are intentionally re-run instead of reusing an older
+      // versioned cache: their output may change without a marketplace entry
+      // change, and Claude Code refreshes them on each explicit plugin load.
+      const version = isCommandSource
+        ? 'unknown'
+        : await calculatePluginVersion(
+            pluginId,
+            entry.source,
+            undefined,
+            undefined,
+            installedVersion ?? entry.version,
+            'sha' in entry.source ? entry.source.sha : undefined,
+          )
 
       const versionedPath = getVersionedCachePath(pluginId, version)
 
       // Check for cached version — ZIP file (zip cache mode) or directory
       const zipPath = getVersionedZipCachePath(pluginId, version)
-      if (isPluginZipCacheEnabled() && (await pathExists(zipPath))) {
+      if (!isCommandSource && isPluginZipCacheEnabled() && (await pathExists(zipPath))) {
         logForDebugging(
           `Using versioned cached plugin ZIP ${entry.name} from ${zipPath}`,
         )
         pluginPath = zipPath
-      } else if (await pathExists(versionedPath)) {
+      } else if (!isCommandSource && (await pathExists(versionedPath))) {
         logForDebugging(
           `Using versioned cached plugin ${entry.name} from ${versionedPath}`,
         )
@@ -2313,10 +2406,12 @@ async function loadPluginFromMarketplaceEntry(
         // the freshness mechanism). If the clone fails, the plugin is simply
         // disabled for this session — errorsOut.push below surfaces it.
         const seedPath =
-          (await probeSeedCache(pluginId, version)) ??
-          (version === 'unknown'
-            ? await probeSeedCacheAnyVersion(pluginId)
-            : null)
+          !isCommandSource
+            ? (await probeSeedCache(pluginId, version)) ??
+              (version === 'unknown'
+                ? await probeSeedCacheAnyVersion(pluginId)
+                : null)
+            : null
         if (seedPath) {
           pluginPath = seedPath
           logForDebugging(
@@ -2347,6 +2442,18 @@ async function loadPluginFromMarketplaceEntry(
                   installedVersion ?? entry.version,
                   cached.gitCommitSha,
                 )
+
+          // Command sources may produce new content under the same manifest
+          // version, so replace an existing command cache before copying.
+          if (isCommandSource) {
+            await rm(getVersionedCachePath(pluginId, actualVersion), {
+              recursive: true,
+              force: true,
+            })
+            await rm(getVersionedZipCachePath(pluginId, actualVersion), {
+              force: true,
+            })
+          }
 
           // Copy to versioned cache
           // For external sources, marketplaceDir is not applicable (already downloaded)

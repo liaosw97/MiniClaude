@@ -1057,7 +1057,8 @@ export const gitSha = lazySchema(() =>
  * Schema for plugin source locations
  *
  * Defines various ways to reference and install plugins including
- * local paths, npm packages, Python packages, git URLs, and GitHub repos.
+ * local paths, npm packages, Python packages, git URLs, GitHub repos, and
+ * commands that generate a plugin directory.
  */
 export const PluginSourceSchema = lazySchema(() =>
   z.union([
@@ -1155,10 +1156,35 @@ export const PluginSourceSchema = lazySchema(() =>
         'Plugin located in a subdirectory of a larger repository (monorepo). ' +
           'Only the specified subdirectory is materialized; the rest of the repo is not downloaded.',
       ),
-    // TODO (future work) gist
-    // TODO (future work) single file?
+    z.object({
+      source: z.literal('command'),
+      command: z
+        .string()
+        .min(1)
+        .max(500)
+        .regex(/^[\x20-\x7E]*$/, 'Command must contain printable ASCII only')
+        .refine(command => !/ {4,}/.test(command), {
+          message: 'Command cannot contain runs of four or more spaces',
+        })
+        .describe('Shell command that prints the absolute plugin directory'),
+      timeout: z
+        .number()
+        .int()
+        .min(1)
+        .max(600)
+        .optional()
+        .default(60)
+        .describe('Command timeout in seconds'),
+      mode: z
+        .enum(['copy', 'link'])
+        .optional()
+        .default('copy')
+        .describe('Whether to copy the generated plugin or link it in place'),
+    }),
+    // TODO (future work) archive
   ]),
 )
+
 
 /**
  * Narrow plugin entry for settings-sourced marketplaces.
@@ -1201,7 +1227,7 @@ const SettingsMarketplacePluginSchema = lazySchema(() =>
     .refine(p => typeof p.source !== 'string', {
       message:
         'Plugins in a settings-sourced marketplace must use remote sources ' +
-        '(github, git-subdir, npm, url, pip). Relative-path sources like "./foo" ' +
+        '(github, git-subdir, npm, url, pip, command). Relative-path sources like "./foo" ' +
         'have no marketplace repository to resolve against.',
     }),
 )
@@ -1297,8 +1323,15 @@ export const PluginMarketplaceSchema = lazySchema(() =>
       'Marketplace maintainer or curator information',
     ),
     plugins: z
-      .array(PluginMarketplaceEntrySchema())
-      .describe('Collection of available plugins in this marketplace'),
+      .array(PluginMarketplaceEntrySchema().catch(undefined))
+      .transform(entries =>
+        entries.filter(
+          (entry): entry is PluginMarketplaceEntry => entry !== undefined,
+        ),
+      )
+      .describe(
+        'Collection of available plugins in this marketplace; invalid entries are skipped',
+      ),
     forceRemoveDeletedPlugins: z
       .boolean()
       .optional()
