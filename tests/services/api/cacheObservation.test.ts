@@ -93,6 +93,26 @@ describe('cache observation', () => {
     expect(second).not.toContain('private prompt')
   })
 
+  it('flags prefix comparison truncation so long sessions cannot masquerade as stable prefix', () => {
+    const messages = Array.from({ length: 2049 }, (_, i) => ({
+      role: 'user',
+      content: `m${i}`,
+    }))
+    observeRequest({ model: 'm', messages })
+
+    expect(getCacheObservationReport().requests[0]?.prefixTruncated).toBe(true)
+    const message = mockLogForDebugging.mock.calls[0]?.[0] as string
+    expect(message).toContain('prefixTruncated=true')
+  })
+
+  it('reports prefixTruncated=false when the whole message list is tracked', () => {
+    observeRequest({ model: 'm', messages: [{ role: 'user', content: 'a' }] })
+
+    expect(getCacheObservationReport().requests[0]?.prefixTruncated).toBe(false)
+    const message = mockLogForDebugging.mock.calls[0]?.[0] as string
+    expect(message).toContain('prefixTruncated=false')
+  })
+
   it('emits a redacted debug summary per usage with reported cache fields', () => {
     observeUsage(
       {

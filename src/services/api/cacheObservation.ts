@@ -14,6 +14,8 @@ type RequestObservation = {
   turn: number
   requestHash: string
   prefixBrokenAt: number | null
+  /** 消息数超过 MAX_TRACKED_MESSAGE_HASHES：更深的差异无法比对，不得读作“前缀未变” */
+  prefixTruncated: boolean
   modelChanged: boolean
   toolsChanged: boolean
   systemChanged: boolean
@@ -79,6 +81,7 @@ export function observeRequest(payload: unknown): void {
       ? payload as Record<string, unknown>
       : {}
     const messages = Array.isArray(body.messages) ? body.messages : []
+    const prefixTruncated = messages.length > MAX_TRACKED_MESSAGE_HASHES
     const messageHashes = messages
       .slice(0, MAX_TRACKED_MESSAGE_HASHES)
       .map(message => hash(message))
@@ -101,6 +104,7 @@ export function observeRequest(payload: unknown): void {
       turn: ++requestTurn,
       requestHash: hash(payload),
       prefixBrokenAt,
+      prefixTruncated,
       modelChanged: previousMessageHashes !== undefined && modelHash !== previousModelHash,
       toolsChanged: previousMessageHashes !== undefined && toolsHash !== previousToolsHash,
       systemChanged: previousMessageHashes !== undefined && systemHash !== previousSystemHash,
@@ -117,6 +121,7 @@ export function observeRequest(payload: unknown): void {
       `api: cache-obs request turn=${observation.turn}` +
         ` requestHash=${observation.requestHash.slice(0, 8)}` +
         ` prefixBrokenAt=${observation.prefixBrokenAt ?? 'null'}` +
+        ` prefixTruncated=${observation.prefixTruncated}` +
         ` modelChanged=${observation.modelChanged}` +
         ` toolsChanged=${observation.toolsChanged}` +
         ` systemChanged=${observation.systemChanged}`,
