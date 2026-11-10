@@ -18,6 +18,18 @@ export interface TraceRecorderOptions {
   storeStreamEvents?: boolean
 }
 
+/**
+ * 非 JSON 响应体的最多留存字符数。
+ * 部分网关的 4xx（如 413 prompt too long）返回 text/html，JSON 解析会失败，
+ * 此前整段丢弃，导致错误原文无法用于兼容性核对。
+ */
+export const RAW_BODY_MAX_CHARS = 8192
+
+/** 是否留存逐条 SSE 原始事件（默认关闭；`--trace-stream-events` 开启） */
+export function isStreamEventStorageEnabled(): boolean {
+  return process.env.TRACE_STORE_STREAM_EVENTS === 'true'
+}
+
 let turnCounter: TurnCounter = createTurnCounter()
 
 /**
@@ -168,7 +180,10 @@ export function createTraceFetch(
   options: TraceRecorderOptions = {},
   innerFetch?: typeof globalThis.fetch
 ): ((input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) | undefined {
-  const { enabled = true, storeStreamEvents = false } = options
+  const {
+    enabled = true,
+    storeStreamEvents = isStreamEventStorageEnabled(),
+  } = options
 
   if (!enabled) {
     return undefined
@@ -273,6 +288,8 @@ export function createTraceFetch(
               usage: normalized as any,
               normalized_usage: normalized as any,
               status: response.status,
+              // 仅显式开启时留存：未知 chunk 形态 / 缺失 id·model 只能从原始逐条事件看出
+              ...(storeStreamEvents ? { stream_events: reassembler.getEvents() } : {}),
             }
           }
           await appendTraceRecord(sessionId, responseRecord, undefined, configDir)
@@ -309,9 +326,24 @@ export function createTraceFetch(
       trackTraceWrite((async () => {
         let responseBody: any = undefined
         try {
-          responseBody = await responseClone.json()
+          // 先一次性读文本再自行解析：json() 失败已消耗 body，原实现的错误原文
+          // 会连同异常一起被吞掉（非 JSON 的 4xx → 无任何证据留存）。
+          const rawText = await responseClone.text()
+          if (rawText.trim() !== '') {
+            try {
+              responseBody = JSON.parse(rawText)
+            } catch {
+              responseBody = {
+                rawText:
+                  rawText.length > RAW_BODY_MAX_CHARS
+                    ? rawText.slice(0, RAW_BODY_MAX_CHARS)
+                    : rawText,
+                truncated: rawText.length > RAW_BODY_MAX_CHARS,
+              }
+            }
+          }
         } catch (error) {
-          // 忽略响应解析错误
+          // 读取失败（连接中断等）：保持 body 为空，不阻塞记录
         }
         // #26: 非流式路径同样写 normalized_usage（消费方按 data?.normalized_usage 优先读取）
         const rawUsage = responseBody?.usage

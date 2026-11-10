@@ -175,6 +175,13 @@ async function main(): Promise<void> {
     process.env.CLAUDE_CODE_SIMPLE = '1';
   }
 
+  // --trace-stream-events: 留存逐条 SSE 原始事件（隐含 --trace，不启动 viewer）
+  // 用于核对非标准 finish_reason / 缺 id·model 的 chunk / 未知 chunk 形态
+  if (args.includes('--trace-stream-events')) {
+    process.env.TRACE_ENABLED = 'true'
+    process.env.TRACE_STORE_STREAM_EVENTS = 'true'
+  }
+
   // --trace: enable trace recording and viewer
   if (args.includes('--trace')) {
     process.env.TRACE_ENABLED = 'true'

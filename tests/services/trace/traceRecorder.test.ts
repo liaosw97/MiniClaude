@@ -510,3 +510,150 @@ describe('SSE streaming response', () => {
     globalThis.fetch = originalFetch
   })
 })
+
+describe('非 JSON 响应体兜底', () => {
+  it('records rawText when an upstream error body is not JSON', async () => {
+    const { createTraceFetch } = await import('../../../src/services/trace/traceRecorder')
+    const { createSessionEntry, getSessionTrace } = await import('../../../src/services/trace/traceStore')
+    const sessionId = 'test-nonjson-413'
+    const traceFetch = createTraceFetch(sessionId, testDir)
+
+    await createSessionEntry(sessionId, 'deepseek', testDir)
+
+    const htmlBody = '<html><body>413 Payload Too Large: prompt is too long (9000 tokens &gt; 8192)</body></html>'
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = async () =>
+      new Response(htmlBody, {
+        status: 413,
+        headers: { 'content-type': 'text/html' },
+      })
+
+    try {
+      await traceFetch('https://api.example.com', {
+        method: 'POST',
+        body: JSON.stringify({ model: 'deepseek' }),
+      })
+      await flushPendingTraceWrites()
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+
+    const records = await getSessionTrace(sessionId, testDir)
+    const responseRecord = records.find((r: any) => r.type === 'response')
+    expect(responseRecord).toBeDefined()
+    expect(responseRecord!.data.status).toBe(413)
+    expect(responseRecord!.data.body?.rawText).toContain('prompt is too long')
+    expect(responseRecord!.data.body?.truncated).toBe(false)
+  })
+
+  it('truncates oversized raw bodies instead of dropping them', async () => {
+    const { createTraceFetch, RAW_BODY_MAX_CHARS } = await import('../../../src/services/trace/traceRecorder')
+    const { createSessionEntry, getSessionTrace } = await import('../../../src/services/trace/traceStore')
+    const sessionId = 'test-nonjson-huge'
+    const traceFetch = createTraceFetch(sessionId, testDir)
+
+    await createSessionEntry(sessionId, 'deepseek', testDir)
+
+    const huge = 'x'.repeat(RAW_BODY_MAX_CHARS + 500)
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = async () =>
+      new Response(huge, { status: 500, headers: { 'content-type': 'text/plain' } })
+
+    try {
+      await traceFetch('https://api.example.com', {
+        method: 'POST',
+        body: JSON.stringify({ model: 'deepseek' }),
+      })
+      await flushPendingTraceWrites()
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+
+    const records = await getSessionTrace(sessionId, testDir)
+    const responseRecord = records.find((r: any) => r.type === 'response')
+    expect(responseRecord!.data.body?.truncated).toBe(true)
+    expect(responseRecord!.data.body?.rawText.length).toBe(RAW_BODY_MAX_CHARS)
+  })
+})
+
+describe('原始流式事件留存（opt-in）', () => {
+  const sseChunks = [
+    'data: {"type":"message_start","message":{"id":"msg_1","role":"assistant"}}\n\n',
+    'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}\n\n',
+    'data: [DONE]\n\n',
+  ]
+
+  function sseResponse(): Response {
+    const encoder = new TextEncoder()
+    let index = 0
+    const stream = new ReadableStream({
+      pull(controller) {
+        if (index < sseChunks.length) {
+          controller.enqueue(encoder.encode(sseChunks[index++]))
+        } else {
+          controller.close()
+        }
+      },
+    })
+    return new Response(stream, { headers: { 'content-type': 'text/event-stream' } })
+  }
+
+  it('does not store raw stream events by default', async () => {
+    delete process.env.TRACE_STORE_STREAM_EVENTS
+    const { createTraceFetch } = await import('../../../src/services/trace/traceRecorder')
+    const { createSessionEntry, getSessionTrace } = await import('../../../src/services/trace/traceStore')
+    const sessionId = 'test-sse-no-events'
+    const traceFetch = createTraceFetch(sessionId, testDir)
+
+    await createSessionEntry(sessionId, 'deepseek-chat', testDir)
+
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = async () => sseResponse()
+    try {
+      await traceFetch('https://api.example.com', {
+        method: 'POST',
+        body: JSON.stringify({ model: 'deepseek-chat', stream: true }),
+      })
+      await flushPendingTraceWrites()
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+
+    const records = await getSessionTrace(sessionId, testDir)
+    const responseRecord = records.find((r: any) => r.type === 'response')
+    expect(responseRecord).toBeDefined()
+    expect(responseRecord!.data.stream_events).toBeUndefined()
+  })
+
+  it('stores raw stream events when TRACE_STORE_STREAM_EVENTS=true', async () => {
+    process.env.TRACE_STORE_STREAM_EVENTS = 'true'
+    const { createTraceFetch } = await import('../../../src/services/trace/traceRecorder')
+    const { createSessionEntry, getSessionTrace } = await import('../../../src/services/trace/traceStore')
+    const sessionId = 'test-sse-with-events'
+    const traceFetch = createTraceFetch(sessionId, testDir)
+
+    await createSessionEntry(sessionId, 'deepseek-chat', testDir)
+
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = async () => sseResponse()
+    try {
+      await traceFetch('https://api.example.com', {
+        method: 'POST',
+        body: JSON.stringify({ model: 'deepseek-chat', stream: true }),
+      })
+      await flushPendingTraceWrites()
+    } finally {
+      globalThis.fetch = originalFetch
+      delete process.env.TRACE_STORE_STREAM_EVENTS
+    }
+
+    const records = await getSessionTrace(sessionId, testDir)
+    const responseRecord = records.find((r: any) => r.type === 'response')
+    expect(responseRecord).toBeDefined()
+    const events = responseRecord!.data.stream_events as Array<{ data: string }>
+    expect(Array.isArray(events)).toBe(true)
+    expect(events.length).toBe(sseChunks.length)
+    // 原始 chunk 必须逐条保留，含非标准/未知形态（这里是最小 Anthropic 形态）
+    expect(events[0]!.data).toContain('message_start')
+  })
+})

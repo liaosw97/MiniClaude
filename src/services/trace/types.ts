@@ -7,7 +7,10 @@ export interface TraceRecord {
   timestamp: string
   data: {
     body?: unknown
+    /** 原始请求头（已脱敏） */
     headers?: Record<string, string>
+    /** SSE 原始事件逐条留存，仅 TRACE_STORE_STREAM_EVENTS=true 时存在 */
+    stream_events?: unknown[]
     turn?: number
     /** 请求方法（request 记录；持久化广播格式的 method，供历史数据回放） */
     method?: string
