@@ -3,6 +3,10 @@ import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { OpenAICompatibleAdapter } from 'src/services/api/protocol/openai-adapter'
 import { createOpenAIFetchAdapter } from 'src/services/api/openai-fetch-adapter'
+import {
+  getCacheObservationReport,
+  resetCacheObservationForTestingOnly,
+} from 'src/services/api/cacheObservation'
 
 // ---------------------------------------------------------------------------
 // 本地 mock OpenAI 服务（/v1/chat/completions）
@@ -72,6 +76,7 @@ afterEach(async () => {
     await servers.pop()!.close()
   }
   vi.restoreAllMocks()
+  resetCacheObservationForTestingOnly()
 })
 
 function anthropicStreamBody(overrides: Record<string, unknown> = {}) {
@@ -121,10 +126,13 @@ describe('A1 shim 透传（用例 6）', () => {
 
     expect(mock.requests).toHaveLength(1)
     const sent = mock.requests[0].body as any
-    expect(sent.reasoning_effort).toBe('high') // #7：默认恒等映射，effort=high → high（不再下移为 medium）
+    expect(sent.reasoning_effort).toBe('high') // #7:默认恒等映射,effort=high → high(不再下移为 medium)
     expect(sent.max_tokens).toBe(1000)
     // reasoning_effort 模式思考开启 → 无 temperature
     expect(sent.temperature).toBeUndefined()
+    const report = getCacheObservationReport()
+    expect(report.requests).toHaveLength(1)
+    expect(report.requests[0]?.requestHash).toBeTruthy()
   })
 
   it('body 无 thinking（/think off 关闭路径）→ 不发 reasoning_effort', async () => {
@@ -772,7 +780,16 @@ describe('A4 usage 缓存统计（用例 17-20）', () => {
     // #4 方案 2：prompt_cache_miss_tokens 是「未命中缓存的普通输入」，不是缓存写入。
     // 映射到 creation 会让 input+read+creation 求和（10-7=3, +7, +3 = 13）超出 prompt_tokens。
     expect(text).not.toContain('cache_creation_input_tokens')
-    expect(text).toContain('"input_tokens":3') // 10 - 7 命中 = 3 miss，作为 input
+    expect(text).toContain('"input_tokens":3') // 10 - 7 hit = 3 miss，作为 input
+    const report = getCacheObservationReport()
+    expect(report.requests).toHaveLength(1)
+    expect(report.requests[0]?.requestHash).toBeTruthy()
+    expect(report.usages).toHaveLength(1)
+    expect(report.usages[0]?.source).toBe('stream')
+    expect(report.usages[0]?.reportedHitTokens).toBe(7)
+    expect(report.usages[0]?.reportedHitFields).toEqual(['prompt_cache_hit_tokens'])
+    expect(report.usages[0]?.reportedMissTokens).toBe(3)
+    expect(report.usages[0]?.reportedMissFields).toEqual(['prompt_cache_miss_tokens'])
   })
 
   it('OpenAI 嵌套字段 prompt_tokens_details.cached_tokens → 提取成功（用例 18）', async () => {
@@ -917,15 +934,17 @@ describe('A4 usage 缓存统计（用例 17-20）', () => {
     expect(parsed.content[0]).toEqual({ type: 'thinking', thinking: 'thinking...', signature: '' })
     expect(parsed.content[1]).toEqual({ type: 'text', text: 'Answer' })
     expect(parsed.usage).toEqual({
-      // R1：input_tokens 不含缓存命中（10 − 6 cache hit = 4，对齐 Anthropic 语义）；
-      // #4 方案 2：miss=4 不再映射 creation，它就是这 4 个 input（求和 == prompt_tokens 10）
       input_tokens: 4,
       output_tokens: 4,
       cache_read_input_tokens: 6,
     })
+    const report = getCacheObservationReport()
+    expect(report.requests).toHaveLength(1)
+    expect(report.usages).toHaveLength(1)
+    expect(report.usages[0]?.reportedHitTokens).toBe(6)
   })
 
-  it('显式 usageCacheFields.creation 开启缓存写入统计：input 扣减后三者求和仍等于 prompt_tokens', async () => {
+  it('显式 usageCacheFields.creation 开启缓存写入统计:input 扣减后三者求和仍等于 prompt_tokens', async () => {
     const mock = await startMockServer(() => ({
       status: 200,
       body: JSON.stringify({
@@ -960,6 +979,11 @@ describe('A4 usage 缓存统计（用例 17-20）', () => {
       }),
     )
     const parsed = JSON.parse(await resp.text())
+    const report = getCacheObservationReport()
+    expect(report.requests).toHaveLength(1)
+    expect(report.usages).toHaveLength(1)
+    expect(report.usages[0]?.source).toBe('non-stream')
+    expect(report.usages[0]?.reportedHitTokens).toBe(6)
     expect(parsed.usage).toEqual({
       input_tokens: 0, // 10 − 6 read − 4 creation
       output_tokens: 2,

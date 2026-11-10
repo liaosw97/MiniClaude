@@ -1,6 +1,7 @@
 // MiniClaude/src/services/api/protocol/openai-adapter.ts
 import OpenAI from 'openai'
 import { logForDebugging } from '../../../utils/debug.js'
+import { observeRequest, observeUsage } from '../cacheObservation.js'
 import {
   clampMaxOutputTokens,
   getProviderMaxOutputTokens,
@@ -311,7 +312,9 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
   private toUsage(
     usage: OpenAI.Completions.CompletionUsage | undefined,
     model: string,
+    source: 'stream' | 'non-stream',
   ): Usage {
+    observeUsage(usage, source)
     if (!usage) return { inputTokens: 0, outputTokens: 0 }
     const raw = usage as unknown as Record<string, unknown>
     // A5：Anthropic input_tokens 语义不含缓存命中与缓存写入——OpenAI prompt_tokens
@@ -723,12 +726,15 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
   async *sendStream(request: AdapterRequest): AsyncIterable<UnifiedStreamEvent> {
     const openai = this.createClient()
 
+    const body = this.buildRequestBody(request, true)
+    const requestBody = {
+      ...body,
+      stream_options:
+        this.config.includeUsage === false ? undefined : { include_usage: true }, // F7: usage 只在末尾 chunk 附带（旧 vLLM 等端点 400 时可关）
+    }
+    observeRequest(requestBody)
     const stream = await openai.chat.completions.create(
-      {
-        ...this.buildRequestBody(request, true),
-        stream_options:
-          this.config.includeUsage === false ? undefined : { include_usage: true }, // F7：usage 只在末尾 chunk 附带（旧 vLLM 等端点 400 时可关）
-      },
+      requestBody,
       // 透传 AbortSignal（signal 属于 RequestOptions，不是 body 字段）
       {
         ...(this.config.fetchOptions ?? {}),
@@ -751,7 +757,7 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
     for await (const chunk of stream) {
       if (chunk.usage) {
         // A4：usage 含缓存统计（prompt_cache_hit/miss_tokens → cacheRead/cacheCreation）
-        lastUsage = this.mergeUsage(lastUsage, this.toUsage(chunk.usage, request.model))
+        lastUsage = this.mergeUsage(lastUsage, this.toUsage(chunk.usage, request.model, 'stream'))
       }
       const events = this.toUnifiedEvents(
         chunk,
@@ -785,8 +791,10 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
   async sendNonStreaming(request: AdapterRequest): Promise<UnifiedResponse> {
     const openai = this.createClient()
 
+    const body = this.buildRequestBody(request, false)
+    observeRequest(body)
     const response = await openai.chat.completions.create(
-      this.buildRequestBody(request, false),
+      body,
       {
         ...(this.config.fetchOptions ?? {}),
         signal: request.signal,
@@ -854,7 +862,7 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
             : choice.finish_reason === 'length'
               ? 'max_tokens'
               : null,
-      usage: this.toUsage(response.usage ?? undefined, request.model),
+      usage: this.toUsage(response.usage ?? undefined, request.model, 'non-stream'),
       message: {
         role: 'assistant',
         content,
