@@ -1,4 +1,5 @@
 import { createHash } from 'crypto'
+import { logForDebugging } from '../../utils/debug.js'
 
 const MAX_OBSERVATIONS = 100
 const MAX_TRACKED_MESSAGE_HASHES = 2048
@@ -110,6 +111,16 @@ export function observeRequest(payload: unknown): void {
     previousModelHash = modelHash
     previousToolsHash = toolsHash
     previousSystemHash = systemHash
+    // 脱敏 debug 摘要：只含哈希与计数，不含原始 payload（计划 §4.5 / A3）。
+    // logForDebugging 自身保证非 --debug 会话不落盘（debug.ts:shouldLogDebugMessage）。
+    logForDebugging(
+      `api: cache-obs request turn=${observation.turn}` +
+        ` requestHash=${observation.requestHash.slice(0, 8)}` +
+        ` prefixBrokenAt=${observation.prefixBrokenAt ?? 'null'}` +
+        ` modelChanged=${observation.modelChanged}` +
+        ` toolsChanged=${observation.toolsChanged}` +
+        ` systemChanged=${observation.systemChanged}`,
+    )
   } catch {
     // Diagnostics must never affect the provider request.
   }
@@ -124,7 +135,7 @@ export function observeUsage(usage: unknown, source: UsageObservation['source'])
       : undefined
     const hit = collectFields(raw, CACHE_HIT_FIELDS)
     const miss = collectFields(raw, CACHE_MISS_FIELDS)
-    usageObservations.push({
+    const record: UsageObservation = {
       turn: ++usageTurn,
       source,
       reportedHitTokens: hit.value,
@@ -133,8 +144,20 @@ export function observeUsage(usage: unknown, source: UsageObservation['source'])
       reportedMissFields: miss.fields,
       promptTokens: typeof raw?.prompt_tokens === 'number' ? raw.prompt_tokens : null,
       completionTokens: typeof raw?.completion_tokens === 'number' ? raw.completion_tokens : null,
-    })
+    }
+    usageObservations.push(record)
     if (usageObservations.length > MAX_OBSERVATIONS) usageObservations.shift()
+    // 缺失字段显式输出 null / none，绝不默认为 0（计划 §4.7）。
+    logForDebugging(
+      `api: cache-obs usage turn=${record.turn}` +
+        ` source=${record.source}` +
+        ` hit=${record.reportedHitTokens ?? 'null'}` +
+        ` hitFields=${record.reportedHitFields.join(',') || 'none'}` +
+        ` miss=${record.reportedMissTokens ?? 'null'}` +
+        ` missFields=${record.reportedMissFields.join(',') || 'none'}` +
+        ` prompt=${record.promptTokens ?? 'null'}` +
+        ` completion=${record.completionTokens ?? 'null'}`,
+    )
   } catch {
     // Diagnostics must never affect the provider response.
   }

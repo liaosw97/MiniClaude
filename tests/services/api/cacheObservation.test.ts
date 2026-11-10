@@ -1,4 +1,12 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+// 观测摘要必须走 debug 日志（计划 §4.5：脱敏 debug 摘要），此处捕获其输出。
+// vi.hoisted：工厂会被提升到 import 之前执行，不能用普通顶层 const。
+const { mockLogForDebugging } = vi.hoisted(() => ({ mockLogForDebugging: vi.fn() }))
+vi.mock('../../../src/utils/debug.js', () => ({
+  logForDebugging: mockLogForDebugging,
+}))
+
 import {
   getCacheObservationReport,
   observeRequest,
@@ -6,7 +14,11 @@ import {
   resetCacheObservationForTestingOnly,
 } from '../../../src/services/api/cacheObservation.js'
 
-afterEach(() => resetCacheObservationForTestingOnly())
+// vi.mock 早于 import 生效；每个用例后复位内存观测与 mock。
+afterEach(() => {
+  resetCacheObservationForTestingOnly()
+  mockLogForDebugging.mockReset()
+})
 
 describe('cache observation', () => {
   it('tracks stable wire body hashes and message-prefix changes without retaining payloads', () => {
@@ -51,5 +63,64 @@ describe('cache observation', () => {
   it('bounds retained observations', () => {
     for (let i = 0; i < 250; i++) observeRequest({ model: `model-${i}`, messages: [] })
     expect(getCacheObservationReport().requests.length).toBeLessThanOrEqual(100)
+  })
+
+  it('emits a redacted debug summary per request so --debug can read real wire data', () => {
+    const body = {
+      model: 'model-a',
+      messages: [{ role: 'user', content: 'private prompt' }],
+      tools: [{ function: { name: 'tool-a' } }],
+    }
+    observeRequest(body)
+    observeRequest({ ...body, messages: [...body.messages, { role: 'assistant', content: 'answer' }] })
+
+    expect(mockLogForDebugging).toHaveBeenCalledTimes(2)
+    const first = mockLogForDebugging.mock.calls[0]?.[0] as string
+    expect(first).toContain('api: cache-obs request')
+    expect(first).toContain('turn=1')
+    expect(first).toMatch(/requestHash=[0-9a-f]{8}/)
+    expect(first).toContain('prefixBrokenAt=null')
+    expect(first).toContain('modelChanged=false')
+    expect(first).toContain('toolsChanged=false')
+    expect(first).toContain('systemChanged=false')
+
+    const second = mockLogForDebugging.mock.calls[1]?.[0] as string
+    expect(second).toContain('turn=2')
+    expect(second).toContain('prefixBrokenAt=1')
+
+    // A3：日志不得包含原始请求正文
+    expect(first).not.toContain('private prompt')
+    expect(second).not.toContain('private prompt')
+  })
+
+  it('emits a redacted debug summary per usage with reported cache fields', () => {
+    observeUsage(
+      {
+        prompt_cache_hit_tokens: 7,
+        prompt_cache_miss_tokens: 3,
+        prompt_tokens: 10,
+        completion_tokens: 4,
+      },
+      'stream',
+    )
+    observeUsage(undefined, 'non-stream')
+
+    expect(mockLogForDebugging).toHaveBeenCalledTimes(2)
+    const withFields = mockLogForDebugging.mock.calls[0]?.[0] as string
+    expect(withFields).toContain('api: cache-obs usage')
+    expect(withFields).toContain('source=stream')
+    expect(withFields).toContain('hit=7')
+    expect(withFields).toContain('hitFields=prompt_cache_hit_tokens')
+    expect(withFields).toContain('miss=3')
+    expect(withFields).toContain('missFields=prompt_cache_miss_tokens')
+    expect(withFields).toContain('prompt=10')
+    expect(withFields).toContain('completion=4')
+
+    // 缺失字段必须显式标为 null / none，不能被当作 0（计划 §4.7）
+    const missing = mockLogForDebugging.mock.calls[1]?.[0] as string
+    expect(missing).toContain('source=non-stream')
+    expect(missing).toContain('hit=null')
+    expect(missing).toContain('hitFields=none')
+    expect(missing).toContain('miss=null')
   })
 })
