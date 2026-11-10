@@ -1,5 +1,62 @@
 # UPDATES
 
+## 2026-11-10 — P0 wire/cache 观测落地 + trace 取证能力补齐
+
+两条工作线：① 把 P0 缓存观测从 worktree 合并回主仓库，并补齐计划要求的读取出口；② 为 `docs/openai-adapter-review.md` 的「未做事项 / 局限」补齐两处取证缺口（此前拿不到实测证据，必须改代码）。
+
+### ① P0 wire/cache 观测（计划 `docs/2026-11-01-cache-prefix-optimization-plan.md` §4）
+
+| 提交 | 内容 |
+| --- | --- |
+| `d3b626e` | 新增 `src/services/api/cacheObservation.ts`：有界内存观测最终 wire 请求体与原始 usage 字段；`openai-adapter.ts` 流式与非流式双路径埋点。只存 sha256 哈希与计数，不落原始正文（A3） |
+| `dd4bb63` | 补齐计划 §4.5 要求的读取出口：`api: cache-obs request\|usage` 脱敏摘要经 `logForDebugging` 输出；非 debug 会话由 `debug.ts:shouldLogDebugMessage` 拦截，零落盘 |
+| `763e35e` | `prefixTruncated` 标记（消息数 > 2048 时不得读作「前缀未变」）+ `scripts/analyze-cache-obs.ts` 日志分析器 |
+
+真实观测代码 → 真实 debug 日志 → 分析器，端到端输出：
+
+```
+REQUESTS (3)
+turn  requestHash  prefixBrokenAt  prefixTruncated  model  tools    system
+1     34bcb008     null            false            -      -        -
+3     fc10e510     2               false            -      CHANGED  -
+
+USAGES (3)
+turn  source  hit   hitFields                miss  missFields                prompt  completion
+1     stream  700   prompt_cache_hit_tokens  100   prompt_cache_miss_tokens  800     20
+
+VERDICT: determinable
+```
+
+分析器**刻意不计算命中率**（计划 §4.7）：结论只有 `determinable` / `undeterminable` / `no-data`；缺字段与 `prefixTruncated` 会显式告警。
+
+已知限制（已登记计划文档 §4.9）：内存报告环形 100 条（debug 日志逐条写、不受此限）；前缀比对只覆盖前 2048 条消息；埋点仅 openai-compatible 链路，anthropic 路径只能作对照；**A1 真实网关实测尚未执行**，不得声称已验证缓存语义。
+
+### ② trace 取证能力补齐（`23b5d79`）
+
+| 缺口 | 原实现问题 | 修复 |
+| --- | --- | --- |
+| 逐条 SSE 事件不可得 | `storeStreamEvents` 恒为 `false`（`query.ts` 传 `{}`），非标准 `finish_reason`、缺 `id`/`model` 的 chunk、未知 chunk 形态**无法取证**；未知类型还只打一条 `console.warn` | 新增 `--trace-stream-events`（隐含 `--trace`，不启 viewer）→ `TRACE_STORE_STREAM_EVENTS=true` → 响应记录新增 `data.stream_events` |
+| 非 JSON 错误体被丢弃 | 非流式路径用 `responseClone.json()`，解析失败时 body 已被消耗、异常被 catch 吞掉 → text/html 的 400/404/413 原文**零留存** | 改为先 `text()` 再自行 `JSON.parse`；失败时记 `{ rawText, truncated }`，上限 `RAW_BODY_MAX_CHARS = 8192` |
+
+默认行为不变：不开开关不写 `stream_events`；JSON 响应解析结果与之前一致（回归用例锁定）。
+
+### 验证
+
+| 阶段 | 全量测试 | 说明 |
+| --- | --- | --- |
+| 合并 P0 观测后 | 2029 passed / 3 skipped | 与合并前逐字节同一树 |
+| debug 摘要出口后 | 2031 passed | +2 用例（摘要内容、A3 不含原文） |
+| prefixTruncated + 分析器后 | 2042 passed | +11 用例（含 9 例解析/判定/渲染） |
+| trace 取证补齐后 | 2046 passed | +4 用例（rawText 兜底、超限截断、事件默认不存、opt-in 留存） |
+
+每阶段均 `bun run typecheck` 通过、`git diff --check` 干净；分支历史保持线性（无 merge 提交）。
+
+### 遗留
+
+- **A1 真实网关实测**：同一次会话开启 `--trace-stream-events --debug-file obs.log` 可同时喂缓存实验与 adapter 复审，对照表见 `docs/openai-adapter-review.md` §取证通道。
+- `--trace` 会把完整请求正文（含 prompt）落盘到 `~/.claude/traces/`，属既有 opt-in 行为；与观测器 A3 不冲突，但需确认留存策略。
+- 计划 §4.2 声明的 `estimatedUncachedInputTokens` / `ratio` 未实现（前者会被误当服务端 miss，后者按要求需验证后才计算），偏差已登记 §4.9。
+
 ## 2026-09-16 — 对照会话日志修复 P0 级缺陷（execa 选项名 / 明文密钥落盘 / max_tokens 上限）
 
 本轮以一份会话日志分析（`C:\Users\Dell\Downloads\debug\debug\`：2 份启动日志 + 1 份 6954 行主会话日志 09:37:55→12:33:05 + 1 份 API 400 样本）为输入，**逐条复核报告断言后**修复其中经证实成立的项。报告本身有 2 处实质性错误，复核结论记录在末节。
