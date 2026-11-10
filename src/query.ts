@@ -11,7 +11,11 @@ import {
   isAutoCompactEnabled,
   type AutoCompactTrackingState,
 } from './services/compact/autoCompact.js'
-import { buildPostCompactMessages } from './services/compact/compact.js'
+import {
+  type CompactionResult,
+  buildPostCompactMessages,
+  compactConversation,
+} from './services/compact/compact.js'
 /* eslint-disable @typescript-eslint/no-require-imports */
 const reactiveCompact = feature('REACTIVE_COMPACT')
   ? (null as unknown as typeof import('./services/compact/reactiveCompact.js'))
@@ -55,6 +59,8 @@ import {
   createMicrocompactBoundaryMessage,
   stripSignatureBlocks,
 } from './utils/messages.js'
+import { RepeatedToolCallTracker, addReminderToRequest, observeToolCallBatch } from './query/repeatedToolCallTracker.js'
+import { tryCompactForOverflow } from './query/overflowRecovery.js'
 import { generateToolUseSummary } from './services/toolUseSummary/toolUseSummaryGenerator.js'
 import { prependUserContext, appendSystemContext } from './utils/api.js'
 import {
@@ -278,6 +284,8 @@ async function* queryLoop(
     transition: undefined,
   }
   const budgetTracker = feature('TOKEN_BUDGET') ? createBudgetTracker() : null
+  const repeatedToolCallTracker = new RepeatedToolCallTracker()
+  let pendingRepeatedToolCallReminder: string | undefined
 
   // task_budget.remaining tracking across compaction boundaries. Undefined
   // until first compact fires — while context is uncompacted the server can
@@ -668,8 +676,13 @@ async function* queryLoop(
         try {
           let streamingFallbackOccured = false
           queryCheckpoint('query_api_streaming_start')
+          const reminderForRequest = pendingRepeatedToolCallReminder
+          pendingRepeatedToolCallReminder = undefined
+          const requestMessages = reminderForRequest
+            ? addReminderToRequest(messagesForQuery, reminderForRequest)
+            : messagesForQuery
           for await (const message of deps.callModel({
-            messages: prependUserContext(messagesForQuery, userContext),
+            messages: prependUserContext(requestMessages, userContext),
             systemPrompt: fullSystemPrompt,
             thinkingConfig: toolUseContext.options.thinkingConfig,
             tools: toolUseContext.options.tools,
@@ -809,16 +822,22 @@ async function* queryLoop(
             // tree-shaking constraint), so the collapse check is nested
             // rather than composed.
             let withheld = false
-            if (feature('CONTEXT_COLLAPSE')) {
-              if (
-                contextCollapse?.isWithheldPromptTooLong(
-                  message,
-                  isPromptTooLongMessage,
-                  querySource,
-                )
-              ) {
-                withheld = true
-              }
+            if (message.type === 'assistant'
+              && isPromptTooLongMessage(message)
+              && isAutoCompactEnabled()
+              && querySource !== 'compact'
+              && querySource !== 'session_memory') {
+              withheld = true
+            }
+            if (
+              feature('CONTEXT_COLLAPSE') &&
+              contextCollapse?.isWithheldPromptTooLong(
+                message,
+                isPromptTooLongMessage,
+                querySource,
+              )
+            ) {
+              withheld = true
             }
             if (reactiveCompact?.isWithheldPromptTooLong(message)) {
               withheld = true
@@ -1128,40 +1147,73 @@ async function* queryLoop(
           }
         }
       }
-      if ((isWithheld413 || isWithheldMedia) && reactiveCompact) {
-        const compacted = await reactiveCompact.tryReactiveCompact({
-          hasAttempted: hasAttemptedReactiveCompact,
-          querySource,
-          aborted: toolUseContext.abortController.signal.aborted,
-          messages: messagesForQuery,
-          cacheSafeParams: {
-            systemPrompt,
-            userContext,
-            systemContext,
-            toolUseContext,
-            forkContextMessages: messagesForQuery,
-          },
-        })
+      if (isWithheld413 || isWithheldMedia) {
+        let compacted = reactiveCompact
+          ? await reactiveCompact.tryReactiveCompact({
+              hasAttempted: hasAttemptedReactiveCompact,
+              querySource,
+              aborted: toolUseContext.abortController.signal.aborted,
+              messages: messagesForQuery,
+              cacheSafeParams: {
+                systemPrompt,
+                userContext,
+                systemContext,
+                toolUseContext,
+                forkContextMessages: messagesForQuery,
+              },
+            })
+          : undefined
+
+        // The optional reactive compact plugin is absent from external builds.
+        // Use the existing session compactor for a single prompt-overflow
+        // recovery, but only continue if the resulting request is smaller.
+        if (compacted === undefined && isWithheld413 && !hasAttemptedReactiveCompact) {
+          let overflowResult: CompactionResult | undefined
+          const overflowCompacted = await tryCompactForOverflow({
+            messages: messagesForQuery,
+            compact: async () => {
+              overflowResult = await compactConversation(
+                messagesForQuery,
+                toolUseContext,
+                {
+                  systemPrompt,
+                  userContext,
+                  systemContext,
+                  toolUseContext,
+                  forkContextMessages: messagesForQuery,
+                },
+                true,
+                undefined,
+                true,
+              )
+              return buildPostCompactMessages(overflowResult)
+            },
+            measure: tokenCountWithEstimation,
+            measureHistory: messages => messages.reduce((size, message) => {
+              if (message.type === 'assistant') {
+                return size + JSON.stringify(message.message.content).length
+              }
+              if (message.type === 'user') {
+                return size + JSON.stringify(message.message.content).length
+              }
+              return size
+            }, 0),
+            aborted: () => toolUseContext.abortController.signal.aborted,
+          })
+          if (overflowCompacted !== undefined) compacted = overflowResult
+        }
 
         if (compacted) {
-          // task_budget: same carryover as the proactive path above.
-          // messagesForQuery still holds the pre-compact array here (the
-          // 413-failed attempt's input).
           if (params.taskBudget) {
-            const preCompactContext =
-              finalContextTokensFromLastResponse(messagesForQuery)
+            const preCompactContext = finalContextTokensFromLastResponse(messagesForQuery)
             taskBudgetRemaining = Math.max(
               0,
-              (taskBudgetRemaining ?? params.taskBudget.total) -
-                preCompactContext,
+              (taskBudgetRemaining ?? params.taskBudget.total) - preCompactContext,
             )
           }
-
           const postCompactMessages = buildPostCompactMessages(compacted)
-          for (const msg of postCompactMessages) {
-            yield msg
-          }
-          const next: State = {
+          for (const msg of postCompactMessages) yield msg
+          state = {
             messages: postCompactMessages,
             toolUseContext,
             autoCompactTracking: undefined,
@@ -1173,25 +1225,14 @@ async function* queryLoop(
             turnCount,
             transition: { reason: 'reactive_compact_retry' },
           }
-          state = next
           continue
         }
 
-        // No recovery — surface the withheld error and exit. Do NOT fall
-        // through to stop hooks: the model never produced a valid response,
-        // so hooks have nothing meaningful to evaluate. Running stop hooks
-        // on prompt-too-long creates a death spiral: error → hook blocking
-        // → retry → error → … (the hook injects more tokens each cycle).
+        // No recovery — surface the withheld error and exit instead of
+        // falling through to stop hooks, which could form a retry cycle.
         yield lastMessage
         void executeStopFailureHooks(lastMessage, toolUseContext)
         return { reason: isWithheldMedia ? 'image_error' : 'prompt_too_long' }
-      } else if (feature('CONTEXT_COLLAPSE') && isWithheld413) {
-        // reactiveCompact compiled out but contextCollapse withheld and
-        // couldn't recover (staged queue empty/stale). Surface. Same
-        // early-return rationale — don't fall through to stop hooks.
-        yield lastMessage
-        void executeStopFailureHooks(lastMessage, toolUseContext)
-        return { reason: 'prompt_too_long' }
       }
 
       // Check for max_output_tokens and inject recovery message. The error
@@ -1419,6 +1460,13 @@ async function* queryLoop(
       }
     }
     queryCheckpoint('query_tool_execution_end')
+
+    // Remind the model after the full tool batch has settled, so the message
+    // can never split an assistant tool_use batch from its matching results.
+    pendingRepeatedToolCallReminder = observeToolCallBatch(
+      repeatedToolCallTracker,
+      toolUseBlocks.map(toolCall => ({ name: toolCall.name, input: toolCall.input })),
+    )
 
     // Generate tool use summary after tool batch completes — passed to next recursive call
     let nextPendingToolUseSummary:

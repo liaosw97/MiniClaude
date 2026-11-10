@@ -72,8 +72,10 @@ const MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES = 3
 export function getAutoCompactThreshold(model: string): number {
   const effectiveContextWindow = getEffectiveContextWindowSize(model)
 
-  const autocompactThreshold =
-    effectiveContextWindow - AUTOCOMPACT_BUFFER_TOKENS
+  const autocompactThreshold = Math.max(
+    0,
+    effectiveContextWindow - AUTOCOMPACT_BUFFER_TOKENS,
+  )
 
   // Override for easier testing of autocompact
   const envPercent = process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
@@ -83,7 +85,7 @@ export function getAutoCompactThreshold(model: string): number {
       const percentageThreshold = Math.floor(
         effectiveContextWindow * (parsed / 100),
       )
-      return Math.min(percentageThreshold, autocompactThreshold)
+      return Math.max(0, Math.min(percentageThreshold, autocompactThreshold))
     }
   }
 
@@ -105,10 +107,9 @@ export function calculateTokenWarningState(
     ? autoCompactThreshold
     : getEffectiveContextWindowSize(model)
 
-  const percentLeft = Math.max(
-    0,
-    Math.round(((threshold - tokenUsage) / threshold) * 100),
-  )
+  const percentLeft = threshold <= 0
+    ? 0
+    : Math.max(0, Math.round(((threshold - tokenUsage) / threshold) * 100))
 
   const warningThreshold = threshold - WARNING_THRESHOLD_BUFFER_TOKENS
   const errorThreshold = threshold - ERROR_THRESHOLD_BUFFER_TOKENS
