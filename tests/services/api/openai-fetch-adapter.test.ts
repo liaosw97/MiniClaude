@@ -155,6 +155,28 @@ describe('openai-fetch-adapter', () => {
     expect(text).toContain('event: message_stop')
   })
 
+  it('流式中途上游错误会输出 error SSE，而不是静默成功结束', async () => {
+    const adapter = new OpenAICompatibleAdapter({
+      baseURL: 'https://unused.example/v1',
+      apiKey: 'test-key',
+      fetch: async () => new Response(
+        'data: {"id":"chatcmpl-mid-error","model":"deepseek-chat","choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":null}]}\n\n' +
+        'data: {"error":{"message":"provider stream failed"}}\n\n',
+        { status: 200, headers: { 'content-type': 'text/event-stream' } },
+      ),
+    })
+    const shim = createOpenAIFetchAdapter({ adapter })
+
+    const response = await shim(new Request('http://placeholder/v1/messages', {
+      method: 'POST',
+      body: anthropicStreamBody(),
+    }))
+    const text = await response.text()
+    expect(text).toContain('"type":"error"')
+    expect(text).not.toContain('"type":"message_stop"')
+  })
+
+
   it('严格 OpenAI 协议：usage 在独立 chunk（choices: []）时仍补发到 message_delta（6.3 #4 回归）', async () => {
     const mock = await startMockServer(() => ({
       status: 200,
@@ -421,6 +443,32 @@ describe('openai-fetch-adapter', () => {
     expect(parsed.error.type).toBe('authentication_error')
   })
 
+  it.each([
+    [413, 'Payload Too Large', 'api_error'],
+    [422, 'Unprocessable Entity', 'api_error'],,
+  ] as const)('错误映射：OpenAI %s → 保留 status 与可识别 envelope', async (status, message, errorType) => {
+    const mock = await startMockServer(() => ({
+      status,
+      body: JSON.stringify({ error: { message, type: 'invalid_request_error' } }),
+    }))
+    servers.push(mock)
+
+    const adapter = new OpenAICompatibleAdapter({
+      baseURL: `${mock.url}/v1`,
+      apiKey: 'test-key',
+    })
+    const shim = createOpenAIFetchAdapter({ adapter })
+    const response = await shim(new Request('http://placeholder/v1/messages', {
+      method: 'POST',
+      body: anthropicStreamBody({ stream: false }),
+    }))
+
+    expect(response.status).toBe(status)
+    const parsed = JSON.parse(await response.text())
+    expect(parsed.type).toBe('error')
+    expect(parsed.error.type).toBe(errorType)
+    expect(parsed.error.message).toContain(message)
+  })
   it('非流式：OpenAI JSON completion → Anthropic message JSON（含 usage）', async () => {
     const mock = await startMockServer(() => ({
       status: 200,

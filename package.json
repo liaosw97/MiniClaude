@@ -31,6 +31,7 @@
     "typecheck": "tsc --noEmit",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "experiment:cache-prefix": "bun run ./scripts/run-cache-prefix-experiment.ts",
     "pack:offline": "bun run ./scripts/pack-offline.ts",
     "pack:offline:all": "bun run ./scripts/pack-offline.ts --all"
   },

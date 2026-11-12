@@ -55,6 +55,9 @@ bun-debug.log*
 
 # 开发计划文档（内部使用）
 docs/
+!docs/
+docs/*
+!docs/p0-cache-prefix-experiment.md
 
 # 本地工作记录
 deletion-log.md

@@ -892,6 +892,143 @@ describe('A4 usage 缓存统计（用例 17-20）', () => {
     expect(text).toContain('"cache_read_input_tokens":5')
   })
 
+  it('缺少 id/model 的首个 SSE chunk 仍生成稳定 message_start', async () => {
+    const mock = await startMockServer(() => ({
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      body: sse([
+        {
+          object: 'chat.completion.chunk',
+          choices: [{ index: 0, delta: { content: 'fallback' }, finish_reason: null }],
+        },
+        {
+          object: 'chat.completion.chunk',
+          choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 3, completion_tokens: 1 },
+        },
+      ]),
+    }))
+    servers.push(mock)
+
+    const adapter = new OpenAICompatibleAdapter({
+      baseURL: `${mock.url}/v1`,
+      apiKey: 'test-key',
+    })
+    const shim = createOpenAIFetchAdapter({ adapter })
+
+    const response = await shim(new Request('http://placeholder/v1/messages', {
+      method: 'POST',
+      body: anthropicStreamBody(),
+    }))
+    const text = await response.text()
+    expect(text).toContain('"type":"message_start"')
+    expect(text).toContain('"model":"deepseek-chat"')
+    expect(text).toContain('"text":"fallback"')
+  })
+
+  it('首个 tool chunk 缺少 id 时保持回退 tool id 并完成工具块', async () => {
+    const mock = await startMockServer(() => ({
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      body: sse([
+        {
+          object: 'chat.completion.chunk',
+          choices: [{
+            index: 0,
+            delta: { tool_calls: [{ index: 0, function: { name: 'lookup', arguments: '{"q":"x"}' } }] },
+            finish_reason: null,
+          }],
+        },
+        {
+          object: 'chat.completion.chunk',
+          choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+          usage: { prompt_tokens: 5, completion_tokens: 2 },
+        },
+      ]),
+    }))
+    servers.push(mock)
+
+    const adapter = new OpenAICompatibleAdapter({
+      baseURL: `${mock.url}/v1`,
+      apiKey: 'test-key',
+    })
+    const shim = createOpenAIFetchAdapter({ adapter })
+
+    const response = await shim(new Request('http://placeholder/v1/messages', {
+      method: 'POST',
+      body: anthropicStreamBody(),
+    }))
+    const text = await response.text()
+    expect(text).toContain('"type":"tool_use"')
+    expect(text).toContain('"id":"call_0"')
+    expect(text).toContain('"stop_reason":"tool_use"')
+  })
+
+  it('usage-only chunk 不会丢失前一 chunk 的 stop_reason 和 usage', async () => {
+    const mock = await startMockServer(() => ({
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      body: sse([
+        {
+          id: 'chatcmpl-usage-only',
+          model: 'deepseek-chat',
+          object: 'chat.completion.chunk',
+          choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }],
+        },
+        {
+          id: 'chatcmpl-usage-only',
+          model: 'deepseek-chat',
+          object: 'chat.completion.chunk',
+          choices: [],
+          usage: { prompt_tokens: 8, completion_tokens: 2 },
+        },
+      ]),
+    }))
+    servers.push(mock)
+
+    const adapter = new OpenAICompatibleAdapter({
+      baseURL: `${mock.url}/v1`,
+      apiKey: 'test-key',
+    })
+    const shim = createOpenAIFetchAdapter({ adapter })
+
+    const response = await shim(new Request('http://placeholder/v1/messages', {
+      method: 'POST',
+      body: anthropicStreamBody(),
+    }))
+    const parsedEvents = (await response.text())
+      .split('\n')
+      .filter(line => line.startsWith('data: '))
+      .map(line => JSON.parse(line.slice(6)))
+    const messageDelta = parsedEvents.find(event => event.type === 'message_delta')
+    expect(messageDelta?.delta?.stop_reason).toBe('end_turn')
+    expect(messageDelta?.usage).toEqual({ input_tokens: 8, output_tokens: 2 })
+  })
+
+  it('重复 finish_reason 只产生一个结束事件', async () => {
+    const mock = await startMockServer(() => ({
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      body: sse([
+        textChunk('chatcmpl-repeat-finish', 'deepseek-chat', 'ok', 'stop'),
+        textChunk('chatcmpl-repeat-finish', 'deepseek-chat', undefined, 'stop'),
+        { id: 'chatcmpl-repeat-finish', model: 'deepseek-chat', choices: [], usage: { prompt_tokens: 4, completion_tokens: 1 } },
+      ]),
+    }))
+    servers.push(mock)
+
+    const adapter = new OpenAICompatibleAdapter({ baseURL: `${mock.url}/v1`, apiKey: 'test-key' })
+    const shim = createOpenAIFetchAdapter({ adapter })
+    const response = await shim(new Request('http://placeholder/v1/messages', {
+      method: 'POST',
+      body: anthropicStreamBody(),
+    }))
+    const events = (await response.text())
+      .split('\n')
+      .filter(line => line.startsWith('data: '))
+      .map(line => JSON.parse(line.slice(6)))
+    expect(events.filter(event => event.type === 'message_delta')).toHaveLength(1)
+  })
   it('非流式：reasoning_content → thinking 块 + cache 字段回译', async () => {
     const mock = await startMockServer(() => ({
       status: 200,
