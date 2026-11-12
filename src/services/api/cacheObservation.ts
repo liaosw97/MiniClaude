@@ -14,6 +14,7 @@ type RequestObservation = {
   turn: number
   requestHash: string
   prefixBrokenAt: number | null
+  appendOnly: boolean
   /** 消息数超过 MAX_TRACKED_MESSAGE_HASHES：更深的差异无法比对，不得读作“前缀未变” */
   prefixTruncated: boolean
   modelChanged: boolean
@@ -28,8 +29,15 @@ type UsageObservation = {
   reportedHitFields: string[]
   reportedMissTokens: number | null
   reportedMissFields: string[]
+  reportedCreationTokens: number | null
+  reportedCreationFields: string[]
   promptTokens: number | null
   completionTokens: number | null
+}
+
+export type CacheObservationFields = {
+  read?: readonly string[]
+  creation?: readonly string[]
 }
 
 export type CacheObservationReport = {
@@ -40,6 +48,8 @@ export type CacheObservationReport = {
 const requestObservations: RequestObservation[] = []
 const usageObservations: UsageObservation[] = []
 let previousMessageHashes: string[] | undefined
+let previousMessageCount = 0
+let previousMessageTruncated = false
 let requestTurn = 0
 let usageTurn = 0
 let previousModelHash: string | undefined
@@ -86,23 +96,39 @@ export function observeRequest(payload: unknown): void {
       .slice(0, MAX_TRACKED_MESSAGE_HASHES)
       .map(message => hash(message))
     let prefixBrokenAt: number | null = null
+    let appendOnly = false
     if (previousMessageHashes) {
       const sharedLength = Math.min(previousMessageHashes.length, messageHashes.length)
-      prefixBrokenAt = sharedLength
+      let prefixMatches = true
       for (let i = 0; i < sharedLength; i++) {
         if (previousMessageHashes[i] !== messageHashes[i]) {
           prefixBrokenAt = i
+          prefixMatches = false
           break
         }
       }
+      if (prefixMatches && messageHashes.length >= previousMessageHashes.length) {
+        prefixBrokenAt = null
+      } else if (prefixMatches) {
+        prefixBrokenAt = sharedLength
+      }
+      appendOnly =
+        prefixMatches &&
+        !previousMessageTruncated &&
+        !prefixTruncated &&
+        messages.length > previousMessageCount
     }
 
     const modelHash = hash(body.model)
     const toolsHash = hash(body.tools)
-    const systemHash = hash(body.system)
+    const systemHash = hash(messages.filter(message =>
+      message && typeof message === 'object' &&
+      (message as Record<string, unknown>).role === 'system',
+    ))
     const observation: RequestObservation = {
       turn: ++requestTurn,
       requestHash: hash(payload),
+      appendOnly,
       prefixBrokenAt,
       prefixTruncated,
       modelChanged: previousMessageHashes !== undefined && modelHash !== previousModelHash,
@@ -112,6 +138,8 @@ export function observeRequest(payload: unknown): void {
     requestObservations.push(observation)
     if (requestObservations.length > MAX_OBSERVATIONS) requestObservations.shift()
     previousMessageHashes = messageHashes
+    previousMessageCount = messages.length
+    previousMessageTruncated = prefixTruncated
     previousModelHash = modelHash
     previousToolsHash = toolsHash
     previousSystemHash = systemHash
@@ -121,6 +149,7 @@ export function observeRequest(payload: unknown): void {
       `api: cache-obs request turn=${observation.turn}` +
         ` requestHash=${observation.requestHash.slice(0, 8)}` +
         ` prefixBrokenAt=${observation.prefixBrokenAt ?? 'null'}` +
+        ` appendOnly=${observation.appendOnly}` +
         ` prefixTruncated=${observation.prefixTruncated}` +
         ` modelChanged=${observation.modelChanged}` +
         ` toolsChanged=${observation.toolsChanged}` +
@@ -133,13 +162,18 @@ export function observeRequest(payload: unknown): void {
 
 // Previous request identity is stored only as hashes, never as raw fields.
 
-export function observeUsage(usage: unknown, source: UsageObservation['source']): void {
+export function observeUsage(
+  usage: unknown,
+  source: UsageObservation['source'],
+  fields: CacheObservationFields = {},
+): void {
   try {
     const raw = usage && typeof usage === 'object'
       ? usage as Record<string, unknown>
       : undefined
-    const hit = collectFields(raw, CACHE_HIT_FIELDS)
+    const hit = collectFields(raw, fields.read ?? CACHE_HIT_FIELDS)
     const miss = collectFields(raw, CACHE_MISS_FIELDS)
+    const creation = collectFields(raw, fields.creation ?? [])
     const record: UsageObservation = {
       turn: ++usageTurn,
       source,
@@ -147,6 +181,8 @@ export function observeUsage(usage: unknown, source: UsageObservation['source'])
       reportedHitFields: hit.fields,
       reportedMissTokens: miss.value,
       reportedMissFields: miss.fields,
+      reportedCreationTokens: creation.value,
+      reportedCreationFields: creation.fields,
       promptTokens: typeof raw?.prompt_tokens === 'number' ? raw.prompt_tokens : null,
       completionTokens: typeof raw?.completion_tokens === 'number' ? raw.completion_tokens : null,
     }
@@ -160,6 +196,8 @@ export function observeUsage(usage: unknown, source: UsageObservation['source'])
         ` hitFields=${record.reportedHitFields.join(',') || 'none'}` +
         ` miss=${record.reportedMissTokens ?? 'null'}` +
         ` missFields=${record.reportedMissFields.join(',') || 'none'}` +
+        ` creation=${record.reportedCreationTokens ?? 'null'}` +
+        ` creationFields=${record.reportedCreationFields.join(',') || 'none'}` +
         ` prompt=${record.promptTokens ?? 'null'}` +
         ` completion=${record.completionTokens ?? 'null'}`,
     )
@@ -175,6 +213,7 @@ export function getCacheObservationReport(): CacheObservationReport {
       ...entry,
       reportedHitFields: [...entry.reportedHitFields],
       reportedMissFields: [...entry.reportedMissFields],
+      reportedCreationFields: [...entry.reportedCreationFields],
     })),
   }
 }
@@ -185,6 +224,8 @@ export function resetCacheObservationForTestingOnly(): void {
   requestTurn = 0
   usageTurn = 0
   previousMessageHashes = undefined
+  previousMessageCount = 0
+  previousMessageTruncated = false
   previousModelHash = undefined
   previousToolsHash = undefined
   previousSystemHash = undefined

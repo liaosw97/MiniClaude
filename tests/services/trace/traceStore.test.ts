@@ -86,6 +86,26 @@ describe('appendTraceRecord', () => {
     expect(lines).toHaveLength(2)
   })
 
+  it('serializes concurrent large appends into complete JSONL records', async () => {
+    const { appendTraceRecord, getTraceFilePath } = await import('../../../src/services/trace/traceStore')
+    const sessionId = 'test-session-concurrent-large'
+    const date = '2026-05-29'
+    const records = Array.from({ length: 8 }, (_, i) => ({
+      type: 'response' as const,
+      timestamp: `2026-05-29T10:00:0${i}Z`,
+      data: { body: { marker: `record-${i}`, content: 'x'.repeat(512 * 1024) } },
+    }))
+
+    await Promise.all(records.map(record => appendTraceRecord(sessionId, record, date, testDir)))
+
+    const content = require('fs').readFileSync(getTraceFilePath(sessionId, date, testDir), 'utf-8')
+    const lines = content.trim().split('\n')
+    expect(lines).toHaveLength(records.length)
+    const parsed = lines.map(line => JSON.parse(line))
+    expect(new Set(parsed.map(record => record.data.body.marker))).toEqual(
+      new Set(records.map(record => record.data.body.marker)),
+    )
+  })
   it('should not throw on write failure and log warning', async () => {
     const { appendTraceRecord } = await import('../../../src/services/trace/traceStore')
     const readonlyDir = '/nonexistent/path'

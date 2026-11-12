@@ -39,9 +39,42 @@ describe('cache observation', () => {
     expect(report.requests[0]?.requestHash).toBeTruthy()
     expect(report.requests[1]?.requestHash).not.toBe(report.requests[0]?.requestHash)
     expect(report.requests[2]?.requestHash).not.toBe(report.requests[0]?.requestHash)
-    expect(report.requests[1]?.prefixBrokenAt).toBe(1)
+    expect(report.requests[1]?.prefixBrokenAt).toBeNull()
+    expect(report.requests[1]?.appendOnly).toBe(true)
     expect(report.requests[2]?.modelChanged).toBe(true)
     expect(JSON.stringify(report)).not.toContain('private prompt')
+  })
+
+  it('distinguishes append-only growth from a broken message prefix', () => {
+    observeRequest({ messages: [{ role: 'user', content: 'a' }] })
+    observeRequest({ messages: [{ role: 'user', content: 'a' }, { role: 'assistant', content: 'b' }] })
+    observeRequest({ messages: [{ role: 'user', content: 'changed' }, { role: 'assistant', content: 'b' }] })
+
+    const requests = getCacheObservationReport().requests
+    expect(requests[1]?.appendOnly).toBe(true)
+    expect(requests[1]?.prefixBrokenAt).toBeNull()
+    expect(requests[2]?.appendOnly).toBe(false)
+    expect(requests[2]?.prefixBrokenAt).toBe(0)
+  })
+
+  it('detects system changes from OpenAI wire system messages', () => {
+    observeRequest({ messages: [{ role: 'system', content: 'system-a' }, { role: 'user', content: 'a' }] })
+    observeRequest({ messages: [{ role: 'system', content: 'system-b' }, { role: 'user', content: 'a' }] })
+
+    expect(getCacheObservationReport().requests[1]?.systemChanged).toBe(true)
+  })
+
+  it('marks deep message comparisons as truncated instead of claiming append-only', () => {
+    const messages = Array.from({ length: 2049 }, (_, i) => ({ role: 'user', content: `message-${i}` }))
+    observeRequest({ messages })
+    observeRequest({
+      messages: messages.map((message, i) => i === 2048 ? { ...message, content: 'changed' } : message),
+    })
+
+    const second = getCacheObservationReport().requests[1]
+    expect(second?.prefixTruncated).toBe(true)
+    expect(second?.appendOnly).toBe(false)
+    expect(second?.prefixBrokenAt).toBeNull()
   })
 
   it('distinguishes missing cache usage from explicitly reported zero', () => {
@@ -60,10 +93,30 @@ describe('cache observation', () => {
     ])
   })
 
+  it('records custom cache read and creation fields used by the adapter', () => {
+    observeUsage(
+      {
+        vendor_hit: 12,
+        vendor_write: 4,
+        prompt_tokens: 16,
+        completion_tokens: 2,
+      },
+      'non-stream',
+      { read: ['vendor_hit'], creation: ['vendor_write'] },
+    )
+
+    const usage = getCacheObservationReport().usages[0]
+    expect(usage?.reportedHitTokens).toBe(12)
+    expect(usage?.reportedHitFields).toEqual(['vendor_hit'])
+    expect(usage?.reportedCreationTokens).toBe(4)
+    expect(usage?.reportedCreationFields).toEqual(['vendor_write'])
+  })
+
   it('bounds retained observations', () => {
     for (let i = 0; i < 250; i++) observeRequest({ model: `model-${i}`, messages: [] })
     expect(getCacheObservationReport().requests.length).toBeLessThanOrEqual(100)
   })
+
 
   it('emits a redacted debug summary per request so --debug can read real wire data', () => {
     const body = {
@@ -85,8 +138,8 @@ describe('cache observation', () => {
     expect(first).toContain('systemChanged=false')
 
     const second = mockLogForDebugging.mock.calls[1]?.[0] as string
-    expect(second).toContain('turn=2')
-    expect(second).toContain('prefixBrokenAt=1')
+    expect(second).toContain('prefixBrokenAt=null')
+    expect(second).toContain('appendOnly=true')
 
     // A3：日志不得包含原始请求正文
     expect(first).not.toContain('private prompt')

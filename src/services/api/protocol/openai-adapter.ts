@@ -1,7 +1,7 @@
 // MiniClaude/src/services/api/protocol/openai-adapter.ts
 import OpenAI from 'openai'
 import { logForDebugging } from '../../../utils/debug.js'
-import { observeRequest, observeUsage } from '../cacheObservation.js'
+import { observeRequest, observeUsage, type CacheObservationFields } from '../cacheObservation.js'
 import {
   clampMaxOutputTokens,
   getProviderMaxOutputTokens,
@@ -314,7 +314,9 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
     model: string,
     source: 'stream' | 'non-stream',
   ): Usage {
-    observeUsage(usage, source)
+    const cacheFields: CacheObservationFields | undefined =
+      this.getModelConfig(model).usageCacheFields ?? this.config.usageCacheFields
+    observeUsage(usage, source, cacheFields)
     if (!usage) return { inputTokens: 0, outputTokens: 0 }
     const raw = usage as unknown as Record<string, unknown>
     // A5：Anthropic input_tokens 语义不含缓存命中与缓存写入——OpenAI prompt_tokens

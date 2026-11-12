@@ -345,9 +345,11 @@ export async function appendTraceRecord(
     return
   }
 
-  try {
-    await appendFile(filePath, JSON.stringify(record) + '\n')
-  } catch (error) {
-    traceLogger.error(`Failed to write trace record to ${filePath}`, error)
-  }
+  await withLock(`trace:${filePath}`, async () => {
+    try {
+      await appendFile(filePath, JSON.stringify(record) + '\n')
+    } catch (error) {
+      traceLogger.error(`Failed to write trace record to ${filePath}`, error)
+    }
+  })
 }

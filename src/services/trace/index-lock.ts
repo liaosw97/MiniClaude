@@ -7,22 +7,23 @@ import { dirname } from 'path'
 const locks = new Map<string, Promise<void>>()
 
 /**
- * 基于内存 Map 的异步锁，确保同一时间只有一个写入者
+ * 基于 Promise 队列的异步锁，确保同一时间只有一个写入者。
+ * 新调用直接排在当前尾部，而不是在前一个释放后重新竞争，
+ * 避免多个等待者同时唤醒后覆盖 locks Map。
  */
 export async function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  while (locks.has(key)) {
-    await locks.get(key)!.catch(() => {})
-  }
+  const previous = locks.get(key)
+  let release!: () => void
+  const current = new Promise<void>(resolve => { release = resolve })
+  locks.set(key, current)
 
-  let resolveLock: () => void
-  const lockPromise = new Promise<void>(resolve => { resolveLock = resolve })
-  locks.set(key, lockPromise)
+  if (previous) await previous.catch(() => {})
 
   try {
     return await fn()
   } finally {
-    locks.delete(key)
-    resolveLock!()
+    if (locks.get(key) === current) locks.delete(key)
+    release()
   }
 }
 

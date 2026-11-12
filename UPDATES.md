@@ -1,5 +1,13 @@
 # UPDATES
 
+## 2026-11-11 — 重复工具调用提醒与上下文溢出恢复
+
+- query 轮次中连续相同工具调用达到第 3 次时向模型加入温和提醒；第 5/8 次升级为详细提醒。提醒不阻断工具执行，并在下一次请求消息中追加。
+- 自动压缩阈值增加非负保护；上下文窗口预算的 warning 百分比在零阈值时返回有限值。
+- 自动压缩启用时，遇到明确的 prompt-too-long 错误会尝试一次压缩；只有估算 token 数下降，或 token 估算持平但模型可见历史内容缩短时才重试。失败、取消或无进展时停止恢复。
+- 详见 [`README.md`](README.md#上下文管理与工具调用保护)；OpenAI 兼容 Provider 的详细配置说明见本地 `docs/openai-provider-guide.md`。
+- 验证：`bun run test`（2062 passed / 3 skipped）、`bun run typecheck`（通过）。
+
 ## 2026-11-10 — P0 wire/cache 观测落地 + trace 取证能力补齐
 
 两条工作线：① 把 P0 缓存观测从 worktree 合并回主仓库，并补齐计划要求的读取出口；② 为 `docs/openai-adapter-review.md` 的「未做事项 / 局限」补齐两处取证缺口（此前拿不到实测证据，必须改代码）。
