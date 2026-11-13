@@ -5,10 +5,14 @@ export type ExperimentCase = {
   body: Record<string, unknown>
 }
 
-const baseMessages = [
-  { role: 'system', content: 'You are a cache measurement assistant.' },
-  { role: 'user', content: 'Reply with the single word OK.' },
-]
+function createBaseMessages(seed = 'shared') {
+  const prefix = `Cache experiment run marker ${seed}. `
+  const longStableText = (prefix + 'Stable cache-prefix measurement text. ').repeat(700)
+  return [
+    { role: 'system', content: 'You are a cache measurement assistant.' },
+    { role: 'user', content: `Read this test material and reply with the single word OK:\n${longStableText}` },
+  ]
+}
 
 const baseTools = [{
   type: 'function',
@@ -19,7 +23,11 @@ const baseTools = [{
   },
 }]
 
-function body(model: string, messages = baseMessages, tools = baseTools): Record<string, unknown> {
+function body(
+  model: string,
+  messages: Array<{ role: string; content: string }> ,
+  tools = baseTools,
+): Record<string, unknown> {
   return {
     model,
     messages,
@@ -29,20 +37,35 @@ function body(model: string, messages = baseMessages, tools = baseTools): Record
   }
 }
 
-export function buildExperimentCases(model: string): ExperimentCase[] {
+export function buildExperimentCases(model: string, seed = 'shared'): ExperimentCase[] {
+  const baseMessages = createBaseMessages(seed)
+  const baseUserText = baseMessages[1].content
   const appendOnlyMessages = [
     ...baseMessages,
     { role: 'assistant', content: 'OK.' },
     { role: 'user', content: 'Reply with the single word OK again.' },
   ]
+  const earlyChanged = [...baseMessages]
+  earlyChanged[1] = {
+    ...baseMessages[1],
+    content: baseUserText.replace('Stable cache-prefix measurement text.', 'Changed cache-prefix measurement text.'),
+  }
+  const lateChanged = [...baseMessages]
+  const lateIndex = baseUserText.lastIndexOf('Stable cache-prefix measurement text.')
+  lateChanged[1] = {
+    ...baseMessages[1],
+    content: `${baseUserText.slice(0, lateIndex)}Changed cache-prefix measurement text.${baseUserText.slice(lateIndex + 'Stable cache-prefix measurement text.'.length)}`,
+  }
   const changedTools = [{
     ...baseTools[0],
     function: { ...baseTools[0].function, description: 'A changed deterministic measurement tool.' },
   }]
   return [
-    { name: 'same-request-1', body: body(model) },
-    { name: 'same-request-2', body: body(model) },
+    { name: 'same-request-1', body: body(model, baseMessages) },
+    { name: 'same-request-2', body: body(model, baseMessages) },
     { name: 'append-only', body: body(model, appendOnlyMessages) },
+    { name: 'prefix-early-change', body: body(model, earlyChanged) },
+    { name: 'prefix-late-change', body: body(model, lateChanged) },
     {
       name: 'system-changed',
       body: body(model, [

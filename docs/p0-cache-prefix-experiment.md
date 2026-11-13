@@ -23,7 +23,7 @@ $env:CACHE_EXPERIMENT_OUTPUT = 'docs/experiments/cache-prefix-run-a.json'
 bun run experiment:cache-prefix
 ```
 
-脚本只保存：请求摘要 hash、状态码、耗时、数值 usage 字段、错误信息长度/hash；不会保存 API key、Authorization、prompt 或原始响应错误文本。
+每次运行会生成新的 `runId`，并将其作为唯一标记嵌入长请求前缀；同一轮的 `same-request-1/2` 保持 wire body 完全相同。这样可减少不同轮次之间旧缓存污染，但不能保证 provider 一定将该前缀视为冷缓存。
 
 ## 实验顺序
 
@@ -33,11 +33,15 @@ bun run experiment:cache-prefix
 |---|---|---|
 | `same-request-1` | 基准请求第一次发送 | 建立基线/可能触发写入 |
 | `same-request-2` | wire body 完全相同 | 观察重复请求是否稳定命中 |
-| `append-only` | 只在消息尾部追加消息 | 观察只追加是否保持前缀命中 |
-| `system-changed` | 只修改 system 消息 | 观察 system 改变是否破坏缓存前缀 |
-| `tools-changed` | 只修改 tools 描述 | 观察 tools 改变是否破坏缓存前缀 |
+| `append-only` | 在长请求尾部追加消息 | 观察只追加是否保持前缀命中 |
+| `prefix-early-change` | 修改长 user 内容开头的稳定片段 | 观察早段变化后的缓存字段 |
+| `prefix-late-change` | 只修改长 user 内容末尾片段 | 与早段修改对照，观察缓存块/前缀边界 |
+| `system-changed` | 只修改 system 消息 | 观察 system 改变是否影响缓存字段 |
+| `tools-changed` | 只修改 tools 描述 | 观察 tools 改变是否影响缓存字段 |
 
-- 中途流错误的 fixture 只验证输出 `error` SSE 且不伪造正常 `message_stop`；OpenAI SDK 可能把上游错误归一化为 `Connection error.`，因此不能据此断言原始错误文本保留。
+每个 case 使用 `stream: false`。输入包含约 2.6 万字符的可重复长文本，模型只需回复 `OK`；不要将 token 数或命中变化预先视为费用结论。
+
+脚本只保存：`runId`、请求摘要 hash、状态码、耗时、数值 usage 字段、错误信息长度/hash；不会保存 API key、Authorization、prompt 或原始响应错误文本。
 
 ## 必须重复的运行维度
 

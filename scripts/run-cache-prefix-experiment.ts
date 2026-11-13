@@ -31,7 +31,8 @@ if (!baseURL || !apiKey || !model) {
 }
 
 const endpoint = `${baseURL}/chat/completions`
-const cases = buildExperimentCases(model)
+const runId = crypto.randomUUID()
+const cases = buildExperimentCases(model, runId)
 const results: Array<Record<string, unknown>> = []
 
 for (const experimentCase of cases) {
@@ -82,10 +83,12 @@ for (const experimentCase of cases) {
 
 const output = {
   generatedAt: new Date().toISOString(),
+  runId,
   endpointHost: new URL(endpoint).host,
   model,
   cases: results,
   notes: [
+    'Each run uses a unique prompt marker to reduce accidental reuse of earlier experiment caches.',
     'Usage fields are provider-reported observations, not billing proof.',
     'Compare same-request-1 and same-request-2 before inferring repeat-hit behavior.',
     'Run this package across sessions/instances when testing TTL or affinity.',

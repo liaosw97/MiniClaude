@@ -12,6 +12,8 @@ describe('cache prefix experiment helpers', () => {
       'same-request-1',
       'same-request-2',
       'append-only',
+      'prefix-early-change',
+      'prefix-late-change',
       'system-changed',
       'tools-changed',
     ])
@@ -19,6 +21,30 @@ describe('cache prefix experiment helpers', () => {
     expect(JSON.stringify(cases)).not.toContain('OPENAI_API_KEY')
   })
 
+  it('builds a long-prefix matrix with same-request repeat and early/late mutations', () => {
+    const cases = buildExperimentCases('test-model', 'run-seed')
+    expect(cases.map(item => item.name)).toEqual([
+      'same-request-1',
+      'same-request-2',
+      'append-only',
+      'prefix-early-change',
+      'prefix-late-change',
+      'system-changed',
+      'tools-changed',
+    ])
+    const messages = cases.map(item => item.body.messages as Array<{ content: string }> )
+    expect(messages[0]?.[1]?.content.length).toBeGreaterThan(20_000)
+    expect(cases[0]?.body).toEqual(cases[1]?.body)
+    expect(messages[0]?.[1]?.content).not.toBe(messages[3]?.[1]?.content)
+    expect(messages[0]?.[1]?.content).not.toBe(messages[4]?.[1]?.content)
+    const originalText = messages[0]?.[1]?.content ?? ''
+    const earlyText = messages[3]?.[1]?.content ?? ''
+    const lateText = messages[4]?.[1]?.content ?? ''
+    const firstDifference = (a: string, b: string) => [...a].findIndex((char, i) => char !== b[i])
+    expect(firstDifference(originalText, earlyText)).toBeLessThan(200)
+    expect(firstDifference(originalText, lateText)).toBeGreaterThan(20_000)
+    expect(originalText).toContain('run-seed')
+  })
   it('flattens only numeric usage fields and omits prompt content', () => {
     expect(summarizeUsage({
       prompt_tokens: 20,
