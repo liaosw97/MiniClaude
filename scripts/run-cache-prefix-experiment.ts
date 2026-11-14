@@ -1,10 +1,48 @@
-import { buildExperimentCases, summarizeResponse } from './cache-prefix-experiment-lib'
+import {
+  buildExperimentCases,
+  summarizeResponse,
+  estimateUsageCost,
+  DEEPSEEK_FLASH_PRICING_CNY_PER_MILLION,
+  type TokenPricing,
+} from './cache-prefix-experiment-lib'
+
+if (process.argv.includes('--reprice-cache-results')) {
+  const paths = process.argv.slice(process.argv.indexOf('--reprice-cache-results') + 1)
+  if (paths.length === 0) {
+    console.error('Pass one or more sanitized experiment JSON paths after --reprice-cache-results.')
+    process.exit(2)
+  }
+  const repriced = []
+  for (const path of paths) {
+    const source = await Bun.file(path).json() as Record<string, unknown>
+    const cases = Array.isArray(source.cases) ? source.cases as Array<Record<string, unknown>> : []
+    repriced.push({
+      sourceFile: path,
+      model: source.model,
+      cases: cases.map(item => {
+        const usage = item.usage
+        return {
+          name: item.name,
+          providerCredit: usage && typeof usage === 'object'
+            ? (usage as Record<string, unknown>).credit ?? null
+            : null,
+          peak: estimateUsageCost(usage, DEEPSEEK_FLASH_PRICING_CNY_PER_MILLION.peak),
+          offPeak: estimateUsageCost(usage, DEEPSEEK_FLASH_PRICING_CNY_PER_MILLION.offPeak),
+        }
+      }),
+    })
+  }
+  console.log(JSON.stringify(repriced, null, 2))
+  process.exit(0)
+}
 
 const baseURL = process.env.OPENAI_COMPAT_BASE_URL?.replace(/\/$/, '')
 const apiKey = process.env.OPENAI_COMPAT_API_KEY
 const model = process.env.OPENAI_COMPAT_MODEL
 const outputPath = process.env.CACHE_EXPERIMENT_OUTPUT ?? 'cache-prefix-experiment-results.json'
 const delayMs = Number.parseInt(process.env.CACHE_EXPERIMENT_DELAY_MS ?? '500', 10)
+const period = process.env.CACHE_EXPERIMENT_PERIOD === 'offPeak' ? 'offPeak' : 'peak'
+const pricing: TokenPricing = DEEPSEEK_FLASH_PRICING_CNY_PER_MILLION[period]
 
 function printUsage(): void {
   console.log(`P0 cache-prefix control experiment
@@ -17,6 +55,7 @@ Required environment:
 Optional environment:
   CACHE_EXPERIMENT_OUTPUT  Result JSON path (default: cache-prefix-experiment-results.json)
   CACHE_EXPERIMENT_DELAY_MS Delay between requests (default: 500)
+  CACHE_EXPERIMENT_PERIOD  peak | offPeak (calculates configured CNY estimate)
 `)
 }
 
@@ -74,6 +113,14 @@ for (const experimentCase of cases) {
     name: experimentCase.name,
     requestHash: await hashRequest(experimentCase.body),
     ...summarizeResponse(status, parsed, Math.round(performance.now() - started)),
+    ...(parsed && typeof parsed === 'object'
+      ? {
+          estimatedCost: estimateUsageCost(
+            (parsed as Record<string, unknown>).usage,
+            pricing,
+          ),
+        }
+      : { estimatedCost: null }),
     ...(parseError ? { responseParseError: true } : {}),
   })
   if (delayMs > 0 && experimentCase !== cases[cases.length - 1]) {
@@ -86,10 +133,20 @@ const output = {
   runId,
   endpointHost: new URL(endpoint).host,
   model,
+  pricingPeriod: period,
+  pricing: {
+    currency: pricing.currency,
+    inputPerMillion: pricing.inputPerMillion,
+    outputPerMillion: pricing.outputPerMillion,
+    cacheReadPerMillion: pricing.cacheReadPerMillion,
+    cacheWritePerMillion: pricing.cacheWritePerMillion ?? null,
+  },
   cases: results,
   notes: [
     'Each run uses a unique prompt marker to reduce accidental reuse of earlier experiment caches.',
     'Usage fields are provider-reported observations, not billing proof.',
+    'estimatedCost is calculated from configured prices and usage; it is not a billed amount.',
+    'Cache-write cost is omitted because no separate cache-write price was provided.',
     'Compare same-request-1 and same-request-2 before inferring repeat-hit behavior.',
     'Run this package across sessions/instances when testing TTL or affinity.',
   ],

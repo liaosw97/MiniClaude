@@ -3,6 +3,8 @@ import {
   buildExperimentCases,
   summarizeUsage,
   summarizeResponse,
+  estimateUsageCost,
+  DEEPSEEK_FLASH_PRICING_CNY_PER_MILLION,
 } from '../../scripts/cache-prefix-experiment-lib'
 
 describe('cache prefix experiment helpers', () => {
@@ -58,6 +60,51 @@ describe('cache prefix experiment helpers', () => {
     })
   })
 
+  it('estimates peak and off-peak CNY cost from miss, hit, and output tokens', () => {
+    const usage = {
+      prompt_tokens: 1_000_000,
+      prompt_cache_hit_tokens: 700_000,
+      prompt_cache_miss_tokens: 300_000,
+      completion_tokens: 100_000,
+    }
+
+    expect(estimateUsageCost(usage, DEEPSEEK_FLASH_PRICING_CNY_PER_MILLION.peak)).toEqual({
+      currency: 'CNY',
+      estimatedCost: 0.3 * 0.5 + 0.7 * 0.01 + 0.1 * 2,
+      cacheWriteCostIncluded: false,
+    })
+    expect(estimateUsageCost(usage, DEEPSEEK_FLASH_PRICING_CNY_PER_MILLION.offPeak)).toEqual({
+      currency: 'CNY',
+      estimatedCost: 0.3 * 0.25 + 0.7 * 0.005 + 0.1 * 1,
+      cacheWriteCostIncluded: false,
+    })
+  })
+
+  it('refuses cost estimates if token fields are incomplete or inconsistent', () => {
+    expect(estimateUsageCost({ prompt_tokens: 10, completion_tokens: 2 }, DEEPSEEK_FLASH_PRICING_CNY_PER_MILLION.peak)).toBeNull()
+    expect(estimateUsageCost({
+      prompt_tokens: 10,
+      prompt_cache_hit_tokens: 6,
+      prompt_cache_miss_tokens: 3,
+      completion_tokens: 2,
+    }, DEEPSEEK_FLASH_PRICING_CNY_PER_MILLION.peak)).toBeNull()
+  })
+  it('requires an explicit cache-write price when usage reports cache writes', () => {
+    const usage = {
+      prompt_tokens: 10,
+      prompt_cache_hit_tokens: 4,
+      prompt_cache_miss_tokens: 6,
+      prompt_cache_write_tokens: 2,
+      completion_tokens: 1,
+    }
+    const { cacheWritePerMillion: _ignored, ...pricingWithoutWriteRate } =
+      DEEPSEEK_FLASH_PRICING_CNY_PER_MILLION.peak
+    expect(estimateUsageCost(usage, pricingWithoutWriteRate)).toBeNull()
+    expect(estimateUsageCost(usage, {
+      ...pricingWithoutWriteRate,
+      cacheWritePerMillion: 0.1,
+    })?.cacheWriteCostIncluded).toBe(true)
+  })
   it('summarizes response errors without retaining raw error text', () => {
     const summary = summarizeResponse(413, { error: { message: 'private prompt is too long' } }, 12)
     expect(summary.status).toBe(413)

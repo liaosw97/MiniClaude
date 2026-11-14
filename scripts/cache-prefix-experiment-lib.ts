@@ -1,5 +1,67 @@
 import { createHash } from 'node:crypto'
 
+export type TokenPricing = {
+  currency: string
+  inputPerMillion: number
+  outputPerMillion: number
+  cacheReadPerMillion: number
+  /** 未单独报价时传 0，结果会明确标记写入成本未计入。 */
+  cacheWritePerMillion?: number
+}
+
+export const DEEPSEEK_FLASH_PRICING_CNY_PER_MILLION = {
+  peak: {
+    currency: 'CNY',
+    inputPerMillion: 0.5,
+    outputPerMillion: 2,
+    cacheReadPerMillion: 0.01,
+  },
+  offPeak: {
+    currency: 'CNY',
+    inputPerMillion: 0.25,
+    outputPerMillion: 1,
+    cacheReadPerMillion: 0.005,
+  },
+} satisfies Record<'peak' | 'offPeak', TokenPricing>
+
+export type EstimatedUsageCost = {
+  currency: string
+  estimatedCost: number
+  cacheWriteCostIncluded: boolean
+}
+
+export function estimateUsageCost(usage: unknown, pricing: TokenPricing): EstimatedUsageCost | null {
+  if (!usage || typeof usage !== 'object' || Array.isArray(usage)) return null
+  const fields = usage as Record<string, unknown>
+  const prompt = fields.prompt_tokens
+  const completion = fields.completion_tokens
+  const hit = fields.prompt_cache_hit_tokens ??
+    (fields.prompt_tokens_details && typeof fields.prompt_tokens_details === 'object'
+      ? (fields.prompt_tokens_details as Record<string, unknown>).cached_tokens
+      : undefined) ?? fields.cached_tokens
+  const miss = fields.prompt_cache_miss_tokens
+  const cacheWrite = fields.prompt_cache_write_tokens ?? fields.cache_creation_input_tokens
+  if (![prompt, completion, hit, miss].every(value => typeof value === 'number' && Number.isFinite(value) && value >= 0)) {
+    return null
+  }
+  if ((hit as number) + (miss as number) !== prompt) return null
+  const writeTokens = typeof cacheWrite === 'number' && Number.isFinite(cacheWrite) && cacheWrite >= 0
+    ? cacheWrite
+    : 0
+  if (writeTokens > 0 && pricing.cacheWritePerMillion === undefined) return null
+  const million = 1_000_000
+  const estimatedCost =
+    ((miss as number) * pricing.inputPerMillion +
+      (hit as number) * pricing.cacheReadPerMillion +
+      (completion as number) * pricing.outputPerMillion +
+      writeTokens * (pricing.cacheWritePerMillion ?? 0)) / million
+  return {
+    currency: pricing.currency,
+    estimatedCost,
+    cacheWriteCostIncluded: pricing.cacheWritePerMillion !== undefined,
+  }
+}
+
 export type ExperimentCase = {
   name: string
   body: Record<string, unknown>
