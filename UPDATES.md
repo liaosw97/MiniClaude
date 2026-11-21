@@ -1,5 +1,54 @@
 # UPDATES
 
+## 2026-11-21 — 缓存前缀血缘修复 / trace 写入修复与 E0↔E1 对齐 / provider 价格表
+
+三条独立但共用同一条链路的改动，都先取证再改代码。
+
+### ① 缓存前缀比较：从「降级为恒 unavailable」改为「按会话+agent 血缘隔离」
+
+此前观测器用模块级"上一条请求"状态做前缀比较，并发 subagent / 压缩 fork 交替请求会互相污染基线；随后整套比较被降级为恒 `unavailable`，能力与用例一起丢失。
+
+| 提交 | 内容 |
+| --- | --- |
+| `2b28c44` | 比较键改为 `getSessionId()` + `getAgentContext()?.agentId`，主线程与每个 subagent 各自一条血缘（基线 LRU 上限 64）；新增 `comparisonStatus`：`unavailable` / `compared` / `rebaselined`（同血缘消息数变少 = 压缩 fork/侧链，只重建基线不断言断裂）；纯追加输出 `messagesAppendOnly=true` + `prefixBrokenAt=null`；摘要新增 `lineage=` 哈希。分析器兼容旧日志（`appendOnly` 旧名 / 更早只有 `prefixBrokenAt` 的构建按 "null=无可比较基线" 读），并对 `prefixTruncated`、`rebaselined`、换血缘分别告警 |
+| `5955ee7` | 计划文档纠错：重写 §6.1（413 已有 `tryCompactForOverflow` 兜底，原"任何 413 直接终止"作废）；修正 `tryReactiveCompact` 契约（`Promise<CompactionResult \| undefined>`）；删除过期的 `tsc 1953 错误` 与已修复的 `reasoningEffortMap` 风险；附录 B 行号改为 `路径#符号` 并新增锚点测试 |
+
+旧观测日志回读结论（计划 §4.9.1）：165/166 轮都报"断裂"且断点随消息数单调增长、`appendOnly=true` 为 0 —— 那是修复前构建的假阳性，不能当作"历史消息被改写"的证据。
+
+### ② trace：写入交错根因修复 + `trace repair` + E0↔E1 对齐
+
+2026-11-10 会话 trace 的「turn 38 无 response / turn 39 无 request」不是丢包，而是一条 1.8MB 的 `response` 与下一条 `request` 交错写进同一行（当时 `appendTraceRecord` 还没有 per-file 锁，锁在 `de2bb2f` 才加入）。
+
+| 提交 | 内容 |
+| --- | --- |
+| `6705e55` | 写入侧：追加前检测文件末尾换行，半条记录时先补 `
+`（`needsLeadingNewline`）。修复侧：`repairTraceFile`/`salvageTraceRecords` + `trace repair <sessionId> \| --file <path> \| --all`（按括号配对、字符串/转义感知地从交错行打捞完整记录，原文件备份 `.bak`）。对齐侧：`scripts/align-cache-obs-trace.ts`（`bun run align-cache-obs-trace`）按 `requestHash ↔ sha256(JSON.stringify(body))` 配对 E0/E1，逐字段校验 usage，缺口/损坏行/顺序兜底显式告警 |
+| `2cd6dcf` | 计划文档 §4.9.2：实测与边界（E0≡E1 不等于 E3） |
+
+真实文件实测：对齐 164/164 hash 命中、164/164 usage 一致；`trace repair` 结果 `kept=329 dropped=2 salvaged=1`（找回被吞掉的 turn=39 request），修复后损坏行 0，剩余缺口仅 turn=38 response（大记录被截断，无法恢复）。
+
+### ③ provider 价格表：OpenAI 兼容路线的成本估算
+
+`getModelCosts` 对非 Anthropic 路径直接返回 0，`/cost` 与 `statusLine` 成本对 DeepSeek/GLM 恒为 0；而 `adapterConfig` 没有 `pricing` 字段，写进 settings 会被 registry 静默丢弃。
+
+| 提交 | 内容 |
+| --- | --- |
+| `90da677` | `AdapterPricing`（**每百万 token**，与 `docs/cache/*.json` 同口径）；`ProtocolAdapter.getPricing?(model)`；registry 收窄 provider 级与 `models.<id>` 级 pricing（缺必填/负数/非数字整块丢弃并 warn，未知键/非法 currency 只丢该键）；`pricingToModelCosts` 接入 `getModelCosts`（hit 缺省按 miss 计、write 缺省 0），流式与非流式两条记账路径生效；`cost-tracker` 符号跟随币种 |
+| `292010b` | `getCostCurrencyCode()` 导出，`statusLine` 新增 `cost.total_cost_currency`（缺省 `USD`），说明 `total_cost_usd` 的数值口径 |
+| `e98cde1` | 计划文档 §7.1 改为实际 schema，新增 A5 验收行 |
+
+成本是客户端按配置费率的**估算（E2 级）**，不是网关账单；Anthropic 协议 provider 不受影响。
+
+### 验证
+
+| 阶段 | 全量测试 | 说明 |
+| --- | --- | --- |
+| 前缀血缘修复后 | 2094 passed / 3 skipped | +新增血缘隔离、append-only、rebaseline、截断告警、契约测试 |
+| E1 对齐 + trace repair 后 | 2106 passed | +残行保护、并发大记录、打捞/修复、对齐器 7 例 |
+| pricing 落地后 | 2121 passed | +registry-pricing 6 例、modelCost.pricing 9 例 |
+
+每阶段 `bun run typecheck` 均 0 错误（旧文档记载的"1953 错误"已不成立，已作废），`git diff --check` 干净，历史保持线性。
+
 ## 2026-11-11 — 重复工具调用提醒与上下文溢出恢复
 
 - query 轮次中连续相同工具调用达到第 3 次时向模型加入温和提醒；第 5/8 次升级为详细提醒。提醒不阻断工具执行，并在下一次请求消息中追加。

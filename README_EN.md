@@ -121,6 +121,7 @@ Providers are configured in `settings.json` under the `providers` key. No restar
 | Dev Integration | Shell (Bash/PowerShell) · Git · LSP |
 | Ecosystem | MCP · Plugins · Skills · Chrome Extension |
 | Security | **hard_deny** unconditional block · Permissions · Hooks |
+| Diagnostics | Trace recording (`trace repair` for corrupt lines) · cache-obs ↔ wire alignment · provider pricing |
 
 ---
 

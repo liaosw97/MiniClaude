@@ -229,6 +229,7 @@ Provider 配置也写在 `settings.json` 的 `providers` 块中，切换无需�
 | 开发集成 | Shell (Bash/PowerShell) · Git · LSP                          |
 | 扩展生态 | MCP 协议 · 插件系统 · 技能系统 · Chrome 扩展                 |
 | 安全     | **hard_deny** 无条件禁止规则 · 权限控制 · Hooks              |
+| 观测诊断 | Trace 录制（`trace repair` 修复损坏行）· cache-obs ↔ wire 对齐 · Provider 价格表成本估算 |
 
 ---
 

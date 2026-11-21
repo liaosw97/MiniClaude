@@ -136,6 +136,8 @@ OpenAI-compatible 客户端不会发送 Anthropic `cache_control` / `defer_loadi
 | 供应商 max_tokens 上限夹取（deepseek 384000 / GLM 131072）| `clampMaxOutputTokens` | `src/services/api/protocol/openai-adapter.ts#clampMaxOutputTokens` | ✅ |
 | **会话级前缀比较** | 按会话+agent 血缘逐条比较，输出 `compared` / `rebaselined` / `unavailable` | `src/services/api/cacheObservation.ts#observeRequest` | ✅ 已实现（2026-11-21） |
 | **真实 wire body 留存** | trace 在 fetch 层记录 body + 脱敏 headers + turn | `src/services/trace/traceRecorder.ts` | ✅ E1 证据源已存在 |
+| **provider 成本估算** | `adapterConfig.pricing` / `models.<id>.pricing`（每百万 token，含币种） | `src/utils/modelCost.ts#pricingToModelCosts` | ✅ 已实现（§7.1，估算非账单）|
+| **trace 损坏行修复** | `trace repair`：补换行保护 + 打捞嵌入记录 + `.bak` 备份 | `src/services/trace/traceStore.ts#repairTraceFile` | ✅ 已实现（§4.9.2）|
 
 **结论：数据管道已存在，缺的是"闭环 + 门禁"。**
 
