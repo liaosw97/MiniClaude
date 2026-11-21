@@ -170,18 +170,22 @@ export function pricingToModelCosts(pricing: AdapterPricing): ModelCosts {
 }
 
 /**
- * 成本显示币种符号：读当前 provider 价格表的 currency（默认 USD）。
- * 数值口径与配置一致（配置按人民币填，显示就是人民币）。
+ * 成本计价币种代码（读当前 provider 价格表的 currency，默认 USD）。
+ * 成本数值的口径就是这个币种——外部消费者（statusLine JSON）用它解释数字。
  */
-export function getCostCurrencySymbol(): string {
-  let currency = 'USD'
+export function getCostCurrencyCode(): string {
   try {
     const configured = getCurrentAdapter().getPricing?.()?.currency
-    if (configured) currency = configured.toUpperCase()
+    if (configured) return configured.toUpperCase()
   } catch {
     // settings/registry 不可用时回退 USD
   }
-  switch (currency) {
+  return 'USD'
+}
+
+/** 成本显示币种符号（USD→$、CNY→¥、其它显示代码）。 */
+export function getCostCurrencySymbol(): string {
+  switch (getCostCurrencyCode()) {
     case 'USD':
       return '$'
     case 'CNY':
@@ -192,7 +196,7 @@ export function getCostCurrencySymbol(): string {
     case 'JPY':
       return '¥'
     default:
-      return `${currency} `
+      return `${getCostCurrencyCode()} `
   }
 }
 

@@ -16,6 +16,7 @@ import { getCurrentAdapter } from 'src/services/api/protocol/registry'
 import {
   COST_TIER_3_15,
   calculateUSDCost,
+  getCostCurrencyCode,
   getCostCurrencySymbol,
   getModelCosts,
   pricingToModelCosts,
@@ -136,6 +137,7 @@ describe('getCostCurrencySymbol', () => {
       getPricing: () => ({ currency: 'CNY', inputMissPerMillion: 0.5, outputPerMillion: 2 }),
     } as never)
     expect(getCostCurrencySymbol()).toBe('¥')
+    expect(getCostCurrencyCode()).toBe('CNY')
 
     mockGetCurrentAdapter.mockReturnValue({
       protocolType: 'openai-compatible',

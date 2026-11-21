@@ -28,6 +28,8 @@ export type StatusLineCommandInput = {
     };
     cost: {
         total_cost_usd: number;
+        /** A6：合计成本数值的口径币种（provider 价格表 currency；缺省 USD） */
+        total_cost_currency?: string;
         total_duration_ms: number;
         total_api_duration_ms: number;
         total_lines_added: number;

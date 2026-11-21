@@ -537,6 +537,7 @@ OpenAI 路径 adapter 原先不参与成本计算（`getModelCosts` 对非 Anthr
 - **校验失败即丢弃并告警**：缺少必填项、负数、非数字 → 整块 `pricing` 被忽略并 `console.warn`；未知键/非法 `currency` 只丢该键。避免"配置写错 → 静默按 0 计价"。
 - **计价口径**：OpenAI 路径的 unified usage 已把 `prompt_tokens` 拆成 miss（`inputTokens`）+ hit（`cacheReadTokens`）+ creation，因此 `calculateUSDCost` 直接用：`miss×inputMiss + hit×inputHit + creation×cacheWrite + output×output`。流式（`message_delta`）与非流式（fallback）两条路径都会记账。
 - **仍是估算**：这是客户端按配置费率算的**估算值（E2 级）**，不是网关账单（E3）。数值正确性依赖费率与 usage 口径都经过核对。
+- **对外契约**：`statusLine` JSON 的 `cost.total_cost_usd` 数值口径 = 配置币种，另附 `total_cost_currency`（缺省 `USD`）；设置页与 `/cost` 输出的符号跟随币种。
 
 ### 7.2 压缩决策：先离线评估，不按简化公式自动触发
 
