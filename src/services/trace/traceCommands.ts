@@ -5,7 +5,7 @@
 import { join, dirname } from 'path'
 import { fileURLToPath } from 'url'
 import { startTraceServer, openBrowser } from './traceServer.js'
-import { listSessions, getSessionTrace, getTraceFilePath, readIndex, writeIndex } from './traceStore.js'
+import { listSessions, getSessionTrace, getTraceFilePath, readIndex, writeIndex, repairTraceFile } from './traceStore.js'
 import { traceLogger } from './traceLogger.js'
 import { existsSync, readFileSync, writeFileSync } from 'fs'
 
@@ -58,8 +58,11 @@ export async function traceCommand(args: string[]): Promise<void> {
     case 'reindex':
       await traceReindexCmd()
       break
+    case 'repair':
+      await traceRepairCmd(args)
+      break
     default:
-      console.log('Usage: trace <dashboard|view|export|clean|list|stats|reindex>')
+      console.log('Usage: trace <dashboard|view|export|clean|list|stats|reindex|repair>')
       console.log('')
       console.log('Commands:')
       console.log('  dashboard        Open trace dashboard in browser')
@@ -69,6 +72,7 @@ export async function traceCommand(args: string[]): Promise<void> {
       console.log('  list             List all trace sessions')
       console.log('  stats [sessionId]  Show trace statistics')
       console.log('  reindex          Rebuild index.json from trace files')
+      console.log('  repair <sessionId> | --file <path> [--all]  Drop corrupt lines and salvage embedded records')
       process.exit(1)
   }
 }
@@ -268,6 +272,66 @@ async function traceReindexCmd(): Promise<void> {
   } catch (error: any) {
     console.error(`[trace] Failed to reindex: ${error.message}`)
     process.exit(1)
+  }
+}
+
+/**
+ * trace repair <sessionId> | --file <path> [--all]
+ *
+ * 清理损坏行（进程被 kill 时的半条记录 / 跨进程交错写入），并尽量从损坏行中
+ * 打捞出嵌入的完整记录。原文件备份为 `<file>.bak`。
+ */
+async function traceRepairCmd(args: string[]): Promise<void> {
+  const files: string[] = []
+  let repairAll = false
+  let sessionId: string | undefined
+
+  for (let i = 1; i < args.length; i++) {
+    const arg = args[i]
+    if (arg === '--file' && args[i + 1]) {
+      files.push(args[++i]!)
+    } else if (arg === '--all') {
+      repairAll = true
+    } else if (arg && !arg.startsWith('--')) {
+      sessionId = arg
+    }
+  }
+
+  if (repairAll) {
+    const index = await readIndex()
+    for (const session of index.sessions) {
+      files.push(getTraceFilePath(session.id, session.date))
+    }
+  } else if (sessionId) {
+    const index = await readIndex()
+    const session = index.sessions.find(s => s.id === sessionId)
+    if (!session) {
+      console.error(`[trace] Error: Session not found: ${sessionId}`)
+      process.exit(1)
+    }
+    files.push(getTraceFilePath(session.id, session.date))
+  }
+
+  if (files.length === 0) {
+    console.error('[trace] Error: Missing target')
+    console.error('Usage: trace repair <sessionId> | --file <path> [--all]')
+    process.exit(1)
+  }
+
+  for (const file of files) {
+    if (!existsSync(file)) {
+      console.error(`[trace] Skip missing trace file: ${file}`)
+      continue
+    }
+    try {
+      const report = await repairTraceFile(file)
+      console.log(
+        `[trace] repaired ${report.filePath}: kept=${report.kept} dropped=${report.dropped} salvaged=${report.salvaged}` +
+          (report.backupPath ? ` backup=${report.backupPath}` : ''),
+      )
+    } catch (error: any) {
+      console.error(`[trace] Failed to repair ${file}: ${error.message}`)
+    }
   }
 }
 

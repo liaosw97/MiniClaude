@@ -5,7 +5,7 @@
 
 import { join, sep, dirname } from 'path'
 import { homedir } from 'os'
-import { mkdir, appendFile, readFile, writeFile, rename } from 'fs/promises'
+import { mkdir, appendFile, readFile, writeFile, rename, open } from 'fs/promises'
 import { TRACES_DIR, INDEX_FILE, type TraceRecord, type TraceIndex, type SessionMetadata } from './types.js'
 import { traceLogger } from './traceLogger.js'
 import { withLock, createIndexCache, flushCache, incrementWriteCount } from './index-lock.js'
@@ -323,6 +323,31 @@ export async function getAdjacentRecords(
 }
 
 /**
+ * 判断文件末尾是否需要先补一个换行。
+ *
+ * 进程被 kill / 退出时可能在行中间留下半条记录（大记录会分成多次 write）；
+ * 若直接 append，下一条记录会与残行合并成一条损坏记录（2026-11-10 的 trace
+ * 文件里 turn=38/39 丢失即此类：一条 1.8MB 的 response 与下一条 request
+ * 交错成一行）。补换行后最坏结果是丢掉残行，而不是连带丢掉下一条完整记录。
+ */
+async function needsLeadingNewline(filePath: string): Promise<boolean> {
+  let handle: Awaited<ReturnType<typeof open>> | undefined
+  try {
+    handle = await open(filePath, 'r')
+    const { size } = await handle.stat()
+    if (size === 0) return false
+    const last = Buffer.alloc(1)
+    await handle.read(last, 0, 1, size - 1)
+    return last[0] !== 0x0a
+  } catch {
+    // 文件不存在（首次写入）或不可读：不需要补换行，也不要因诊断失败阻断写入
+    return false
+  } finally {
+    await handle?.close().catch(() => {})
+  }
+}
+
+/**
  * 追加 trace 记录到 JSONL 文件
  * @param sessionId 会话 ID
  * @param record trace 记录
@@ -347,9 +372,141 @@ export async function appendTraceRecord(
 
   await withLock(`trace:${filePath}`, async () => {
     try {
-      await appendFile(filePath, JSON.stringify(record) + '\n')
+      const prefix = (await needsLeadingNewline(filePath)) ? '\n' : ''
+      // 单次 appendFile：同一文件的并发写入由 withLock 串行化（跨进程仍可能交错，
+      // 需要时用 `trace repair` 清理）
+      await appendFile(filePath, prefix + JSON.stringify(record) + '\n')
     } catch (error) {
       traceLogger.error(`Failed to write trace record to ${filePath}`, error)
     }
   })
+}
+
+export type TraceRepairReport = {
+  filePath: string
+  backupPath?: string
+  /** 保留的记录数（含从损坏行中打捞的） */
+  kept: number
+  /** 无法解析的行数 */
+  dropped: number
+  /** 从损坏行中成功打捞的完整记录数 */
+  salvaged: number
+}
+
+const RECORD_START = /(^|[^\\])\{"type":"(?:request|response|error)"/g
+
+/**
+ * 在 `text` 的 `start`（必须是 `{`）处扫描到匹配的右括号，返回结束下标。
+ * 字符串/转义感知，避免把嵌套 JSON 字符串里的括号当成结构括号。
+ */
+function findJsonEnd(text: string, start: number): number | null {
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i]
+    if (inString) {
+      if (escaped) escaped = false
+      else if (ch === '\\') escaped = true
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+    } else if (ch === '{' || ch === '[') {
+      depth += 1
+    } else if (ch === '}' || ch === ']') {
+      depth -= 1
+      if (depth === 0) return i
+    }
+  }
+  return null
+}
+
+/**
+ * 从损坏行中打捞嵌入的完整记录。
+ *
+ * 并发/截断损坏的典型形态是“记录 A 的前半段 + 完整记录 B + 记录 A 的剩余部分”，
+ * 所以只需在"未被转义的 {\"type\":\"..."候选处按括号配对截出候选 JSON 再尝试解析。
+ */
+export function salvageTraceRecords(line: string): TraceRecord[] {
+  const found: TraceRecord[] = []
+  RECORD_START.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = RECORD_START.exec(line)) !== null) {
+    const start = match.index + (match[1]?.length ?? 0)
+    const end = findJsonEnd(line, start)
+    if (end === null) continue
+    try {
+      const parsed = JSON.parse(line.slice(start, end + 1)) as TraceRecord
+      if (
+        parsed &&
+        (parsed.type === 'request' || parsed.type === 'response' || parsed.type === 'error') &&
+        typeof parsed.data === 'object' &&
+        parsed.data !== null
+      ) {
+        found.push(parsed)
+      }
+    } catch {
+      // 候选起点不是完整记录，继续向后找
+    }
+  }
+  return found
+}
+
+/**
+ * 修复单个 trace JSONL 文件：丢弃无法解析的行，并尽量打捞损坏行中嵌入的完整记录。
+ * 原文件备份为 `<file>.bak`，修复结果原子替换（tmp + rename）。
+ */
+export async function repairTraceFile(filePath: string): Promise<TraceRepairReport> {
+  const { createReadStream, createWriteStream } = await import('fs')
+  const { createInterface } = await import('readline')
+
+  const tmpPath = `${filePath}.repair.tmp`
+  const backupPath = `${filePath}.bak`
+  const out = createWriteStream(tmpPath, { encoding: 'utf-8' })
+  const seen = new Set<string>()
+  let kept = 0
+  let dropped = 0
+  let salvaged = 0
+
+  const write = (record: TraceRecord): void => {
+    const json = JSON.stringify(record)
+    if (seen.has(json)) return
+    seen.add(json)
+    out.write(json + '\n')
+    kept += 1
+  }
+
+  const rl = createInterface({
+    input: createReadStream(filePath, { encoding: 'utf-8' }),
+    crlfDelay: Infinity,
+  })
+  for await (const line of rl) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    try {
+      write(JSON.parse(trimmed) as TraceRecord)
+      continue
+    } catch {
+      dropped += 1
+    }
+    for (const record of salvageTraceRecords(trimmed)) {
+      const before = kept
+      write(record)
+      if (kept > before) salvaged += 1
+    }
+  }
+
+  const finished = new Promise<void>((resolve, reject) => {
+    out.once('finish', resolve)
+    out.once('error', reject)
+  })
+  out.end()
+  await finished
+
+  await rename(filePath, backupPath)
+  await rename(tmpPath, filePath)
+
+  return { filePath, backupPath, kept, dropped, salvaged }
 }
