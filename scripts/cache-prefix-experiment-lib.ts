@@ -24,6 +24,40 @@ export const DEEPSEEK_FLASH_PRICING_CNY_PER_MILLION = {
   },
 } satisfies Record<'peak' | 'offPeak', TokenPricing>
 
+export function parsePricingConfig(value: unknown): Record<'peak' | 'offPeak', TokenPricing> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Pricing config must be an object with peak and offPeak entries.')
+  }
+  const config = value as Record<string, unknown>
+  const parsePeriod = (period: 'peak' | 'offPeak'): TokenPricing => {
+    const entry = config[period]
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new Error(`Pricing config is missing the ${period} entry.`)
+    }
+    const fields = entry as Record<string, unknown>
+    if (typeof fields.currency !== 'string' || !fields.currency.trim()) {
+      throw new Error(`Pricing config ${period}.currency must be a non-empty string.`)
+    }
+    for (const key of ['inputPerMillion', 'outputPerMillion', 'cacheReadPerMillion'] as const) {
+      if (typeof fields[key] !== 'number' || !Number.isFinite(fields[key]) || fields[key] < 0) {
+        throw new Error(`Pricing config ${period}.${key} must be a finite non-negative number.`)
+      }
+    }
+    if (fields.cacheWritePerMillion !== undefined &&
+      (typeof fields.cacheWritePerMillion !== 'number' || !Number.isFinite(fields.cacheWritePerMillion) || fields.cacheWritePerMillion < 0)) {
+      throw new Error(`Pricing config ${period}.cacheWritePerMillion must be a finite non-negative number.`)
+    }
+    return {
+      currency: fields.currency,
+      inputPerMillion: fields.inputPerMillion as number,
+      outputPerMillion: fields.outputPerMillion as number,
+      cacheReadPerMillion: fields.cacheReadPerMillion as number,
+      ...(fields.cacheWritePerMillion === undefined ? {} : { cacheWritePerMillion: fields.cacheWritePerMillion as number }),
+    }
+  }
+  return { peak: parsePeriod('peak'), offPeak: parsePeriod('offPeak') }
+}
+
 export type EstimatedUsageCost = {
   currency: string
   estimatedCost: number

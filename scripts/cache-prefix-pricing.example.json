@@ -1,0 +1,14 @@
+{
+  "peak": {
+    "currency": "CNY",
+    "inputPerMillion": 0.5,
+    "outputPerMillion": 2,
+    "cacheReadPerMillion": 0.01
+  },
+  "offPeak": {
+    "currency": "CNY",
+    "inputPerMillion": 0.25,
+    "outputPerMillion": 1,
+    "cacheReadPerMillion": 0.005
+  }
+}

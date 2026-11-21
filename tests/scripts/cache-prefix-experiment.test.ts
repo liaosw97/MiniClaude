@@ -4,6 +4,7 @@ import {
   summarizeUsage,
   summarizeResponse,
   estimateUsageCost,
+  parsePricingConfig,
   DEEPSEEK_FLASH_PRICING_CNY_PER_MILLION,
 } from '../../scripts/cache-prefix-experiment-lib'
 
@@ -47,6 +48,18 @@ describe('cache prefix experiment helpers', () => {
     expect(firstDifference(originalText, lateText)).toBeGreaterThan(20_000)
     expect(originalText).toContain('run-seed')
   })
+  it('parses configurable peak and off-peak rates and validates them', () => {
+    const config = parsePricingConfig({
+      peak: { currency: 'USD', inputPerMillion: 1, outputPerMillion: 2, cacheReadPerMillion: 0.1, cacheWritePerMillion: 0.2 },
+      offPeak: { currency: 'USD', inputPerMillion: 0.5, outputPerMillion: 1, cacheReadPerMillion: 0.05 },
+    })
+    expect(config.peak.currency).toBe('USD')
+    expect(config.peak.cacheWritePerMillion).toBe(0.2)
+    expect(config.offPeak.cacheReadPerMillion).toBe(0.05)
+    expect(() => parsePricingConfig({ ...config, peak: { ...config.peak, inputPerMillion: -1 } })).toThrow(/inputPerMillion/)
+    expect(() => parsePricingConfig({ peak: config.peak })).toThrow(/offPeak/)
+  })
+
   it('flattens only numeric usage fields and omits prompt content', () => {
     expect(summarizeUsage({
       prompt_tokens: 20,

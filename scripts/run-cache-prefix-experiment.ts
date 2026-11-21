@@ -2,9 +2,21 @@ import {
   buildExperimentCases,
   summarizeResponse,
   estimateUsageCost,
+  parsePricingConfig,
   DEEPSEEK_FLASH_PRICING_CNY_PER_MILLION,
   type TokenPricing,
 } from './cache-prefix-experiment-lib'
+
+const pricingConfigPath = process.env.CACHE_EXPERIMENT_PRICING_FILE
+let pricingByPeriod = DEEPSEEK_FLASH_PRICING_CNY_PER_MILLION
+if (pricingConfigPath) {
+  try {
+    pricingByPeriod = parsePricingConfig(await Bun.file(pricingConfigPath).json())
+  } catch (error) {
+    console.error(`Invalid pricing config at ${pricingConfigPath}: ${error instanceof Error ? error.message : 'could not read file'}`)
+    process.exit(2)
+  }
+}
 
 if (process.argv.includes('--reprice-cache-results')) {
   const paths = process.argv.slice(process.argv.indexOf('--reprice-cache-results') + 1)
@@ -26,8 +38,8 @@ if (process.argv.includes('--reprice-cache-results')) {
           providerCredit: usage && typeof usage === 'object'
             ? (usage as Record<string, unknown>).credit ?? null
             : null,
-          peak: estimateUsageCost(usage, DEEPSEEK_FLASH_PRICING_CNY_PER_MILLION.peak),
-          offPeak: estimateUsageCost(usage, DEEPSEEK_FLASH_PRICING_CNY_PER_MILLION.offPeak),
+          peak: estimateUsageCost(usage, pricingByPeriod.peak),
+          offPeak: estimateUsageCost(usage, pricingByPeriod.offPeak),
         }
       }),
     })
@@ -42,7 +54,7 @@ const model = process.env.OPENAI_COMPAT_MODEL
 const outputPath = process.env.CACHE_EXPERIMENT_OUTPUT ?? 'cache-prefix-experiment-results.json'
 const delayMs = Number.parseInt(process.env.CACHE_EXPERIMENT_DELAY_MS ?? '500', 10)
 const period = process.env.CACHE_EXPERIMENT_PERIOD === 'offPeak' ? 'offPeak' : 'peak'
-const pricing: TokenPricing = DEEPSEEK_FLASH_PRICING_CNY_PER_MILLION[period]
+const pricing: TokenPricing = pricingByPeriod[period]
 
 function printUsage(): void {
   console.log(`P0 cache-prefix control experiment
@@ -55,7 +67,11 @@ Required environment:
 Optional environment:
   CACHE_EXPERIMENT_OUTPUT  Result JSON path (default: cache-prefix-experiment-results.json)
   CACHE_EXPERIMENT_DELAY_MS Delay between requests (default: 500)
-  CACHE_EXPERIMENT_PERIOD  peak | offPeak (calculates configured CNY estimate)
+  CACHE_EXPERIMENT_PERIOD  peak | offPeak (selects estimate period)
+  CACHE_EXPERIMENT_PRICING_FILE  optional JSON file overriding default peak/offPeak rates
+
+Pricing JSON format: {"peak":{"currency":"CNY","inputPerMillion":0.5,"outputPerMillion":2,"cacheReadPerMillion":0.01},"offPeak":{"currency":"CNY","inputPerMillion":0.25,"outputPerMillion":1,"cacheReadPerMillion":0.005}}
+Add cacheWritePerMillion only when you have a confirmed write price; omitted write prices are not assumed free.
 `)
 }
 
@@ -147,7 +163,6 @@ const output = {
     'Usage fields are provider-reported observations, not billing proof.',
     'estimatedCost is calculated from configured prices and usage; it is not a billed amount.',
     'Cache-write cost is omitted because no separate cache-write price was provided.',
-    'Compare same-request-1 and same-request-2 before inferring repeat-hit behavior.',
     'Run this package across sessions/instances when testing TTL or affinity.',
   ],
 }
