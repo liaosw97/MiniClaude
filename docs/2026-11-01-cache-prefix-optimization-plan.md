@@ -8,6 +8,7 @@
 
 | 日期 | 变更 |
 |---|---|
+| 2026-11-21 | 落地 `adapterConfig.pricing`（每百万 token、provider/per-model 两级）并接入 cost-tracker，成本显示币种跟随配置；§7.1 从“未实现字段”改为实际 schema |
 | 2026-11-21 | 新增 E1 对齐器（`align-cache-obs-trace`）与 `trace repair`；实测 164/164 请求 hash 与 usage 双侧一致，2026-11-10 trace 的 turn=38/39 配对缺口定位为写入交错并修复 |
 | 2026-11-21 | 恢复会话级前缀比较（按会话+agent 血缘隔离，见 §4.2/§4.3）；重写 §6.1（413 已有 `tryCompactForOverflow` 兜底，原“任何 413 直接终止”判断作废）；删除已过期的 `tsc` 1953 错误约束与已修复的 `reasoningEffortMap` 风险；附录 B 行号改为符号锚点并新增文档锚点测试 |
 
@@ -505,16 +506,37 @@ export function classifyProviderError(statusCode: number, body: unknown): Provid
 
 > 工期：1–2 天　前置：P0、P2
 
-### 7.1 provider 价格表
+### 7.1 provider 价格表（已实现）
 
-OpenAI 路径 adapter 不填 `usage.costUSD`，导致 `cost-tracker` 的成本数字对 DeepSeek/GLM 无意义。⚠️ **当前 `adapterConfig` 没有 `pricing` 字段**：`src/services/api/protocol/registry.ts` 的白名单（`OPENAI_ADAPTER_WIRE_FIELDS`）不包含它，直接写进 settings 会被丢弃并 warn。实施顺序必须是：schema → registry 白名单 → adapter 填 `usage.costUSD` → 测试。
+OpenAI 路径 adapter 原先不参与成本计算（`getModelCosts` 对非 Anthropic 路径直接返回 0），导致 `cost-tracker` 对 DeepSeek/GLM 的数字恒为 0。现已支持在 provider 上声明价格表：
 
 ```json
-// 目标形状（实施后）：币种与单价必须与 §4.10 的实测费率一致
-"pricing": { "currency": "CNY", "inputMiss": 0.5e-6, "inputHit": 0.01e-6, "output": 2e-6 }
+"providers": {
+  "deepseek": {
+    "type": "openai-compatible",
+    "adapterConfig": {
+      "pricing": {
+        "currency": "CNY",
+        "inputMissPerMillion": 0.50,
+        "inputHitPerMillion": 0.01,
+        "outputPerMillion": 2.00
+      }
+    },
+    "models": {
+      "deepseek-v4-flash": {
+        "pricing": { "currency": "CNY", "inputMissPerMillion": 0.25, "inputHitPerMillion": 0.005, "outputPerMillion": 1.00 }
+      }
+    }
+  }
+}
 ```
 
-（按 token 单价填写，¥/M 除以 1e6；关键是 hit 与 miss 必须区分。旧版本此处写 `0.00000028`/`0.000000028`，与 §4.10 实测费率不符，已作废。）
+- **单位**：每百万 token（与 `docs/cache/*.json` 实验费率同口径，不再写 `0.5e-6` 这类小数值）。
+- **解析顺序**：`models.<id>.pricing` → `adapterConfig.pricing` → 无（成本保持 0，既有 Anthropic 路径不受影响）。模型键与 `modelConfigs` 一致，用**请求模型名**。
+- **字段**：`inputMissPerMillion`、`outputPerMillion` 必填；`inputHitPerMillion` 缺省按 miss 计（保守，不默认命中免费）；`cacheWritePerMillion` 缺省 0（无写入费率数据时不虚增，报告中须注明）；`currency` 仅影响显示符号（USD→`$`、CNY→`¥`、其它显示代码）。
+- **校验失败即丢弃并告警**：缺少必填项、负数、非数字 → 整块 `pricing` 被忽略并 `console.warn`；未知键/非法 `currency` 只丢该键。避免"配置写错 → 静默按 0 计价"。
+- **计价口径**：OpenAI 路径的 unified usage 已把 `prompt_tokens` 拆成 miss（`inputTokens`）+ hit（`cacheReadTokens`）+ creation，因此 `calculateUSDCost` 直接用：`miss×inputMiss + hit×inputHit + creation×cacheWrite + output×output`。流式（`message_delta`）与非流式（fallback）两条路径都会记账。
+- **仍是估算**：这是客户端按配置费率算的**估算值（E2 级）**，不是网关账单（E3）。数值正确性依赖费率与 usage 口径都经过核对。
 
 ### 7.2 压缩决策：先离线评估，不按简化公式自动触发
 
@@ -566,6 +588,7 @@ P0 是闸门。若判出网关问题，按以下分支处理：
 | **A2** | adapter 请求对象与 usage 观测覆盖流式/非流式路径，不改变请求；E0 可与 E1 wire body 自动对齐 | 定向单测 + `align-cache-obs-trace` 实测 164/164 hash 与 usage 全部一致（仅流式样本） | ✅ 完成（E1 对齐）；非流式样本仍未实测 |
 | **A3** | 未经批准的原始请求正文不会由观测器保留或落盘 | 观测器测试与实现检查 | ✅ 观测器只保留脱敏摘要；opt-in trace 含完整 prompt，须按敏感数据处理 |
 | **A4** | 文档引用的代码锚点不漂移 | `tests/docs/plan-anchors.test.ts` 逐个校验 `路径#符号` | ✅ 新增 |
+| **A5** | provider 价格表可配置并进入成本计算（含 per-model 覆盖、非法配置告警、币种显示） | `registry-pricing` / `modelCost.pricing` 单测；anthropic 路径行为不变 | ✅ 完成（成本仍是估算，不等于账单） |
 | P1+ | 前缀优化、超限恢复和成本决策另行定范围及验收 | — | 未启动 |
 
 ---
@@ -578,7 +601,8 @@ P0 是闸门。若判出网关问题，按以下分支处理：
 | `/cache` 命令、statusLine 和 settings 配置 | 不做；实验后按需单独评审 |
 | Reactive compact、provider 错误分类、pruner | 不做；见 §6，另行设计评审（注：413 已有 `tryCompactForOverflow` 兜底，见 §6.1）|
 | `cached microcompact`、`context collapse`、`snip` | 不在本阶段范围 |
-| 成本自动决策、provider 定价配置 | 不做；先确认 usage 口径并基于完整账单评估（`pricing` 尚未入 registry 白名单，见 §7.1）|
+| 成本自动决策 | 不做；先确认 usage 口径并基于完整账单评估（§7.2）|
+| provider 定价配置 | **已做**：`adapterConfig.pricing` / `models.<id>.pricing`（§7.1）；成本为客户端估算，不等于账单 |
 | 改动工具排序或序列化行为 | 不做；本阶段只观测，不改变请求 payload |
 | 原始 prompt/payload 落盘 | 不做；如未来确需，需单独处理授权、脱敏、访问和清理策略 |
 
@@ -598,6 +622,7 @@ P0 观测器、adapter 接线、分析器和定向测试已实现。后续缓存
 - `scripts/align-cache-obs-trace.ts` + `bun run align-cache-obs-trace`：E0↔E1 对齐（hash 配对 + usage 逐字段校验 + 缺口/损坏行告警）。
 - `src/services/trace/traceStore.ts`：追加前的残行保护（`#needsLeadingNewline`）、`#repairTraceFile` / `#salvageTraceRecords`，CLI 入口 `trace repair`。
 - `tests/align-cache-obs-trace.test.ts`、`tests/services/trace/traceStore.append-repair.test.ts`。
+- `adapterConfig.pricing`（`src/services/api/protocol/openai-adapter.ts#getPricing`、`registry.ts#narrowPricing`）→ `src/utils/modelCost.ts#pricingToModelCosts` → `cost-tracker` 成本与币种符号；测试 `tests/services/api/protocol/registry-pricing.test.ts`、`tests/utils/modelCost.pricing.test.ts`。
 - 本文档是缓存观测、实验结果和后续待办的唯一维护位置；不再维护独立的 P0 缓存实验文档。
 
 `/cache` UI、provider 错误 fixture、压缩实现、配置项和成本决策均不属于本阶段交付物。
@@ -729,6 +754,9 @@ export async function withFeatures<T>(names: readonly string[], fn: () => T | Pr
 | E0↔E1 对齐器 | `scripts/align-cache-obs-trace.ts#alignObservations` |
 | trace 残行保护 / 修复 | `src/services/trace/traceStore.ts#needsLeadingNewline`、`src/services/trace/traceStore.ts#repairTraceFile`、`src/services/trace/traceStore.ts#salvageTraceRecords` |
 | `trace repair` CLI | `src/services/trace/traceCommands.ts#traceRepairCmd` |
+| provider 价格表类型 | `src/services/api/protocol/types.ts#AdapterPricing` |
+| 价格表解析 / per-model 覆盖 | `src/services/api/protocol/openai-adapter.ts#getPricing`、`src/services/api/protocol/registry.ts#narrowPricing` |
+| 价格表 → 成本 | `src/utils/modelCost.ts#pricingToModelCosts`、`src/utils/modelCost.ts#getCostCurrencySymbol` |
 
 ---
 
