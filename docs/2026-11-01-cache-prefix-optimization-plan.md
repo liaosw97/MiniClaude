@@ -8,6 +8,7 @@
 
 | 日期 | 变更 |
 |---|---|
+| 2026-11-21 | 新增 E1 对齐器（`align-cache-obs-trace`）与 `trace repair`；实测 164/164 请求 hash 与 usage 双侧一致，2026-11-10 trace 的 turn=38/39 配对缺口定位为写入交错并修复 |
 | 2026-11-21 | 恢复会话级前缀比较（按会话+agent 血缘隔离，见 §4.2/§4.3）；重写 §6.1（413 已有 `tryCompactForOverflow` 兜底，原“任何 413 直接终止”判断作废）；删除已过期的 `tsc` 1953 错误约束与已修复的 `reasoningEffortMap` 风险；附录 B 行号改为符号锚点并新增文档锚点测试 |
 
 ---
@@ -318,6 +319,30 @@ trace 文件在 turn 38/39 附近存在 request/response 配对缺口，并有 2
 
 **未完成验证**：历史真实流式记录和控制变量实验只证明 provider 曾返回相应 usage 字段及若干数值模式。缓存因果、逐请求账单、TTL 和跨会话／实例行为仍未确认（E3 缺失）。P1 前缀改写、压缩恢复和成本决策尚未启动。
 
+#### 4.9.2 E1 wire 对齐与 trace 修复（2026-11-21）
+
+此前「无法核实实际 HTTP body」的判断不成立：trace 录制层（E1）早已保存真实 body，缺的只是与 E0 摘要自动对齐的工具。已补齐：
+
+- **对齐器**：`bun run align-cache-obs-trace --obs <debug.log...> --trace <session.jsonl...> [--json]`（`scripts/align-cache-obs-trace.ts#alignObservations`）。按 `requestHash ↔ sha256(JSON.stringify(trace.body))` 前 8 位配对（E0≡E1 的强校验），未命中的再按出现顺序兜底并标注 `matchMethod=order`；usage 逐字段对照，损坏行与缺口显式告警。
+- **修复器**：`trace repair <sessionId> | --file <path> [--all]`（`src/services/trace/traceStore.ts#repairTraceFile`）。丢弃无法解析的残行，并从交错行里按括号配对打捞嵌入的完整记录；原文件备份为 `<file>.bak`。
+- **写入侧加固**：`appendTraceRecord` 追加前检测文件末尾是否为换行，半条记录时先补 `
+`（`#needsLeadingNewline`）。这样被 kill 残留的残行最多丢自己，不会连带吞掉下一条完整记录。
+
+**2026-11-10 真实会话实测**
+
+| 指标 | 结果 |
+|---|---|
+| 原始 trace | 164 request / 164 response / **2 行损坏** |
+| E0↔E1 hash 配对 | **164/164 全中**（obs 侧 `requestHash` 与 wire body 哈希一致） |
+| usage 双侧对照 | **164/164 一致**（`prompt_cache_hit/miss_tokens`、`prompt_tokens` 完全相同） |
+| 未配对的 obs 请求 | turn=2、40（turn=2 仅 201 prompt tokens，疑似被中止；turn=40 被损坏写入吞掉） |
+| `trace repair` 结果 | kept=329、dropped=2、**salvaged=1**（打捞出被吞掉的 turn=39 request） |
+| 修复后复查 | 损坏行 0；request/response 缺口只剩 turn=38 response（该行大记录被截断，无法恢复） |
+
+**根因**：该会话保存在 2026-11-10 的构建里，`appendTraceRecord` 尚未按文件加锁（`withLock('trace:<file>')` 在 2026-11-13 的 de2bb2f 才加入），一次 1.8MB 的 response 写入与下一条 request 写入交错成一行，于是「turn 38 少 response、turn 39 少 request」看起来像配对缺口，实际是一次写入事故。
+
+**结论边界**：对齐成功只说明客户端 E0 与 E1 等价、usage 字段两侧同源（E2），仍不能推出网关缓存命中规则或计费口径（E3）。trace 里 1.8MB 级 response 来自逐条 SSE 留存（`TRACE_STORE_STREAM_EVENTS=true`）；对齐只需要 body/usage，排查期间建议关闭该开关以控制文件体积。
+
 ### 4.10 历史控制变量实验与边界
 
 本节汇总此前长请求实验的脱敏方法、数据和费用假设。实验按固定顺序连续请求，不能排除轮内缓存状态、路由或缓存生命周期等混杂因素；usage 变化不单独证明缓存因果或实际费用。后续实验记录继续维护在本节，不另建实验说明文档。
@@ -538,7 +563,7 @@ P0 是闸门。若判出网关问题，按以下分支处理：
 |---|---|---|---|
 | **A0** | 会话级前缀比较可用，且区分 append-only / 断裂 / 重建 | 单测：追加、就地改写、条数变少、并发 agent 血缘隔离、截断告警 | ✅ 完成（2026-11-21）|
 | **A1** | 真实网关 usage 字段及计费口径得到验证；证据不足时标为未确认 | 历史真实流式记录显示 hit/miss 字段与 `prompt=hit+miss`；没有逐请求账单或路由日志 | **未闭环**：只确认 provider 上报字段（E2）|
-| **A2** | adapter 请求对象与 usage 观测覆盖流式/非流式路径，不改变请求 | 定向单测与 mock adapter 测试通过；历史真实 trace 只有流式样本 | **部分完成**：E0 摘要；E1 由 trace 提供，两者尚未自动对齐 |
+| **A2** | adapter 请求对象与 usage 观测覆盖流式/非流式路径，不改变请求；E0 可与 E1 wire body 自动对齐 | 定向单测 + `align-cache-obs-trace` 实测 164/164 hash 与 usage 全部一致（仅流式样本） | ✅ 完成（E1 对齐）；非流式样本仍未实测 |
 | **A3** | 未经批准的原始请求正文不会由观测器保留或落盘 | 观测器测试与实现检查 | ✅ 观测器只保留脱敏摘要；opt-in trace 含完整 prompt，须按敏感数据处理 |
 | **A4** | 文档引用的代码锚点不漂移 | `tests/docs/plan-anchors.test.ts` 逐个校验 `路径#符号` | ✅ 新增 |
 | P1+ | 前缀优化、超限恢复和成本决策另行定范围及验收 | — | 未启动 |
@@ -570,6 +595,9 @@ P0 观测器、adapter 接线、分析器和定向测试已实现。后续缓存
 - `tests/services/api/cacheObservation.test.ts`（前缀语义 + 血缘隔离 + 脱敏）、`tests/analyze-cache-obs.test.ts`（含旧日志兼容）、`tests/services/compact/reactiveCompact.contract.test.ts`（stub 契约）、`tests/helpers/features.test.ts`（`withFeatures`）、`tests/docs/plan-anchors.test.ts`（文档锚点）。
 - 脱敏 debug 摘要（§4.9）：`api: cache-obs request|usage` 行，包含 requestId / 血缘哈希 / comparisonStatus / usage 计数，不含原始请求正文。
 - `scripts/analyze-cache-obs.ts` + `bun run analyze-cache-obs <日志>`：日志→对照表，含判定结论、`prefixTruncated` / `rebaselined` / 旧日志兼容告警。
+- `scripts/align-cache-obs-trace.ts` + `bun run align-cache-obs-trace`：E0↔E1 对齐（hash 配对 + usage 逐字段校验 + 缺口/损坏行告警）。
+- `src/services/trace/traceStore.ts`：追加前的残行保护（`#needsLeadingNewline`）、`#repairTraceFile` / `#salvageTraceRecords`，CLI 入口 `trace repair`。
+- `tests/align-cache-obs-trace.test.ts`、`tests/services/trace/traceStore.append-repair.test.ts`。
 - 本文档是缓存观测、实验结果和后续待办的唯一维护位置；不再维护独立的 P0 缓存实验文档。
 
 `/cache` UI、provider 错误 fixture、压缩实现、配置项和成本决策均不属于本阶段交付物。
@@ -698,13 +726,16 @@ export async function withFeatures<T>(names: readonly string[], fn: () => T | Pr
 | feature 逃生通道 | `tests/helpers/features.ts#withFeatures` |
 | 调试日志出口 | `src/utils/debug.ts#logForDebugging` |
 | 日志脱敏 | `src/utils/logRedaction.ts` |
+| E0↔E1 对齐器 | `scripts/align-cache-obs-trace.ts#alignObservations` |
+| trace 残行保护 / 修复 | `src/services/trace/traceStore.ts#needsLeadingNewline`、`src/services/trace/traceStore.ts#repairTraceFile`、`src/services/trace/traceStore.ts#salvageTraceRecords` |
+| `trace repair` CLI | `src/services/trace/traceCommands.ts#traceRepairCmd` |
 
 ---
 
-当前未完成事项（只剩 E3 与两处工程收尾）：
+当前未完成事项（E1 对齐已完成，见 §4.9.2）：
 
 1. **E3 证据**：取得逐请求账单或网关侧缓存/路由日志。这是 A1 闭环的唯一缺口。
-2. **E1 自动对齐**：把 `cache-obs` 摘要与 trace body 按 requestId/turn 自动对照，免除人工核对；trace 的 turn 38/39 配对缺口先按 `docs/TODO-trace-fixes.md` 修。
-3. **跨进程/跨会话比较**：当前血缘键只在进程内，重启后无基线；如需历史回放，用 trace 的会话目录重建序列。
+2. **跨进程/跨会话比较**：当前血缘键只在进程内，重启后无基线；如需历史回放，用 trace 的会话目录重建序列。
+3. **非流式路径实测**：现有真实样本全部为 `stream=true`，对齐器已支持非流式记录但缺样本。
 
 缺少 E3 时，不追加真实长请求，也不启动前缀改写、压缩或成本自动决策。
