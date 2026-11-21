@@ -18,6 +18,26 @@ export interface UnifiedTool { name: string; description: string; inputSchema: R
 
 export interface Usage { inputTokens: number; outputTokens: number; cacheCreationTokens?: number; cacheReadTokens?: number }
 
+/**
+ * A6：provider 价格表（**每百万 token** 计价，单位由 `currency` 说明）。
+ *
+ * 与 `scripts/run-cache-prefix-experiment.ts` / `docs/cache/*.json` 的费率同口径，
+ * 避免"每 token 小数"（0.5e-6）写法。OpenAI 兼容路线用它让 cost-tracker 产出非零成本；
+ * Anthropic 路径仍走 `src/utils/modelCost.ts` 的内置 MODEL_COSTS。
+ */
+export interface AdapterPricing {
+  /** 计价币种（ISO 代码或 CNY/USD 等；仅影响成本显示符号，默认 USD） */
+  currency?: string
+  /** 未命中缓存的输入（OpenAI prompt_tokens 扣掉 hit/creation 后的部分） */
+  inputMissPerMillion: number
+  /** 命中缓存的输入；缺省按 inputMissPerMillion 计（保守，不默认免费） */
+  inputHitPerMillion?: number
+  /** 输出 */
+  outputPerMillion: number
+  /** 缓存写入；缺省 0（无写入费率数据时不虚增成本，需在报告中注明） */
+  cacheWritePerMillion?: number
+}
+
 export type UnifiedStreamEvent =
   | { type: 'text'; delta: string }
   | { type: 'tool_use_start'; id: string; name: string; input: Record<string, unknown> }

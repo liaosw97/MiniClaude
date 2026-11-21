@@ -7,7 +7,7 @@ import {
   getProviderMaxOutputTokens,
 } from '../../../utils/model/modelOutputLimits.js'
 import type { ProtocolAdapter, ProtocolFeature } from './adapter'
-import type { AdapterRequest, ContentBlock, UnifiedResponse, UnifiedStreamEvent, Usage } from './types'
+import type { AdapterPricing, AdapterRequest, ContentBlock, UnifiedResponse, UnifiedStreamEvent, Usage } from './types'
 
 export interface OpenAIAdapterConfig {
   baseURL: string
@@ -47,6 +47,11 @@ export interface OpenAIAdapterConfig {
   assistantReasoningPassthrough?: boolean
   /** per-model 覆盖（仅限纯 wire 字段，见方案 §五；registry 从 providers.<name>.models 收窄而来） */
   modelConfigs?: Record<string, Partial<OpenAIAdapterConfig>>
+  /**
+   * A6：provider 价格表（每百万 token）。配置后 cost-tracker 会为 OpenAI 兼容路线
+   * 产出非零成本；未配置时保持零成本（既有行为）。
+   */
+  pricing?: AdapterPricing
 }
 
 /**
@@ -131,6 +136,15 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
    */
   withFetch(fetchFn: typeof fetch): OpenAICompatibleAdapter {
     return new OpenAICompatibleAdapter({ ...this.config, fetch: fetchFn })
+  }
+
+  /**
+   * A6：价格表解析顺序 per-model → provider 级。
+   * 未配置返回 undefined（cost-tracker 保持零成本）。
+   */
+  getPricing(model?: string): AdapterPricing | undefined {
+    const fromModel = model ? this.getModelConfig(model).pricing : undefined
+    return fromModel ?? this.config.pricing
   }
 
   /** F1：BetaToolChoice → OpenAI tool_choice 映射；'auto'/undefined 不传（默认行为） */

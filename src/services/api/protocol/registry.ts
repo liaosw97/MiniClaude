@@ -5,6 +5,7 @@ import type { ProtocolFeature } from './adapter';
 import { AdapterNotFoundError } from './errors';
 import { AnthropicAdapter } from './anthropic-adapter';
 import { OpenAICompatibleAdapter, type OpenAIAdapterConfig } from './openai-adapter';
+import type { AdapterPricing } from './types';
 import { getInitialSettings } from '../../../utils/settings/settings.js';
 import { resolveProtocolWithSource } from '../../../commands/provider/resolve.js';
 import type { ResolvableProviderType } from '../../../commands/provider/resolve.js';
@@ -333,6 +334,12 @@ export function initAdapters(): void {
                                 typeof adapterConfig?.assistantReasoningPassthrough === 'boolean'
                                     ? adapterConfig.assistantReasoningPassthrough
                                     : undefined,
+                            // A6：provider 价格表（每百万 token；非法值丢弃并告警）
+                            pricing: narrowPricing(
+                                adapterConfig?.pricing,
+                                providerName,
+                                `providers.${providerName}.adapterConfig.pricing`,
+                            ),
                             // per-model wire 配置（providers.<name>.models 收窄；仅限纯 wire 字段）
                             modelConfigs: narrowModelConfigs(config.models, providerName),
                         });
@@ -476,6 +483,87 @@ function narrowUsageCacheFields(v: unknown): OpenAIAdapterConfig['usageCacheFiel
 }
 
 /**
+ * A6：价格表收窄（每百万 token 计价）。
+ *
+ * - 必填：inputMissPerMillion、outputPerMillion（缺一即整体丢弃并告警，
+ *   避免"配置写错 → 静默按 0 计价"）；
+ * - 可选：currency（1-8 字符）、inputHitPerMillion、cacheWritePerMillion；
+ * - 未知键/非数字/负数 → 丢弃该键并告警，不阻断其余字段。
+ */
+function narrowPricing(
+    v: unknown,
+    providerName: string,
+    scope: string,
+): AdapterPricing | undefined {
+    if (v === undefined) return undefined
+    if (!v || typeof v !== 'object' || Array.isArray(v)) {
+        console.warn(`[initAdapters] Provider "${providerName}": ${scope} must be an object; ignored.`)
+        return undefined
+    }
+    const raw = v as Record<string, unknown>
+    const KNOWN = new Set([
+        'currency',
+        'inputMissPerMillion',
+        'inputHitPerMillion',
+        'outputPerMillion',
+        'cacheWritePerMillion',
+    ])
+    for (const key of Object.keys(raw)) {
+        if (!KNOWN.has(key)) {
+            console.warn(
+                `[initAdapters] Provider "${providerName}": ${scope}.${key} is not a known pricing field; ignored.`,
+            )
+        }
+    }
+
+    const readRate = (key: string, required: boolean): number | undefined => {
+        const value = raw[key]
+        if (value === undefined) {
+            if (required) {
+                console.warn(
+                    `[initAdapters] Provider "${providerName}": ${scope}.${key} is required; pricing ignored.`,
+                )
+            }
+            return undefined
+        }
+        if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+            console.warn(
+                `[initAdapters] Provider "${providerName}": ${scope}.${key} must be a non-negative number; ` +
+                    `${required ? 'pricing ignored.' : 'field ignored.'}`,
+            )
+            return undefined
+        }
+        return value
+    }
+
+    const inputMissPerMillion = readRate('inputMissPerMillion', true)
+    const outputPerMillion = readRate('outputPerMillion', true)
+    if (inputMissPerMillion === undefined || outputPerMillion === undefined) return undefined
+
+    const inputHitPerMillion = readRate('inputHitPerMillion', false)
+    const cacheWritePerMillion = readRate('cacheWritePerMillion', false)
+
+    let currency: string | undefined
+    if (raw.currency !== undefined) {
+        if (typeof raw.currency === 'string' && raw.currency.trim() !== '' && raw.currency.trim().length <= 8) {
+            currency = raw.currency.trim()
+        } else {
+            console.warn(
+                `[initAdapters] Provider "${providerName}": ${scope}.currency must be a non-empty string (<=8 chars); ignored.`,
+            )
+        }
+    }
+
+    return {
+        ...(currency ? { currency } : {}),
+        inputMissPerMillion,
+        ...(inputHitPerMillion !== undefined ? { inputHitPerMillion } : {}),
+        outputPerMillion,
+        ...(cacheWritePerMillion !== undefined ? { cacheWritePerMillion } : {}),
+    }
+}
+
+/**
  * per-model wire 字段白名单（providers.<name>.models 支持；方案 §五评审定稿 v2）。
  * 不含 thinkingMode / imageInput（能力声明字段，仅存在于 provider 级 adapterConfig，
  * 与 supports() 一致；模型级开关收敛于 modelCapabilityOverrides 强制关）。
@@ -490,6 +578,7 @@ const MODEL_WIRE_FIELDS = [
     'assistantReasoningPassthrough',
     'usageCacheFields',
     'structuredOutputMode',
+    'pricing',
 ] as const
 
 /**
@@ -552,6 +641,16 @@ function narrowModelConfigs(
                     break
                 case 'structuredOutputMode':
                     cfg.structuredOutputMode = narrowStructuredOutputMode(v)
+                    break
+                case 'pricing':
+                    {
+                        const pricing = narrowPricing(
+                            v,
+                            providerName,
+                            `models.${modelId}.pricing`,
+                        )
+                        if (pricing) cfg.pricing = pricing
+                    }
                     break
             }
         }

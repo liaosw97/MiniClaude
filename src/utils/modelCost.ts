@@ -23,6 +23,7 @@ import {
   type ModelShortName,
 } from './model/model.js'
 import { getCurrentAdapter } from 'src/services/api/protocol/registry.js'
+import type { AdapterPricing } from 'src/services/api/protocol/types.js'
 
 // @see https://platform.claude.com/docs/en/about-claude/pricing
 export type ModelCosts = {
@@ -142,12 +143,67 @@ function tokensToUSDCost(modelCosts: ModelCosts, usage: Usage): number {
   )
 }
 
+const ZERO_MODEL_COSTS: ModelCosts = {
+  inputTokens: 0,
+  outputTokens: 0,
+  promptCacheWriteTokens: 0,
+  promptCacheReadTokens: 0,
+  webSearchRequests: 0,
+}
+
+/**
+ * A6：provider 价格表（每百万 token）→ ModelCosts。
+ *
+ * ModelCosts 的字段本身就是"每百万 token 的价格"（tokensToUSDCost 内部再除以 1e6），
+ * 所以这里直接透传 per-million 数值，不做单位换算。
+ * - inputHitPerMillion 缺省 → 按 inputMissPerMillion（保守，不默认命中免费）
+ * - cacheWritePerMillion 缺省 → 0（无写入费率数据时不虚增成本）
+ */
+export function pricingToModelCosts(pricing: AdapterPricing): ModelCosts {
+  return {
+    inputTokens: pricing.inputMissPerMillion,
+    outputTokens: pricing.outputPerMillion,
+    promptCacheReadTokens: pricing.inputHitPerMillion ?? pricing.inputMissPerMillion,
+    promptCacheWriteTokens: pricing.cacheWritePerMillion ?? 0,
+    webSearchRequests: 0,
+  }
+}
+
+/**
+ * 成本显示币种符号：读当前 provider 价格表的 currency（默认 USD）。
+ * 数值口径与配置一致（配置按人民币填，显示就是人民币）。
+ */
+export function getCostCurrencySymbol(): string {
+  let currency = 'USD'
+  try {
+    const configured = getCurrentAdapter().getPricing?.()?.currency
+    if (configured) currency = configured.toUpperCase()
+  } catch {
+    // settings/registry 不可用时回退 USD
+  }
+  switch (currency) {
+    case 'USD':
+      return '$'
+    case 'CNY':
+    case 'RMB':
+      return '¥'
+    case 'EUR':
+      return '€'
+    case 'JPY':
+      return '¥'
+    default:
+      return `${currency} `
+  }
+}
+
 export function getModelCosts(model: string, usage: Usage): ModelCosts {
-  // 非 Anthropic 路径返回零成本
+  // 非 Anthropic 路径：配置了 provider 价格表就按表计价，否则保持零成本（既有行为）
   try {
     const adapter = getCurrentAdapter()
+    const pricing = adapter.getPricing?.(model)
+    if (pricing) return pricingToModelCosts(pricing)
     if (adapter.protocolType !== 'anthropic') {
-      return { inputTokens: 0, outputTokens: 0, promptCacheWriteTokens: 0, promptCacheReadTokens: 0, webSearchRequests: 0 }
+      return ZERO_MODEL_COSTS
     }
   } catch {}
 

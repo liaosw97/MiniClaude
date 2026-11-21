@@ -1,5 +1,5 @@
 // MiniClaude/src/services/api/protocol/adapter.ts
-import type { AdapterRequest, UnifiedResponse, UnifiedStreamEvent } from './types'
+import type { AdapterPricing, AdapterRequest, UnifiedResponse, UnifiedStreamEvent } from './types'
 
 export type ProtocolType = 'anthropic' | 'openai-compatible' | 'gemini' | 'bedrock'
 
@@ -26,4 +26,10 @@ export interface ProtocolAdapter {
 
   /** 默认能力；可选 model 供支持 per-model 覆盖的适配器解析（anthropic 忽略） */
   getDefaultCapabilities(model?: string): { contextWindow: number; maxOutputTokens: number }
+
+  /**
+   * A6：provider 价格表（未配置时返回 undefined）。
+   * 用于 non-anthropic 路线的成本估算；anthropic 路径不实现（走内置 MODEL_COSTS）。
+   */
+  getPricing?(model?: string): AdapterPricing | undefined
 }

@@ -1165,11 +1165,15 @@ export interface ProviderConfig {
   model?: string
   defaultModels?: { sonnet?: string; haiku?: string; opus?: string }
   description?: string
+  /** OpenAI 兼容适配器配置（宽松结构，registry 按 OpenAIAdapterConfig 逐字段收窄）。
+   *  常用字段：modelMapping / includeUsage / contextWindow / maxOutputTokens /
+   *  thinkingMode / usageCacheFields / assistantReasoningPassthrough /
+   *  **pricing**（每百万 token 的价格表，见 AdapterPricing）。 */
   adapterConfig?: { modelMapping?: Record<string, string>; [key: string]: unknown }
   /** per-model 配置（宽松结构，registry 构造时按 OpenAIAdapterConfig 收窄；
    *  仅限纯 wire 字段：contextWindow/maxOutputTokens/reasoningEffortMap/
    *  defaultReasoningEffort/reasoningContentFields/maxTokensParam/
-   *  assistantReasoningPassthrough/usageCacheFields/structuredOutputMode） */
+   *  assistantReasoningPassthrough/usageCacheFields/structuredOutputMode/pricing） */
   models?: Record<string, Record<string, unknown>>
   suppressProviderWarnings?: boolean
 }

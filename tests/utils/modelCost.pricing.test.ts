@@ -1,0 +1,153 @@
+// tests/utils/modelCost.pricing.test.ts
+//
+// A6：provider 价格表（每百万 token）如何进入成本计算。
+// 关键断言：
+// - anthropic 路径不受影响（仍走内置 MODEL_COSTS）
+// - 非 anthropic 且未配置 pricing → 零成本（既有行为）
+// - 配置 pricing 后 miss/hit/creation/output 四档各自取对应费率
+// - 币种符号跟随配置（仅影响显示）
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+
+vi.mock('src/services/api/protocol/registry.js', () => ({
+  getCurrentAdapter: vi.fn(),
+}))
+
+import { getCurrentAdapter } from 'src/services/api/protocol/registry'
+import {
+  COST_TIER_3_15,
+  calculateUSDCost,
+  getCostCurrencySymbol,
+  getModelCosts,
+  pricingToModelCosts,
+} from '../../src/utils/modelCost'
+import { CLAUDE_SONNET_4_6_CONFIG } from '../../src/utils/model/configs'
+import { firstPartyNameToCanonical } from '../../src/utils/model/model'
+
+const mockGetCurrentAdapter = vi.mocked(getCurrentAdapter)
+
+const SONNET = firstPartyNameToCanonical(CLAUDE_SONNET_4_6_CONFIG.firstParty)
+
+function usageOf(parts: {
+  miss?: number
+  hit?: number
+  creation?: number
+  output?: number
+}): {
+  input_tokens: number
+  output_tokens: number
+  cache_read_input_tokens?: number
+  cache_creation_input_tokens?: number
+} {
+  return {
+    input_tokens: parts.miss ?? 0,
+    output_tokens: parts.output ?? 0,
+    ...(parts.hit !== undefined ? { cache_read_input_tokens: parts.hit } : {}),
+    ...(parts.creation !== undefined ? { cache_creation_input_tokens: parts.creation } : {}),
+  }
+}
+
+beforeEach(() => {
+  mockGetCurrentAdapter.mockReset()
+})
+
+describe('pricingToModelCosts', () => {
+  it('per-million 数值直接透传给 ModelCosts（不再换算单位）', () => {
+    expect(
+      pricingToModelCosts({
+        inputMissPerMillion: 0.5,
+        inputHitPerMillion: 0.01,
+        outputPerMillion: 2,
+        cacheWritePerMillion: 1,
+      }),
+    ).toEqual({
+      inputTokens: 0.5,
+      outputTokens: 2,
+      promptCacheReadTokens: 0.01,
+      promptCacheWriteTokens: 1,
+      webSearchRequests: 0,
+    })
+  })
+
+  it('缺省 hit 费率按 miss 计（保守），缺省写入费率为 0', () => {
+    const costs = pricingToModelCosts({ inputMissPerMillion: 0.5, outputPerMillion: 2 })
+    expect(costs.promptCacheReadTokens).toBe(0.5)
+    expect(costs.promptCacheWriteTokens).toBe(0)
+  })
+})
+
+describe('getModelCosts / calculateUSDCost', () => {
+  it('anthropic 路径保持内置定价（不受 pricing 影响）', () => {
+    mockGetCurrentAdapter.mockReturnValue({ protocolType: 'anthropic' } as never)
+
+    expect(getModelCosts(SONNET, usageOf({ miss: 1 }) as never)).toEqual(COST_TIER_3_15)
+    // 1M 输入 × $3/M
+    expect(calculateUSDCost(SONNET, usageOf({ miss: 1_000_000 }) as never)).toBeCloseTo(3, 10)
+  })
+
+  it('非 anthropic 且未配置 pricing → 零成本（既有行为不变）', () => {
+    mockGetCurrentAdapter.mockReturnValue({ protocolType: 'openai-compatible' } as never)
+
+    expect(calculateUSDCost('deepseek-v4-flash', usageOf({ miss: 1_000_000, output: 1_000_000 }) as never)).toBe(0)
+  })
+
+  it('配置 pricing 后按 miss/hit/creation/output 四档分别计价', () => {
+    mockGetCurrentAdapter.mockReturnValue({
+      protocolType: 'openai-compatible',
+      getPricing: () => ({
+        currency: 'CNY',
+        inputMissPerMillion: 0.5,
+        inputHitPerMillion: 0.01,
+        outputPerMillion: 2,
+        cacheWritePerMillion: 0,
+      }),
+    } as never)
+
+    const cost = calculateUSDCost(
+      'deepseek-v4-flash',
+      usageOf({ miss: 1_000_000, hit: 1_000_000, output: 1_000_000 }) as never,
+    )
+    // 0.5 + 0.01 + 2
+    expect(cost).toBeCloseTo(2.51, 10)
+  })
+
+  it('per-model 价格表优先于 provider 级（由 adapter.getPricing(model) 解析）', () => {
+    const getPricing = vi.fn((model?: string) =>
+      model === 'fast-model'
+        ? { inputMissPerMillion: 1, outputPerMillion: 4 }
+        : { inputMissPerMillion: 10, outputPerMillion: 40 },
+    )
+    mockGetCurrentAdapter.mockReturnValue({ protocolType: 'openai-compatible', getPricing } as never)
+
+    expect(calculateUSDCost('fast-model', usageOf({ miss: 1_000_000 }) as never)).toBeCloseTo(1, 10)
+    expect(calculateUSDCost('slow-model', usageOf({ miss: 1_000_000 }) as never)).toBeCloseTo(10, 10)
+    expect(getPricing).toHaveBeenCalledWith('fast-model')
+  })
+})
+
+describe('getCostCurrencySymbol', () => {
+  it('未配置价格表时显示 $', () => {
+    mockGetCurrentAdapter.mockReturnValue({ protocolType: 'anthropic' } as never)
+    expect(getCostCurrencySymbol()).toBe('$')
+  })
+
+  it('CNY → ¥，未知币种显示代码', () => {
+    mockGetCurrentAdapter.mockReturnValue({
+      protocolType: 'openai-compatible',
+      getPricing: () => ({ currency: 'CNY', inputMissPerMillion: 0.5, outputPerMillion: 2 }),
+    } as never)
+    expect(getCostCurrencySymbol()).toBe('¥')
+
+    mockGetCurrentAdapter.mockReturnValue({
+      protocolType: 'openai-compatible',
+      getPricing: () => ({ currency: 'HKD', inputMissPerMillion: 0.5, outputPerMillion: 2 }),
+    } as never)
+    expect(getCostCurrencySymbol()).toBe('HKD ')
+  })
+
+  it('registry 不可用时不抛错，回退 $', () => {
+    mockGetCurrentAdapter.mockImplementation(() => {
+      throw new Error('no settings')
+    })
+    expect(getCostCurrencySymbol()).toBe('$')
+  })
+})
