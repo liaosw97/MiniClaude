@@ -53,11 +53,11 @@ bun-debug.log*
 .*.bun-build
 *.stackdump
 
-# 开发计划文档（内部使用）
+# 开发计划文档默认仅本地；缓存前缀方案是唯一纳入版本管理的计划记录
 docs/
 !docs/
 docs/*
-!docs/p0-cache-prefix-experiment.md
+!docs/2026-11-01-cache-prefix-optimization-plan.md
 
 # 本地工作记录
 deletion-log.md

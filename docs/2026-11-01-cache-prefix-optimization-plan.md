@@ -1,0 +1,710 @@
+# OpenAI 兼容路线的前缀缓存优化 + 原生缺陷修补方案
+
+> 日期：2026-11-01（最近修订：2026-11-21）
+> 当前阶段：P0 请求摘要、会话级前缀比较、usage 观测、离线分析器已实现并有回归用例；账单核对与缓存因果验证尚未完成。P1/P2/P3 须另行评审
+> 范围：OpenAI-compatible adapter 观测、离线日志分析、缓存实验记录及相关测试
+
+**修订记录**
+
+| 日期 | 变更 |
+|---|---|
+| 2026-11-21 | 恢复会话级前缀比较（按会话+agent 血缘隔离，见 §4.2/§4.3）；重写 §6.1（413 已有 `tryCompactForOverflow` 兜底，原“任何 413 直接终止”判断作废）；删除已过期的 `tsc` 1953 错误约束与已修复的 `reasoningEffortMap` 风险；附录 B 行号改为符号锚点并新增文档锚点测试 |
+
+---
+
+## 目录
+
+1. [摘要](#1-摘要)
+2. [背景：OpenAI 兼容路线与 Anthropic 的差异](#2-背景openai-兼容路线与-anthropic-的差异)
+3. [现状盘点](#3-现状盘点)
+4. [P0：可观测与实验记录](#4-p0可观测与实验记录)
+5. [后续候选：前缀稳定性](#5-后续候选前缀稳定性)
+6. [后续议题：超限恢复与压缩](#6-后续议题超限恢复与压缩)
+7. [后续候选：成本评估](#7-后续候选成本评估)
+8. [Plan B：网关问题的应对](#8-plan-b网关问题的应对)
+9. [风险登记册](#9-风险登记册)
+10. [验收状态](#10-验收状态)
+11. [当前阶段范围与非目标](#11-当前阶段范围与非目标)
+12. [当前交付物与维护范围](#12-当前交付物与维护范围)
+13. [附录 A：原生缺陷修复三步法](#附录-a原生缺陷修复三步法)
+14. [附录 B：关键代码位置索引](#附录-b关键代码位置索引)
+
+---
+
+## 1. 摘要
+
+本方案处理两个互相独立但共用同一条链路的议题：
+
+| 议题 | 性质 | 结论 |
+|---|---|---|
+| **A. OpenAI 路线缓存行为验证** | 观测/实验 | P0 记录 SDK 调用前的 adapter 请求对象和服务端 usage；缓存语义由目标网关实测确认，不预设命中规则 |
+| **B. 原生缺陷修复** | 后续独立议题 | reactive compact / provider 错误识别 / pruner 不在本阶段实现，需另行设计和评审 |
+
+### 核心判断
+
+1. **OpenAI 路线不发送 Anthropic `cache_control` 断点**：`openai-adapter.ts` 的能力声明未包含该字段。缓存匹配粒度、TTL、跨实例共享和计费口径由具体网关/模型决定，必须实测。
+2. **前缀稳定性只能证明“客户端发出的内容是否稳定”**：比较对象是 adapter 请求对象（证据等级 E0）；等价的 wire 事实来自 trace 录制层（E1）。比较严格限定在同一会话血缘（会话+agent）内，血缘键不等同 provider 的缓存 key，因此“前缀未变”不推出“缓存命中”，“前缀变了”也不推出“必然 miss”。
+3. **压缩是否影响缓存取决于服务端实现**：只有目标网关证据支持特定缓存假设后，才能评估压缩策略。
+4. **usage 字段不足以单独证明成本或缓存语义**：区分服务端上报字段与 adapter 推算值，并对照网关账单验证口径。
+
+### 证据等级（全文统一口径）
+
+| 等级 | 含义 | 本项目来源 | 能证明什么 |
+|---|---|---|---|
+| **E0** | 客户端 adapter 在调用 SDK 前构造的请求对象 | `cache-obs` 摘要 + `getCacheObservationReport()` | 客户端转换结果、消息前缀在进程内是否稳定 |
+| **E1** | 客户端真实发出的 HTTP body（含 headers 脱敏） | trace 录制层（`--trace`） | 同 E0，且排除 SDK 序列化差异 |
+| **E2** | provider 返回的 usage 字段 | `cache-obs usage` 摘要 / trace `normalized_usage` | 网关**上报**了哪些字段及其数值 |
+| **E3** | 网关账单 / 服务端缓存与路由日志 | 尚未取得 | 计费口径、命中规则、TTL、跨实例行为 |
+
+本文所有“不证明缓存机制/费用”的限定都指：E0–E2 不能替代 E3。
+
+### 核心前提（待验证）
+
+OpenAI-compatible 只描述请求协议，不保证缓存粒度、缓存 TTL、跨实例共享或计费口径。客户端观测只记录 adapter 请求对象和 provider 返回的 usage；它不证明 SDK 实际序列化的 HTTP body，也不证明 provider 的缓存机制或费用。没有账单或服务端证据前，不实施依赖特定缓存规则的压缩盈亏决策。
+
+### 执行建议
+
+P0 的 adapter 请求对象观测、会话级前缀比较、usage 记录和离线分析器已实现。后续只在获得可核查的账单/网关证据（E3）后继续；不以重复长请求堆样本。P1/P2/P3 不承诺收益，须另行评审。
+
+---
+
+## 2. 背景：OpenAI 兼容路线与 Anthropic 的差异
+
+### 2.1 协议能力矩阵
+
+`src/services/api/protocol/anthropic-adapter.ts#supports`：
+
+```ts
+supports(feature: ProtocolFeature, _model?: string): boolean {
+    return true;   // 全开
+}
+```
+
+`src/services/api/protocol/openai-adapter.ts#defaultTrue`：
+
+```ts
+const defaultTrue: ProtocolFeature[] = ['streaming', 'parallel_tool_use', 'structured_output']
+return defaultTrue.includes(feature)   // cache_control / tool_search 不在其中 → false
+```
+
+| 能力 | Anthropic 协议 | OpenAI 兼容协议 |
+|---|---|---|
+| `cache_control` 断点 | ✅ | ❌ 客户端未发送该 Anthropic 字段；自动缓存实现需实测 |
+| `tool_search` / `defer_loading` | ✅ | ❌ 客户端不发送该 Anthropic 字段；服务端工具缓存/计费需实测 |
+| `beta_headers` | ✅ | ❌ |
+| `thinking` | ✅ | ✅（映射为 `reasoning_effort`）|
+| `parallel_tool_use` | ✅ | ✅ |
+
+`src/commands/provider/provider.tsx` 的 provider 提示语对此有明示：
+
+> 注意: {provider} 不支持 Anthropic 专有功能（thinking/cache_control/beta_headers），相关功能已静默禁用。
+
+### 2.2 待验证的服务端行为
+
+OpenAI-compatible 客户端不会发送 Anthropic `cache_control` / `defer_loading` 等控制字段；但不能仅由此推出工具 schema 一定每轮全量计费，或任意内容变化都会使后缀缓存失效。需通过最终请求快照、provider usage 和账单验证具体行为后，再选择优化杠杆。工具 schema 稳定性可作为观测维度，但不得先验认定其必然改变命中或成本。
+
+**注意：**能力矩阵只说明客户端是否发送 Anthropic 专有字段，不据此推断服务端缓存实现。
+
+### 2.3 与 deepseek-harness 的对照（仅作背景，缓存结论不作依据）
+
+下表中有关缓存策略、成本估算和压缩行为的比较尚未在本项目目标网关上验证，不能用于推出缓存语义或本方案的实施结论。代码移植可行性也应在确有复用需求时另行评估。
+
+| 维度 | MiniClaude（本方案关注点） | deepseek-harness |
+|---|---|---|
+| 缓存行为与计费 | 目标网关待实测 | 需查阅其实现与服务端口径 |
+| 压缩对缓存/成本的影响 | 待实测 | 不在本方案范围内评估 |
+| 413 自救 | 当前 `reactiveCompact` 为 stub；本阶段不修 | 文档所述能力，未在本阶段核实 |
+
+---
+
+## 3. 现状盘点
+
+### 3.1 已具备的能力（第一期无需重做）
+
+| 能力 | 位置 | 状态 |
+|---|---|---|
+| 缓存字段提取 | 默认探测若干 cache-read 字段；具体上游字段与计费口径需实测 | `src/services/api/protocol/openai-adapter.ts#DEFAULT_USAGE_CACHE_FIELDS` | ⚠️ 不等同于精确 hit/miss |
+| 未命中 token | `inputTokens` 可能是扣除已知缓存字段后的推算值；不可直接称服务端 miss | `src/services/api/protocol/openai-adapter.ts#toUsage` | ⚠️ 标明估算 |
+| usage → `cache_read_input_tokens` → cost-tracker | `openai-to-sdk.ts` 映射 + `addToTotalSessionCost` | `src/services/api/protocol/openai-to-sdk.ts#cache_read_input_tokens`、`src/cost-tracker.ts#addToTotalSessionCost` | ✅ 管道通 |
+| `reasoning_content` 回传 + 字段探测（DeepSeek V4 多轮必需）| 受 `assistantReasoningPassthrough` 控制，**默认 false 会丢弃** | `src/services/api/protocol/openai-adapter.ts#assistantReasoningPassthrough`、`#reasoningContentFields` | ⚠️ 需按 provider 显式开启 |
+| `usageCacheFields` 可覆盖探测表 | 只能覆盖 read / creation，miss 字段仍硬编码 | `src/services/api/protocol/openai-adapter.ts#usageCacheFields` | ⚠️ miss 不可配置 |
+| 缓存打破检测（**未被 `isAnthropic` 门控**）| `checkResponseForCacheBreak` | `src/services/api/claude.ts#checkResponseForCacheBreak` + `promptCacheBreakDetection.ts` | ⚠️ 被 `feature('PROMPT_CACHE_BREAK_DETECTION')` 关闭 |
+| 本地 mock 网关夹具 `startMockServer` | 可直接复用 | `tests/services/api/openai-a234.test.ts#startMockServer` | ✅ |
+| `withFetch(fn)` 返回新 adapter 实例 | 可截获 wire | `src/services/api/protocol/openai-adapter.ts#withFetch` | ✅ |
+| 供应商 max_tokens 上限夹取（deepseek 384000 / GLM 131072）| `clampMaxOutputTokens` | `src/services/api/protocol/openai-adapter.ts#clampMaxOutputTokens` | ✅ |
+| **会话级前缀比较** | 按会话+agent 血缘逐条比较，输出 `compared` / `rebaselined` / `unavailable` | `src/services/api/cacheObservation.ts#observeRequest` | ✅ 已实现（2026-11-21） |
+| **真实 wire body 留存** | trace 在 fetch 层记录 body + 脱敏 headers + turn | `src/services/trace/traceRecorder.ts` | ✅ E1 证据源已存在 |
+
+**结论：数据管道已存在，缺的是"闭环 + 门禁"。**
+
+### 3.2 影响方案的工程约束
+
+| 约束 | 影响 | 应对 |
+|---|---|---|
+| `src/components/Stats.tsx` 是 React Compiler 产物（`react.memo_cache_sentinel` 内联）| 本阶段不改 UI | P0 只提供进程内 getter 和脱敏 debug 摘要 |
+| `bun run typecheck`（`tsc --noEmit`）**当前 0 错误**（2026-11-21 实测；旧文档的 1953 错误/385 文件已不成立） | 类型安全网已可用 | 把 `bun run typecheck` 作为提交门禁；禁止新增 `as unknown as typeof import` 落点（附录 A 第 1 步）|
+| `tests/setup.ts#vi.mock` 把 `feature()` 恒返回 `false` | "测试全绿"不能证明 feature-开路径可用 | 已提供 `tests/helpers/features.ts#withFeatures([...], fn)` |
+| `scripts/build.ts#defaultFeatures` = `[]` | 所有实验特性默认关闭 | feature 名不存在于 `fullExperimentalFeatures` 时只能用 `--feature=` 手动开 |
+
+### 3.3 三份当前"空壳"的真实状态（已取证）
+
+| 能力 | feature | 参考源码 `Claude-Code` | MiniClaude | 可恢复性 |
+|---|---|---|---|---|
+| `HISTORY_SNIP` | `HISTORY_SNIP` | 10 行桩；`snipProjection` 导出名与调用方不匹配 | 39 行桩；导出名已对上 | ⚠️ 需自行实现（B 层）|
+| `SnipTool` | `HISTORY_SNIP` | 仅 `prompt.ts` 一行 `SNIP_TOOL_NAME = 'snip'`，`SnipTool.ts` 不存在 | 目录不存在，`tools.ts:74` 写死 `const SnipTool = null as unknown as Tool` | ⚠️ 全新实现 |
+| `REACTIVE_COMPACT` | `REACTIVE_COMPACT` | 3 行桩 | 43 行桩；`query.ts:20-22` 三元 true 分支写死 `null` | ⚠️ 可补，但 413 已有兜底（见 §6.1）|
+| `CONTEXT_COLLAPSE` | `CONTEXT_COLLAPSE` | 59 行桩 | 67 行桩；`query.ts:23-25` 同 | ❌ 放弃（media 剥离之外的收益低于维护成本）|
+| `CACHED_MICROCOMPACT` | `CACHED_MICROCOMPACT` | `getCachedMCConfig()` 直接 `return null` | 实现完整，但 `getCachedMCConfig()` 硬编码 `enabled: false` | ❌ 放弃（需服务端 cache_edits，见 §11 范围表）|
+
+> 根因：这些是 Anthropic ant-only 能力，在发布构建时被 Bun `feature()` 宏做死代码消除，因此**从未进入任何 sourcemap 恢复版**。参考源码里的桩连调用契约都不满足（导出名 `projectSnippedMessages` vs 调用方要求 `projectSnippedView`），属于纯 DCE 残渣。
+
+---
+
+## 4. P0：可观测与实验记录
+
+> 工期：先实现最小观测，再估算完整报表；前置：无　**这是整个方案的闸门**
+
+### 4.1 目标
+
+记录 SDK 调用前的 adapter 请求对象摘要，并记录 provider 响应中的 usage 字段及其来源。该观测用于检查客户端请求转换和服务端字段是否存在；它属于证据等级 E0/E2，不直接证明缓存命中机制或账单金额。
+
+观测器在 OpenAI adapter 构造 SDK 请求参数后、调用 SDK 前生成摘要。该对象等同于 trace 录制层截到的 HTTP body（E1）的**上游**形态；两者对齐后可排除 SDK 序列化差异。跨请求消息前缀比较已实现，但只在同一会话血缘内进行（见 §4.3）。
+
+### 4.2 数据结构
+
+```ts
+export type ComparisonStatus =
+  | 'unavailable'   // 该血缘没有上一条请求可比（进程内首条，或拿不到血缘键）
+  | 'compared'      // 与上一条同血缘请求逐条比较过
+  | 'rebaselined'   // 同血缘但消息数变少：压缩 fork / 摘要 / 侧链，不算断裂
+
+export type RequestObservation = {
+  requestId: string
+  lineageHash: string            // 血缘键的 8 位哈希（不含原始 session/agent id）
+  turn: number
+  requestHash: string
+  comparisonStatus: ComparisonStatus
+  prefixBrokenAt: number | null  // 首个差异消息位置；null = 共享前缀一致
+  messagesAppendOnly: boolean | null  // 纯追加；不可判定时为 null
+  prefixTruncated: boolean       // 消息数超过跟踪上限 → 追加判定不成立
+  modelChanged: boolean | null
+  toolsChanged: boolean | null
+  systemChanged: boolean | null
+}
+
+export function observeRequest(payload: unknown): string   // 返回 requestId
+```
+
+比较键 = `getSessionId()` + `getAgentContext()?.agentId`：主线程与每个 subagent 各自一条血缘，互不污染基线（见 §4.3）。血缘键只是**客户端跟踪键**，不等同 provider 的缓存 key。
+
+默认不落盘原始请求内容。启用 debug 日志时会写入脱敏摘要，其中可能包含可关联请求的哈希与 usage 计数；如需原文快照，必须另行授权、脱敏并规定访问控制和清理周期。
+
+### 4.3 比较 adapter 请求对象
+
+已实现，规则如下（与 `src/services/api/cacheObservation.ts#observeRequest` 一致）：
+
+1. **按血缘隔离**：`getSessionId()` + `getAgentContext()?.agentId` 作为比较键。此前用模块级全局「上一条请求」状态，并发 subagent / 压缩 fork 交替请求会互相污染基线，把无关请求报成断裂。
+2. **逐消息哈希比较**：每条消息一个 sha256（上限 2048 条）。共享前缀不一致 → `prefixBrokenAt=首个差异位置`；一致且条数增加 → `messagesAppendOnly=true`。
+3. **条数变少 → `rebaselined`**：压缩 fork / 摘要请求 / 侧链会带更短的消息列表，此时只重建基线，**不输出断裂结论**。
+4. **超上限 → `prefixTruncated=true`**：该轮及之后的追加判定不成立，分析器必须显式告警。
+5. **model/tools/system 变化单独标记**：断裂点与三者同时变化时，属“换血缘”，不能归因于消息改写。
+
+哈希开销：每轮约为「消息数 × 单条 JSON sha256」，相对一次 API 调用可忽略；上游若需更大规模可换成滚动哈希，但碰撞漏报风险必须写进报告。逐消息哈希**只用于定位差异位置**，相等不当作内容相等的证明。
+
+### 4.4 接线点
+
+在 `src/services/api/protocol/openai-adapter.ts#sendStream` 与 `#sendNonStreaming` 里，请求参数构造后、SDK 调用前调 `observeRequest`；解析响应 usage 时经 `#toUsage` 调 `observeUsage` 并记录字段来源。覆盖流式和非流式请求，且不得记录认证头或原始敏感内容。需要 E1 证据时用 trace 录制层（`src/services/trace/traceRecorder.ts`）的 body 与观测对象对齐，不必自行再写一套 wire 捕获。
+
+### 4.5 输出方式
+
+P0 只提供进程内 report getter 和脱敏 debug 摘要；启用 debug 日志时摘要会写入所选日志出口。摘要不含原始 payload。当前不新增 `/cache` 命令、statusLine UI 或累计花费展示。
+
+### 4.6 配置项
+
+P0 暂不增加 settings 配置；观测器在进程内保留脱敏摘要，debug 日志开启时将摘要写入所选日志出口。原始 payload 不落盘。是否增加用户配置或原始请求快照，须根据实验需求另行评审。
+
+### 4.7 验收：判定树
+
+先验证 adapter 请求对象观测和 usage 字段来源。服务端没有明确 hit/miss 字段，或字段语义无法由文档、实测和账单确认时，将字段标为不可确认，不得把 `input_tokens` 当作明确 miss。前缀是否变化可在同一血缘内由观测器判定（§4.3）；跨进程/多实例的会话序列与真实 wire body 需用 trace（E1）外部重建。只有拿到 E3（账单或网关侧缓存/路由日志）后，才设计缓存因果实验。
+
+
+### 4.8 已知可能扰动前缀的嫌疑点
+
+| # | 嫌疑 | 位置 | 预期 |
+|---|---|---|---|
+| 1 | `[id:...]` 标签注入 | `src/utils/messages.ts#isSnipRuntimeEnabled` | 已被恒 false 挡住 ✅ |
+| 2 | `date_change` 附件 | `src/utils/attachments.ts#getDateChangeAttachments` | 仅跨日追加，session 内稳定 ✅ |
+| 3 | system prompt 内 `CWD` + `Date: ${getSessionStartDate()}` | `src/constants/prompts.ts#getSessionStartDate` | 用 session 起始日期而非 `now()`，session 内稳定 ✅ |
+| 4 | 工具结果 smooshing | `src/utils/messages.ts` 的 smoosh 段（注释 “The smoosh itself folds…”）| 应幂等，需测试锁死；若 `prefixBrokenAt` 落在非末位，即为就地改写实证 |
+| 5 | `isMeta` 合并语义 | `src/utils/messages.ts#isSnipRuntimeEnabled` 第二处调用 | 依赖 snip 开关，当前不受影响 |
+| 6 | reasoning-only assistant 消息 | **受 `assistantReasoningPassthrough` 控制，默认 false ⇒ thinking 被丢弃**（`openai-adapter.ts#assistantReasoningPassthrough`）| 与同处注释“DeepSeek V4 要求回传”矛盾；需核对 provider 配置并加 wire 快照 |
+| 7 | **多 thinking 块聚合顺序** | `src/services/api/protocol/openai-adapter.ts#assistantReasoningPassthrough`（`reasoningContent += block.thinking`）| 顺序 = 块顺序，可用单测锁住 |
+| 8 | 工具数组顺序 | `getAllBaseTools()` + MCP 发现序 | session 内稳定，跨 session 变化（可接受）|
+
+---
+
+### 4.9 实施状态与观测结果（2026-11-11，2026-11-21 修订）
+
+摘要行由 `logForDebugging` 输出。非 debug 会话不会写入日志，但仍执行请求对象与逐条消息哈希、内存记录，因此不是零开销（开销量级：每轮“消息数 × 单条 sha256”）。开启 `--debug`、`--debug-file` 或 `--debug-to-stderr` 时，脱敏摘要会写入所选日志出口；摘要不包含原始请求正文。
+
+分析器：`bun run analyze-cache-obs <日志...> [--json]`（等价 `bun run scripts/analyze-cache-obs.ts`），输出请求、usage、前缀状态和字段判定。`hit-field-reported` 表示至少一个 usage 出现已配置的 hit 字段；`hit-field-absent` 表示未观察到该字段；`no-data` 表示没有 usage 记录。这些状态不证明缓存规则、实际命中或费用。分析器不计算命中率。旧版日志（无 `comparisonStatus`）会被兼容读取：带 `appendOnly=` 的按 `compared`，更早只有 `prefixBrokenAt` 的按“null=无可比较基线”处理。
+
+| 观测内容 | 当前行为 | 结论边界 |
+|---|---|---|
+| 请求摘要与 usage | 每个 OpenAI-compatible 请求都会计算并保留脱敏摘要；debug 开启时写入摘要日志 | 不保存原始请求正文 |
+| 跨请求消息比较 | 按会话+agent 血缘比较（`compared` / `rebaselined` / `unavailable`） | 只能说明客户端 payload 的前缀是否稳定，不等于服务端命中 |
+| 分析器判定 | `hit-field-reported` / `hit-field-absent` / `no-data`，并对 `prefixTruncated` / `rebaselined` 单独告警 | 仅说明 usage 字段与客户端前缀，不代表缓存或计费结论 |
+
+#### 4.9.1 obs.log 回读结论（2026-11-21）
+
+对同一份 `C:\Users\Dell\.claude\debug\obs.log`（166 request / 166 usage）重算：
+
+| 指标 | 数值 |
+|---|---|
+| `prefixBrokenAt=null` | 1（仅首条请求）|
+| `prefixBrokenAt=数字` | 165，取值 0→339，随消息数**单调不减**（每轮约 +2）|
+| `appendOnly=true` | 0 |
+| `toolsChanged=true` | 3 |
+| `modelChanged=true` / `systemChanged=true` | 0 / 0 |
+
+结论与用途：
+
+1. 165/166 轮都报“断裂”且断点线性增长，是**修复前构建的假阳性**（共享前缀一致、仅长度增长时也写了断点），而非“历史消息被就地改写”的实证。同一日志中 `appendOnly=true` 为 0，与该判断一致。
+2. 因此这份日志**不能**作为前缀改写或缓存丢失的证据；它恰好说明“把比较降级为恒 `unavailable`”不是正确修复——正确做法是保留比较并修正语义（2026-11-21 已改：纯追加必须输出 `messagesAppendOnly=true` + `prefixBrokenAt=null`，并有回归用例 `marks an append-only turn as compared + appendOnly`）。
+3. `toolsChanged=true` 的 3 轮说明同一会话内工具数组确实变过（符合 §4.8 #8），这类轮次不得与“消息改写”混读。
+4. 复跑：`bun run analyze-cache-obs C:\Users\Dell\.claude\debug\obs.log`；新日志会附带 `lineage=`，可据此把主线程与 subagent 分开看。
+
+**真实数据来源与统计**
+
+已读取：
+
+- `C:\Users\Dell\.claude\debug\obs.log`
+- `C:\Users\Dell\.claude\traces\2026-11-10\fb95c3d9-e840-458b-b696-663993dc150e.jsonl`
+
+一次 `deepseek-v4.1-flash` 真实流式长会话的脱敏统计：
+
+- debug 观测器记录 166 个 request 和 166 个 usage；当时分析器使用旧标签 `determinable`，只表示至少观察到一个 hit 字段，不代表缓存机制或计费语义已判定。
+- trace：164 个可解析 request、164 个 response；HTTP status 全部为 200；全部请求为 `stream=true`。
+- 真实 finish reason：`tool_calls` 161 次、`stop` 3 次。
+- 164 条 usage 均含 `prompt_tokens`、`prompt_cache_hit_tokens`、`prompt_cache_miss_tokens`、`prompt_cache_write_tokens`；`prompt_tokens = hit + miss` 为 164/164，`prompt_cache_write_tokens = 0` 为 164/164。
+- 161 个带工具调用的 response，其首个 tool-call chunk 均有 id；没有采到“首 chunk 缺 id、后续才补 id”的 fallback 样本。
+- 未出现 400/413/422、`rawText` 错误体或缺失 chunk `id`/`model` 的样本。
+
+该数据确认真实流式请求中观测到了 provider 上报的 hit/miss 字段及正常工具调用结果；trace 的 body 可作 E1 与 `cache-obs` 摘要对齐，但仍不确认缓存规则或账单费用。当前没有逐请求账单或网关路由日志（E3）。
+
+trace 文件在 turn 38/39 附近存在 request/response 配对缺口，并有 2 条外层 JSONL 记录无法独立解析；因此 trace 可用于趋势、字段分析与 wire 对比，但暂不作为完美的逐请求审计源（配对缺口属 trace 模块 bug，见 `docs/TODO-trace-fixes.md`）。
+
+**实施偏差**
+
+| 计划声明（§4.2） | 实现 | 理由 |
+|---|---|---|
+| `observeResponse(usage)` | `observeUsage(usage, source, fields, requestId)` | 需区分 `stream` / `non-stream`，并能与请求按 requestId 关联 |
+| 单条 `CacheObservation`（请求+用量合一） | `requests[]` / `usages[]` 分离 | 两条路径触发时机不同（发送前 vs 解析后），合一需要额外对齐状态 |
+| 计划字段 `messagesAppendOnly` / `comparisonStatus` | 已按计划实现；另加 `lineageHash`（血缘键哈希）| 无血缘隔离时并发 subagent/fork 会互相污染基线（§4.9.1）|
+| `estimatedUncachedInputTokens` | 未实现 | 该字段被定义为 adapter 推算值；在真实口径确认前引入，容易与真实 miss 混淆 |
+| `ratio` | 未实现 | §4.7 规定「hit/miss 同口径且经证实后才计算」；A1 未完成，故不计算 |
+| `resetCacheObservation()` | `resetCacheObservationForTestingOnly()` | 测试专用复位接口不暴露为生产操作 |
+
+**已知限制**
+
+1. 进程内报告为环形缓冲 100 条；debug 摘要逐条写入所选日志出口，不受此限。基线另按血缘保存在内存（上限 64 条血缘，LRU 淘汰）。
+2. 比较键是**客户端**会话+agent 血缘，不是 provider 的缓存 key；跨进程、跨实例、重放历史会话都没有可比基线（状态为 `unavailable`）。
+3. 埋点仅在 openai-compatible adapter；anthropic 路径（如 `keketoken-claude`）无观测，不能据其判断本链路行为。
+4. 逐消息哈希相等不等于内容相等（碰撞风险）；差异定位以哈希为准，需要零风险时改用规范化 JSON 全量比较。
+
+**本轮进度**：请求摘要、会话级前缀比较、usage 记录已接入流式和非流式 adapter 路径；摘要只包含哈希与 usage 字段，不保留原始正文。分析器除字段判定外，还能区分 `compared` / `rebaselined` / `unavailable`，并对 `prefixTruncated`、旧日志兼容、“换血缘”分别标注。
+
+**验证结果**（2026-11-21 实测）：`bun run vitest run` → 218 个测试文件 / 2094 用例通过（3 skipped）；`bun run typecheck`（`tsc --noEmit`）0 错误。这些命令未访问真实网关。
+
+**未完成验证**：历史真实流式记录和控制变量实验只证明 provider 曾返回相应 usage 字段及若干数值模式。缓存因果、逐请求账单、TTL 和跨会话／实例行为仍未确认（E3 缺失）。P1 前缀改写、压缩恢复和成本决策尚未启动。
+
+### 4.10 历史控制变量实验与边界
+
+本节汇总此前长请求实验的脱敏方法、数据和费用假设。实验按固定顺序连续请求，不能排除轮内缓存状态、路由或缓存生命周期等混杂因素；usage 变化不单独证明缓存因果或实际费用。后续实验记录继续维护在本节，不另建实验说明文档。
+
+**历史运行方式**：脚本 `bun run experiment:cache-prefix` 向 OpenAI-compatible `/chat/completions` 发送七个非流式 case。每轮生成唯一 `runId`，嵌入约 2.5–2.7 万 prompt-token 的长文本；该 marker 只降低跨轮旧缓存污染，不保证冷缓存。脚本支持通过环境变量设置 endpoint、API key、model、输出路径及费率，并提供离线改价参数。结果不保存 prompt、密钥或原始错误文本。
+
+
+
+
+**七个历史实验 case**：
+
+| `same-request-1` | 基准请求 | 观察首次请求；不假定冷缓存 |
+| `same-request-2` | 完全相同的请求对象 | 观察重复请求 usage |
+| `append-only` | 在消息尾部追加内容 | 观察追加情形 usage |
+| `prefix-early-change` | 修改长 user 内容前段 | 观察前段变化后的 usage |
+| `prefix-late-change` | 修改长 user 内容末段 | 观察末段变化后的 usage |
+| `system-changed` | 只改变 system 消息 | 观察 system 变化后的 usage |
+| `tools-changed` | 只改变 tool 描述 | 观察工具描述变化后的 usage |
+
+结果须按每个请求保留 `status`、`requestHash`、`prompt_tokens`、provider 上报的 cache hit/miss/write 字段、`elapsedMs` 和错误标记。只有 usage 字段同时满足可解释性和 `prompt_tokens = hit + miss` 时，脚本才输出费率估算；字段缺失或不一致时估算为 null。`usage.credit` 原样记录作 provider 返回值，不当作已确认货币金额。
+
+**用户提供的 DeepSeek Flash 人民币估算费率**（人民币/百万 token；由用户提供，非本方案独立核价）：
+
+| 时段 | 未缓存输入 | 输出 | 缓存读取 | 缓存写入 |
+|---|---:|---:|---:|---|
+| 峰时 | ¥0.50/M | ¥2.00/M | ¥0.01/M | 未提供 |
+| 谷时 | ¥0.25/M | ¥1.00/M | ¥0.005/M | 未提供 |
+
+公式：`(miss × input_rate + hit × cache_read_rate + completion × output_rate) / 1,000,000`。未提供缓存写入价格时不计写入成本，并在结果中标记 `cacheWriteCostIncluded=false`；若存在写入 token 且未配置写入费率，则估算不可得。以上均为费率假设下的离线估算，不是网关账单或实际扣费。
+
+**已有实验记录（脱敏）**：
+
+- `docs/cache/cache-prefix-run-c1.json` 至 `c3.json`：三轮各 7 个 case 均 HTTP 200。三轮 `prompt_tokens = hit + miss` 均成立（21/21）。重复请求和追加请求均报告高缓存读取量；前段、system、tools 修改后读取量回到 256 tokens。末段修改在这三轮中也报告高读取量。首个请求每轮报告 256 cached tokens，因此不能当作零命中基线。`credit` 在高/低 cache-read 组间分别呈现约 0.02 与 0.79–0.83 的稳定差异，但其单位和账单语义未确认。
+- 最新已存一轮 `docs/cache/my-pricing.json`：7 个 case 均 HTTP 200；`same-request-2` 与 `append-only` 各报告 27,392 hit，`prefix-late-change` 报告 0 hit。该结果与旧三轮末段修改时的高 hit 不同；它是单轮观测，不能单凭此推断缓存根因或普遍规则。
+- 离线人民币重算 `docs/cache/本轮人民币离线重算.json` 使用用户确认的谷时费率；其中 `same-request-1` 到 `same-request-2` 的估算差异反映费率假设与 usage 变化，不构成账单证明。缓存写入价格仍未知。此前账单列表与详情曾有 ¥0.000001 差异，原因未确认。
+- 早期 a1–a8 记录显示同一网关短实验的重复请求字段数值未变化；b1–b6 记录没有可用的缓存 hit/miss 字段。它们不能替代后续长前缀控制变量结果，也不作为费用证据。
+
+**结论与边界**：现有多轮数据支持“目标网关曾报告与请求前缀变化相关的缓存 usage 模式”，但末段修改结果并非跨轮稳定；不能据此确定网关内部缓存 key、路由、TTL 或因果规则。`credit` 与 hit/miss 的相关性不等于金额定义或账单对账；费率复算也不等于真实成本确认。要确认计费收益，必须逐请求核对网关费用明细；要解释单轮差异，需对应 Request ID 的网关路由/缓存日志。当前不再重复发送长请求；没有账单或服务端日志时，不继续推测。P1/P2/P3 仍保持未启动。
+
+## 5. 后续候选：前缀稳定性
+
+本节是待证实的后续方向，不代表已批准实施。只有 P0 的观测和目标网关证据足以支撑具体假设后，才另行确定实施范围。
+
+### 5.1 候选测试
+
+若 P0 证明目标 provider 存在可复现的前缀缓存规律，再增加 wire 快照测试。只在明确无压缩/重写的追加式场景断言 messages 前缀，并同时比较 model、tools 和相关请求参数。Mock 只能验证客户端 payload，不能证明服务端缓存命中。
+
+### 5.2 候选扰动点
+
+| # | 扰动点 | 修法 | 风险 |
+|---|---|---|---|
+| 6 | reasoning-only assistant 消息 | **默认被丢弃**（`assistantReasoningPassthrough=false`）；先确认目标 provider 是否已显式开启，再用 wire 快照锁住形态 | 不属于当前 P0 |
+| 7 | 多 thinking 块聚合顺序 | 实现是 `reasoningContent += block.thinking`（顺序=块顺序）；补单测锁住，不改语义 | 不属于当前 P0 |
+| 8 | 工具数组顺序 | 先观测真实 payload；不预先排序，避免改变请求语义/现有会话行为 | 不属于当前 P0 |
+| 4/5 | smoosh / isMeta 合并 | 补幂等测试锁死，不改逻辑 | 低 |
+
+### 5.3 可选：打开打破检测
+
+`PROMPT_CACHE_BREAK_DETECTION` 在 `fullExperimentalFeatures` 中，且 `checkResponseForCacheBreak`（`src/services/api/claude.ts#checkResponseForCacheBreak`）**没有 `isAnthropic` 门控**：
+
+```bash
+bun run build --feature=PROMPT_CACHE_BREAK_DETECTION
+```
+
+⚠️ 但其快照字段是 Anthropic 概念（`systemHash` / `cacheControlHash` / `betas[]`），在 openai 路径上这些为空 → 只能作为 P0 的补充信号，**不可作为主依据**。
+
+### 5.4 验收
+
+- prefix/wire 测试进 CI 且为绿；其结论仅限客户端 payload 稳定性。
+- 在真实网关上做重复请求和控制变量实验，记录服务端缓存字段与账单；未获得可解释、可复现的证据前，不宣称“纯追加比例”意味着缓存有效，也不进入依赖特定缓存语义的 P3 自动决策。
+
+---
+
+## 6. 后续议题：超限恢复与压缩
+
+以下内容保留为后续研究背景，不属于当前 P0 实施范围，也不构成已批准的实现契约。应在 P0 完成后，依据真实 provider 错误形状、压缩状态机和账单数据另行评审。
+
+
+### 6.1 `reactiveCompact`：现状、增量价值与剩余缺口
+
+**现状（2026-11-21 核实）**：`reactiveCompact` 在外部构建中恒为 `null`，但 413 **不会**直接终止本轮——`src/query.ts` 已接入 `tryCompactForOverflow`（`src/query/overflowRecovery.ts`）做一次溢出压缩，只有压缩后没有 token 进展才放弃（测试：`tests/query/contextOverflowRecovery.test.ts`）。
+
+```ts
+// src/query.ts#tryCompactForOverflow 调用点（节选）
+if (compacted === undefined && isWithheld413 && !hasAttemptedReactiveCompact) {
+  const overflowCompacted = await tryCompactForOverflow({ /* compact: compactConversation ... */ })
+  if (overflowCompacted !== undefined) compacted = overflowResult
+}
+```
+
+因此原“原生缺陷 #1、任何 413 都终止本轮”的判断作废，优先级需重排。真正剩下的缺口：
+
+| # | 缺口 | 现状 | 影响 |
+|---|---|---|---|
+| 1 | **媒体超限无恢复** | `isWithheldMedia` 依赖 `reactiveCompact?.isWithheldMediaSizeError`，stub 恒 `false` | 图片/PDF/多图 413 直接结束本轮 |
+| 2 | PTL 判定依赖 stub | `reactiveCompact?.isWithheldPromptTooLong` 恒 `false`（`claude.ts` 侧另有 `isPromptTooLongMessage`）| 网关用非标准错误体时识别不到 |
+| 3 | 恢复不保热前缀 | overflow 压缩未携带 `cacheSafeParams` | 压缩后整段前缀作废（对 E2/E3 的影响待实测）|
+| 4 | 无 strip-retry 层级 | 只有“压缩一次” | 超大媒体无法靠压缩解决 |
+
+**契约表**（从调用点反推，含此前遗漏的导出）：
+
+| 成员 | 调用点 | 契约 |
+|---|---|---|
+| `isReactiveCompactEnabled()` | `src/query.ts#isReactiveCompactEnabled`（2 处）| `boolean` |
+| `isReactiveOnlyMode()` | `src/commands/compact/compact.ts#isReactiveOnlyMode` | `boolean` |
+| `tryReactiveCompact(params)` | `src/query.ts#tryReactiveCompact` | `Promise<CompactionResult \| undefined>`（**不是** `Message[] \| null`：调用点判 `=== undefined`，再交给 `buildPostCompactMessages`）|
+| `isWithheldPromptTooLong(msg)` | `src/query.ts#isWithheldPromptTooLong`（2 处）| `boolean` |
+| `isWithheldMediaSizeError(msg)` | `src/query.ts#isWithheldMediaSizeError`（2 处）| `boolean` |
+| `reactiveCompactOnPromptTooLong(messages, cacheSafeParams, options)` | `src/commands/compact/compact.ts#reactiveCompactOnPromptTooLong` | `Promise<ReactiveCompactOutcome>`（`{ ok, reason }`）|
+| `runReactiveCompact(messages)` | 仅测试/内部 | `Promise<T>`，透传输入 |
+
+契约形状由 `tests/services/compact/reactiveCompact.contract.test.ts` 锁定；`bun run typecheck` 对 src 侧调用点做类型校验。
+
+**实现要点**：
+
+1. **不要重写压缩逻辑**——直接复用 `compactConversation`（`src/services/compact/compact.ts#compactConversation`），反应式版本只改触发条件与重试记账。
+2. `cacheSafeParams` 用于保住热前缀（与 P1 锁好的前缀协同）。
+3. `hasAttemptedReactiveCompact` 防螺旋（`src/query.ts#hasAttemptedReactiveCompact` 注释已说明：413 → hook 阻塞 → 重试 → 413 的死循环）。
+4. 恢复成功后设置 `transition.reason = 'reactive_compact_retry'`，与既有状态机一致。
+5. `taskBudget` 的 carryover（`src/query.ts#taskBudgetRemaining`）需保留。
+6. **优先补的是媒体剥离**（缺口 1/4）：它不依赖缓存语义，收益确定；纯 PTL 已有 overflow 兜底，优先级次之。
+
+### 6.2 provider-aware 错误识别（本链路独有）
+
+现有 `ProtocolError`（`src/services/api/protocol/errors.ts`）只带 `statusCode` + `shouldRetry`，缺少语义分类。新增 `src/services/api/protocol/error-classify.ts`（约 60 行）：
+
+```ts
+export type ProviderErrorKind = 'context_length' | 'media_size' | 'rate_limit' | 'other'
+
+export function classifyProviderError(statusCode: number, body: unknown): ProviderErrorKind
+```
+
+参考形状（**必须实测，不可照抄**）：
+
+| Provider | 超长表现 |
+|---|---|
+| Anthropic | HTTP 413 / `prompt is too long` |
+| OpenAI 官方 | HTTP 400 + `code: 'context_length_exceeded'` |
+| 当前网关（keketoken） | **未知** |
+
+**行动项**：先发一次故意超长的请求，把网关真实响应体存入 `tests/fixtures/provider-errors/`，再据此写分类。样本来源不必手抄：trace 已保留非 JSON 错误体（`src/services/trace/traceRecorder.ts#RAW_BODY_MAX_CHARS`，上限 8192 字符），可从 trace 直接导出作 fixture。
+
+### 6.3 压控 pruner（改造而非照抄）
+
+是否会因 pruner 改动而损失缓存，取决于目标 provider 的缓存语义，不能预设为全 miss。只有在 P0 证实该行为且成本测量支持时，才把 pruner 限定在已决定压缩之后；否则依现有压缩策略与实际账单评估。参数沿用业界常见值（阈值 8192 码点 → 保留头 4096 + `middle pruned` 标记 + 尾 1024）也须通过目标模型上下文和质量测试确认。
+
+### 6.4 验收
+
+- 构造确定性的超限响应（mock 413 或经目标模型 tokenizer 验证的输入）→ 验证 `reactive_compact_retry` 状态转移与恢复行为；同时覆盖摘要失败、压缩后仍超限及重试耗尽
+- **已有基线不得回退**：`tests/query/contextOverflowRecovery.test.ts`（无 token 进展时不接受压缩结果）必须继续绿
+- 媒体超限（图片/PDF/多图 413）至少有一次可恢复路径，且压缩后仍超限时能干净地带着错误结束本轮
+- 未达阈值时，wire 中的工具结果**逐字节保持原样**（快照对比）
+- 用真实网关超长响应样本，`isWithheldPromptTooLong` 返回 `true`
+
+---
+
+## 7. 后续候选：成本评估
+
+本节仅记录待验证的评估方向，不代表已批准实现或定价契约。
+
+> 工期：1–2 天　前置：P0、P2
+
+### 7.1 provider 价格表
+
+OpenAI 路径 adapter 不填 `usage.costUSD`，导致 `cost-tracker` 的成本数字对 DeepSeek/GLM 无意义。⚠️ **当前 `adapterConfig` 没有 `pricing` 字段**：`src/services/api/protocol/registry.ts` 的白名单（`OPENAI_ADAPTER_WIRE_FIELDS`）不包含它，直接写进 settings 会被丢弃并 warn。实施顺序必须是：schema → registry 白名单 → adapter 填 `usage.costUSD` → 测试。
+
+```json
+// 目标形状（实施后）：币种与单价必须与 §4.10 的实测费率一致
+"pricing": { "currency": "CNY", "inputMiss": 0.5e-6, "inputHit": 0.01e-6, "output": 2e-6 }
+```
+
+（按 token 单价填写，¥/M 除以 1e6；关键是 hit 与 miss 必须区分。旧版本此处写 `0.00000028`/`0.000000028`，与 §4.10 实测费率不符，已作废。）
+
+### 7.2 压缩决策：先离线评估，不按简化公式自动触发
+
+只有目标 provider 的缓存语义、命中字段和价格均经实测确认后，才评估自动盈亏决策。完整成本至少包含压缩前后正常请求的实际输入/缓存/输出费用、摘要请求输入和输出费用、失败重试/工具调用费用，以及压缩后请求的实际缓存命中变化。不得假定压缩后全部 miss、未来每轮全部 hit。
+
+初期用 A/B 或离线账单重放评估，不把简化的 `shouldCompactNow` 接入生产。若后续实现预测模型，输入需区分实报与估算 usage、表达剩余轮数预测的不确定性，并在数据不足时回退现有压缩策略。
+
+### 7.3 验收
+
+同一段会话做 A/B，对比现有压缩策略与候选策略的完整账单成本，包含压缩调用、后续请求、重试和输出费用；同步记录服务端明确上报的缓存用量、字段缺失率和预测误差。样本量和口径不足以支持结论时，不启用自动决策。
+
+---
+
+## 8. Plan B：网关问题的应对
+
+P0 是闸门。若判出网关问题，按以下分支处理：
+
+| 情形 | 方案 | 成本 |
+|---|---|---|
+| **B-1** 不转发缓存字段 | 换官方端点（`settings.example.json` 中已有 `https://api.deepseek.com/anthropic`），或自建薄代理透传 usage | 低 |
+| **B-2** 仅部分转发 | 已支持 `usageCacheFields` 自定义探测路径，逐个试探 | 极低 |
+| **B-3** 网关改变/重排请求内容 | 先比较客户端最终 wire 与网关可提供的上游请求日志；客户端 canonical 序列化只能保证本地发出形态稳定，不能抵消网关端重排/插入。要求网关提供透传/会话亲和能力，否则评估更换网关 | 视网关能力 |
+| **B-4** 多上游轮询 / 负载均衡 | 询问网关是否支持 session affinity 或 `prompt_cache_key`；不支持则换网关 | 低（换网关）|
+
+---
+
+## 9. 风险登记册
+
+| 风险 | 影响 | 缓解 |
+|---|---|---|
+| 比较基线被并发请求污染（主线程 / subagent / 压缩 fork 交替） | 把无关请求报成“前缀断裂”，得出错误结论 | 已按会话+agent 血缘隔离，且条数变少视为 `rebaselined`（§4.3）；回归用例：`tests/services/api/cacheObservation.test.ts#keeps concurrent agent lineages independent` |
+| `tests/setup.ts` 把 `feature()` 写成恒定 `false` | "测试全绿"是假绿 | 已提供 `tests/helpers/features.ts#withFeatures([...], fn)`（带用例）|
+| 修改工具排序或序列化行为 | 会改变请求 payload，污染观测 | 本阶段只观测，不改变请求 payload |
+| reasoning-only assistant 消息**默认被丢弃** | DeepSeek V4 多轮可能异常；且丢少内容会影响前缀 | 受 `assistantReasoningPassthrough` 控制（默认 false）；按 provider 显式开启并加 wire 快照 |
+| OpenAI-compatible 服务端缓存语义未知 | 错误推导前缀策略或成本 | 作为 provider/model 级待验证假设；通过控制变量请求和账单核对后再采用 |
+| verbose 诊断数据可能包含敏感信息 | prompt/代码或密钥被落盘 | 默认只存脱敏统计；原文需显式授权、访问控制、脱敏和期限清理 |
+| 逐消息哈希碰撞漏报 | 把“变了”读成“没变” | 差异定位以哈希为准；需要零风险时改规范化 JSON 全量比较（§4.3）|
+| ~~`tsc --noEmit` 1953 错误~~ | 已失效 | 2026-11-21 实测 0 错误，`bun run typecheck` 可直接作门禁 |
+| ~~`reasoningEffortMap` 映射错位~~ | 已修复 | 现为 `low→low / medium→medium / high→high / max→high`（`openai-adapter.ts#DEFAULT_REASONING_EFFORT_MAP`），旧四档下移即 issue #7 |
+
+---
+
+## 10. 验收状态
+
+| # | 断言 | 手段 | 阶段 |
+|---|---|---|---|
+| **A0** | 会话级前缀比较可用，且区分 append-only / 断裂 / 重建 | 单测：追加、就地改写、条数变少、并发 agent 血缘隔离、截断告警 | ✅ 完成（2026-11-21）|
+| **A1** | 真实网关 usage 字段及计费口径得到验证；证据不足时标为未确认 | 历史真实流式记录显示 hit/miss 字段与 `prompt=hit+miss`；没有逐请求账单或路由日志 | **未闭环**：只确认 provider 上报字段（E2）|
+| **A2** | adapter 请求对象与 usage 观测覆盖流式/非流式路径，不改变请求 | 定向单测与 mock adapter 测试通过；历史真实 trace 只有流式样本 | **部分完成**：E0 摘要；E1 由 trace 提供，两者尚未自动对齐 |
+| **A3** | 未经批准的原始请求正文不会由观测器保留或落盘 | 观测器测试与实现检查 | ✅ 观测器只保留脱敏摘要；opt-in trace 含完整 prompt，须按敏感数据处理 |
+| **A4** | 文档引用的代码锚点不漂移 | `tests/docs/plan-anchors.test.ts` 逐个校验 `路径#符号` | ✅ 新增 |
+| P1+ | 前缀优化、超限恢复和成本决策另行定范围及验收 | — | 未启动 |
+
+---
+
+## 11. 当前阶段范围与非目标
+
+| 项 | 本阶段处理方式 |
+|---|---|
+| `src/services/api/cacheObservation.ts` | 请求对象哈希 + 按会话/agent 血缘的逐条前缀比较 + usage 字段记录；debug 开启时写脱敏摘要；不保存原始正文。**不做**跨进程/跨实例比较（无可信基线）|
+| `/cache` 命令、statusLine 和 settings 配置 | 不做；实验后按需单独评审 |
+| Reactive compact、provider 错误分类、pruner | 不做；见 §6，另行设计评审（注：413 已有 `tryCompactForOverflow` 兜底，见 §6.1）|
+| `cached microcompact`、`context collapse`、`snip` | 不在本阶段范围 |
+| 成本自动决策、provider 定价配置 | 不做；先确认 usage 口径并基于完整账单评估（`pricing` 尚未入 registry 白名单，见 §7.1）|
+| 改动工具排序或序列化行为 | 不做；本阶段只观测，不改变请求 payload |
+| 原始 prompt/payload 落盘 | 不做；如未来确需，需单独处理授权、脱敏、访问和清理策略 |
+
+
+---
+
+## 12. 当前交付物与维护范围
+
+P0 观测器、adapter 接线、分析器和定向测试已实现。后续缓存实验方法、数据、结论与待办统一维护在本方案文档，不另建实验说明文档。
+
+
+- `src/services/api/cacheObservation.ts`：请求对象哈希、按会话/agent 血缘的逐条前缀比较、usage 字段摘要；不保存请求正文。
+- `src/services/api/protocol/openai-adapter.ts`：在流式与非流式路径的 SDK 调用前观测 adapter 请求对象，并在 usage 解析处记录字段来源；E1 wire body 由 trace 提供。
+- `tests/services/api/cacheObservation.test.ts`（前缀语义 + 血缘隔离 + 脱敏）、`tests/analyze-cache-obs.test.ts`（含旧日志兼容）、`tests/services/compact/reactiveCompact.contract.test.ts`（stub 契约）、`tests/helpers/features.test.ts`（`withFeatures`）、`tests/docs/plan-anchors.test.ts`（文档锚点）。
+- 脱敏 debug 摘要（§4.9）：`api: cache-obs request|usage` 行，包含 requestId / 血缘哈希 / comparisonStatus / usage 计数，不含原始请求正文。
+- `scripts/analyze-cache-obs.ts` + `bun run analyze-cache-obs <日志>`：日志→对照表，含判定结论、`prefixTruncated` / `rebaselined` / 旧日志兼容告警。
+- 本文档是缓存观测、实验结果和后续待办的唯一维护位置；不再维护独立的 P0 缓存实验文档。
+
+`/cache` UI、provider 错误 fixture、压缩实现、配置项和成本决策均不属于本阶段交付物。
+
+---
+
+## 附录 A：原生缺陷修复三步法
+
+逆向恢复的项目，补功能不能靠猜。固定流程如下。
+
+### 第 1 步：契约点枚举（机械操作）
+
+```bash
+# 找出所有因 stub 而"能编译但静默 no-op"的契约
+grep -rn "require('\.\./services/compact/" --include="*.ts" --include="*.tsx" src
+
+# 关键：as unknown as 是"实现没了、留个洞"的标记
+grep -rn "as unknown as typeof import" --include="*.ts" src
+```
+
+已知落点（2026-11-21 实测输出，不要手抄，重跑命令即可）：
+
+```text
+src/query.ts:20                reactiveCompact（feature('REACTIVE_COMPACT') 三元）
+src/query.ts:23             contextCollapse
+src/commands/compact/compact.ts:36    reactiveCompact（命令层）
+src/components/Message.tsx:252,255,259  snipProjection / snipCompact / SnipBoundaryMessage
+src/components/permissions/PermissionRequest.tsx:36-40  ReviewArtifact / Workflow / Monitor 工具
+```
+
+注意两种不同形态：
+
+- `as unknown as typeof import(...)`：模块级替身，通常带 `feature('X') ? ... : null`；
+- `null as unknown as Tool`：单个导出替身，`src/tools.ts#SnipTool` 即此形。
+- `require('../../services/...') as typeof import(...)`：惰性 require 的 gate 形式（`src/utils/messages.ts`、`src/utils/attachments.ts`）。
+
+### 第 2 步：从调用点反推契约
+
+每个 stub 产出下表，**不许从注释或想象出发**：
+
+| 项 | 从哪读出来 |
+|---|---|
+| 入参形状 | 调用点的实参 |
+| 返回值形状 | 调用点解构的字段（如 `snipResult.tokensFreed` → 必须存在 `tokensFreed`）|
+| 副作用 | 调用点前后是否 `yield`、是否写 store |
+| 启用条件 | 相邻的 `feature('X')` 与 `isEnabled()` |
+| 幂等 / 顺序要求 | 注释中的 "must agree" / "must stay in sync" |
+
+### 第 3 步：实现 + 行为级测试
+
+`tests/setup.ts` 把 `feature()` 写死 `false`，因此新代码写完测试仍然全绿——**绿是假的**。逃生通道已落地：`tests/helpers/features.ts#withFeatures`（带用例 `tests/helpers/features.test.ts`）。
+
+```ts
+// tests/helpers/features.ts（已实现）
+export async function withFeatures<T>(names: readonly string[], fn: () => T | Promise<T>): Promise<T> {
+  const { feature } = await import('bun:bundle')
+  const mocked = vi.mocked(feature)
+  const previous = mocked.getMockImplementation()
+  mocked.mockImplementation((name: string) => names.includes(name))
+  try {
+    return await fn()
+  } finally {
+    mocked.mockImplementation(previous ?? (() => false))  // 必须回落到 false，否则泄漏到后续用例
+  }
+}
+```
+
+新代码的验证要求：feature-开路径至少一个行为级用例（不只是“能导入”）。
+
+### 三个层次的可行性
+
+| 层次 | 内容 | 结论 |
+|---|---|---|
+| **A 直接补** | `reactiveCompact` 的**媒体剥离**（缺口 1/4）+ provider 错误分类 | ✅ 收益确定，不依赖缓存语义；纯 PTL 已有 `tryCompactForOverflow` 兜底，优先级次之 |
+| **B 需先解 gate** | `HISTORY_SNIP`（新建 SnipTool + 加入 `fullExperimentalFeatures` + 处理 `[id:]` 标签打穿 VCR 夹具）| ⚠️ 中，400–700 行 |
+| **C 放弃** | `context collapse`、`cached microcompact` | ❌ 性价比最低 / 需服务端 cache_edits 支持 |
+
+---
+
+## 附录 B：关键代码位置索引
+
+> 本表统一用 `路径#符号` 形式代替行号（行号会随提交漂移）。`tests/docs/plan-anchors.test.ts` 会逐个校验这些锚点是否存在；新增或重命名符号时该用例会红，请同步本表。
+> 临时定位：`rg -n "符号名" 路径`。
+
+### 缓存与协议
+
+| 主题 | 位置 |
+|---|---|
+| OpenAI adapter 能力声明 `defaultTrue` | `src/services/api/protocol/openai-adapter.ts#defaultTrue` |
+| Anthropic adapter 全能力 | `src/services/api/protocol/anthropic-adapter.ts#supports` |
+| 缓存字段默认探测表 | `src/services/api/protocol/openai-adapter.ts#DEFAULT_USAGE_CACHE_FIELDS` |
+| usage → cacheRead 映射 | `src/services/api/protocol/openai-adapter.ts#toUsage` |
+| `reasoning_content` 回传（默认关）| `src/services/api/protocol/openai-adapter.ts#assistantReasoningPassthrough` |
+| effort → reasoning_effort 映射（已修为恒等）| `src/services/api/protocol/openai-adapter.ts#DEFAULT_REASONING_EFFORT_MAP` |
+| 缓存打破检测调用 | `src/services/api/claude.ts#checkResponseForCacheBreak`、`src/services/api/claude.ts#recordPromptState` |
+| `cache_control` 断点策略（仅 Anthropic 生效）| `src/services/api/claude.ts#getCacheControl` |
+| 1h TTL 与 session 冻结 | `src/services/api/claude.ts#should1hCacheTTL` |
+| `isAnthropic` 门控清单 | `src/services/api/claude.ts#isAnthropic` |
+| P0 观测器与血缘比较 | `src/services/api/cacheObservation.ts#observeRequest`、`src/services/api/cacheObservation.ts#lineageKey` |
+| usage → cost-tracker | `src/cost-tracker.ts#addToTotalSessionCost` |
+| E1 wire 留存（trace）| `src/services/trace/traceRecorder.ts#RAW_BODY_MAX_CHARS` |
+
+### 压缩
+
+| 主题 | 位置 |
+|---|---|
+| 自动压缩阈值 | `src/services/compact/autoCompact.ts#getAutoCompactThreshold` |
+| 有效窗口计算 | `src/services/compact/autoCompact.ts#getEffectiveContextWindowSize` |
+| 熔断状态 | `src/services/compact/autoCompact.ts#MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES` |
+| microcompact 现状 | `src/services/compact/microCompact.ts#microcompactMessages` |
+| 时间触发配置（默认关）| `src/services/compact/timeBasedMCConfig.ts#getTimeBasedMCConfig` |
+| cached MC 配置（硬编码关）| `src/services/compact/cachedMCConfig.ts#getCachedMCConfig` |
+| 摘要 prompt 与 cache-safe fork | `src/services/compact/prompt.ts#getCompactPrompt` |
+| 413 溢出兜底（已存在）| `src/query.ts#tryCompactForOverflow`、`src/query/overflowRecovery.ts#tryCompactForOverflow` |
+| reactive compact 接入点 | `src/query.ts#reactiveCompact`、`src/query.ts#reactive_compact_retry` |
+| reactiveCompact stub 契约 | `src/services/compact/reactiveCompact.ts#tryReactiveCompact` |
+
+### 工程约束
+
+| 主题 | 位置 |
+|---|---|
+| `defaultFeatures = []` | `scripts/build.ts#defaultFeatures` |
+| `fullExperimentalFeatures` 列表 | `scripts/build.ts#fullExperimentalFeatures` |
+| Node 构建的 feature 实现 | `scripts/build-node.ts#feature` |
+| 测试中 `feature()` 恒 false | `tests/setup.ts#vi.mock` |
+| feature 逃生通道 | `tests/helpers/features.ts#withFeatures` |
+| 调试日志出口 | `src/utils/debug.ts#logForDebugging` |
+| 日志脱敏 | `src/utils/logRedaction.ts` |
+
+---
+
+当前未完成事项（只剩 E3 与两处工程收尾）：
+
+1. **E3 证据**：取得逐请求账单或网关侧缓存/路由日志。这是 A1 闭环的唯一缺口。
+2. **E1 自动对齐**：把 `cache-obs` 摘要与 trace body 按 requestId/turn 自动对照，免除人工核对；trace 的 turn 38/39 配对缺口先按 `docs/TODO-trace-fixes.md` 修。
+3. **跨进程/跨会话比较**：当前血缘键只在进程内，重启后无基线；如需历史回放，用 trace 的会话目录重建序列。
+
+缺少 E3 时，不追加真实长请求，也不启动前缀改写、压缩或成本自动决策。
