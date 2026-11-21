@@ -18,15 +18,21 @@ import { readFileSync } from 'fs'
 
 const RECORD_PATTERN = /cache-obs\s+(request|usage)\s+(.*)$/
 
+export type ComparisonStatus = 'unavailable' | 'compared' | 'rebaselined'
+
 export type RequestRecord = {
   requestId: string
   turn: number
   requestHash: string
+  /** 血缘键哈希；旧版日志没有该字段时为空串 */
+  lineage: string
+  comparisonStatus: ComparisonStatus
   prefixBrokenAt: number | null
+  messagesAppendOnly: boolean | null
   prefixTruncated: boolean
-  modelChanged: boolean
-  toolsChanged: boolean
-  systemChanged: boolean
+  modelChanged: boolean | null
+  toolsChanged: boolean | null
+  systemChanged: boolean | null
 }
 
 export type UsageRecord = {
@@ -50,7 +56,7 @@ export type ParsedCacheObservation = {
   ignored: number
 }
 
-export type CacheObservationVerdict = 'no-data' | 'undeterminable' | 'determinable'
+export type CacheObservationVerdict = 'no-data' | 'hit-field-absent' | 'hit-field-reported'
 
 function parsePairs(raw: string): Record<string, string> {
   const pairs: Record<string, string> = {}
@@ -77,6 +83,26 @@ function toBoolean(value: string | undefined): boolean {
   return value === 'true'
 }
 
+function toBooleanOrNull(value: string | undefined): boolean | null {
+  if (value === 'true') return true
+  if (value === 'false') return false
+  return null
+}
+
+/**
+ * 旧版日志（2026-11-10 及更早）没有 comparisonStatus / messagesAppendOnly 字段：
+ * - 带 `appendOnly=` 的旧构建：说明做过逐条比较，null 断点 = 比较后无差异 → compared
+ * - 更早的构建只能输出 prefixBrokenAt：null ⇒ 没有基线（首条请求）→ unavailable
+ * 不做这个兼容会把旧日志里真实存在的断裂事件读成 unavailable（自相矛盾）。
+ */
+function parseComparisonStatus(pairs: Record<string, string>): ComparisonStatus {
+  const raw = pairs.comparisonStatus
+  if (raw === 'compared' || raw === 'rebaselined' || raw === 'unavailable') return raw
+  if (pairs.prefixBrokenAt === undefined) return 'unavailable'
+  if (pairs.appendOnly !== undefined) return 'compared'
+  return pairs.prefixBrokenAt === 'null' ? 'unavailable' : 'compared'
+}
+
 function parseRequest(pairs: Record<string, string>): RequestRecord | null {
   const turn = toNumberOrNull(pairs.turn)
   if (turn === null) return null
@@ -84,11 +110,14 @@ function parseRequest(pairs: Record<string, string>): RequestRecord | null {
     requestId: pairs.requestId ?? '',
     turn,
     requestHash: pairs.requestHash ?? '',
+    lineage: pairs.lineage ?? '',
+    comparisonStatus: parseComparisonStatus(pairs),
     prefixBrokenAt: toNumberOrNull(pairs.prefixBrokenAt),
+    messagesAppendOnly: toBooleanOrNull(pairs.messagesAppendOnly ?? pairs.appendOnly),
     prefixTruncated: toBoolean(pairs.prefixTruncated),
-    modelChanged: toBoolean(pairs.modelChanged),
-    toolsChanged: toBoolean(pairs.toolsChanged),
-    systemChanged: toBoolean(pairs.systemChanged),
+    modelChanged: toBooleanOrNull(pairs.modelChanged),
+    toolsChanged: toBooleanOrNull(pairs.toolsChanged),
+    systemChanged: toBooleanOrNull(pairs.systemChanged),
   }
 }
 
@@ -143,7 +172,7 @@ export function judgeCacheObservation({
   usages,
 }: Pick<ParsedCacheObservation, 'requests' | 'usages'>): CacheObservationVerdict {
   if (usages.length === 0) return 'no-data'
-  return usages.some(usage => usage.hit !== null) ? 'determinable' : 'undeterminable'
+  return usages.some(usage => usage.hit !== null) ? 'hit-field-reported' : 'hit-field-absent'
 }
 
 function pad(value: string, width: number): string {
@@ -152,17 +181,19 @@ function pad(value: string, width: number): string {
 
 function formatRequests(requests: RequestRecord[]): string {
   if (requests.length === 0) return '(no request observations)'
-  const header = ['requestId', 'turn', 'requestHash', 'prefixBrokenAt', 'prefixTruncated', 'model', 'tools', 'system']
+  const header = ['requestId', 'turn', 'requestHash', 'lineage', 'comparison', 'prefixBrokenAt', 'messagesAppendOnly', 'model', 'tools', 'system']
   const changed = (flag: boolean) => (flag ? 'CHANGED' : '-')
   const rows = requests.map(record => [
     String(record.requestId || '-'),
     String(record.turn),
     record.requestHash || '-',
+    record.lineage || '-',
+    String(record.comparisonStatus),
     record.prefixBrokenAt === null ? 'null' : String(record.prefixBrokenAt),
-    String(record.prefixTruncated),
-    changed(record.modelChanged),
-    changed(record.toolsChanged),
-    changed(record.systemChanged),
+    record.messagesAppendOnly === null ? 'null' : String(record.messagesAppendOnly),
+    record.modelChanged === null ? 'unknown' : changed(record.modelChanged),
+    record.toolsChanged === null ? 'unknown' : changed(record.toolsChanged),
+    record.systemChanged === null ? 'unknown' : changed(record.systemChanged),
   ])
   const widths = header.map((title, index) =>
     Math.max(title.length, ...rows.map(row => row[index]?.length ?? 0)),
@@ -200,18 +231,35 @@ function formatUsages(usages: UsageRecord[]): string {
 
 function formatPrefixEvents(requests: RequestRecord[]): string {
   const events: string[] = []
+  let unavailableCount = 0
   for (const record of requests) {
-    if (record.prefixBrokenAt !== null) {
-      events.push(`requestId=${record.requestId || '-'} turn=${record.turn} prefixBrokenAt=${record.prefixBrokenAt}`)
+    const id = `requestId=${record.requestId || '-'} turn=${record.turn}`
+    if (record.comparisonStatus === 'unavailable') {
+      unavailableCount += 1
+    } else if (record.comparisonStatus === 'rebaselined') {
+      // 消息数变少：压缩 fork / 摘要请求 / 侧链。不断言前缀断裂。
+      events.push(`${id} rebaselined (message count shrank — compaction fork or sidecar)`)
+    } else if (record.prefixBrokenAt !== null) {
+      const lineageSwitch =
+        record.systemChanged === true || record.toolsChanged === true || record.modelChanged === true
+      events.push(
+        `${id} prefixBrokenAt=${record.prefixBrokenAt}` +
+          (lineageSwitch
+            ? ' (同时 model/tools/system 变化 — 属换血缘，不可归因于消息改写)'
+            : ''),
+      )
     }
     const changes = [
-      record.modelChanged ? 'model' : null,
-      record.toolsChanged ? 'tools' : null,
-      record.systemChanged ? 'system' : null,
+      record.modelChanged === true ? 'model' : null,
+      record.toolsChanged === true ? 'tools' : null,
+      record.systemChanged === true ? 'system' : null,
     ].filter(Boolean)
     if (changes.length > 0) {
-      events.push(`requestId=${record.requestId || '-'} turn=${record.turn} changed=${changes.join('+')}`)
+      events.push(`${id} changed=${changes.join('+')}`)
     }
+  }
+  if (unavailableCount > 0) {
+    events.unshift(`comparison=unavailable × ${unavailableCount}（该血缘首条请求或无血缘键，无可比较基线）`)
   }
   return events.length === 0 ? '(none)' : events.join('\n')
 }
@@ -220,14 +268,22 @@ function formatWarnings(requests: RequestRecord[], verdict: CacheObservationVerd
   const warnings: string[] = []
   const truncatedTurns = requests.filter(record => record.prefixTruncated).map(record => record.turn)
   if (truncatedTurns.length > 0) {
+    // 计划 §4.9：truncated=true 必须显式告警，不得读作「前缀未变」
     warnings.push(
-      `WARNING: prefixTruncated=true on turn=${truncatedTurns.join(',')} — ` +
-        `消息数超过 2048，更深的前缀差异不可见，不得读作「前缀未变」`,
+      `WARNING: turn=${truncatedTurns.join(',')} prefixTruncated=true — 消息数超过跟踪上限，该轮及之后的追加判定不成立，不得读作「前缀未变」`,
     )
   }
-  if (verdict === 'undeterminable') {
+  const rebaselinedTurns = requests
+    .filter(record => record.comparisonStatus === 'rebaselined')
+    .map(record => record.turn)
+  if (rebaselinedTurns.length > 0) {
     warnings.push(
-      'WARNING: 网关未上报任何 hit 字段 — 结论只能是 undeterminable，' +
+      `INFO: turn=${rebaselinedTurns.join(',')} 为压缩 fork / 侧链（消息数变少），不断言前缀断裂`,
+    )
+  }
+  if (verdict === 'hit-field-absent') {
+    warnings.push(
+      'WARNING: 网关未上报任何 hit 字段 — 当前数据不能判断缓存读取量，' +
         '不得用 prompt/input tokens 冒充 miss（计划 §4.7）',
     )
   }

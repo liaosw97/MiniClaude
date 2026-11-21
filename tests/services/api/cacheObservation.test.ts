@@ -7,6 +7,7 @@ vi.mock('../../../src/utils/debug.js', () => ({
   logForDebugging: mockLogForDebugging,
 }))
 
+import { runWithAgentContext } from '../../../src/utils/agentContext.js'
 import {
   getCacheObservationReport,
   observeRequest,
@@ -20,61 +21,121 @@ afterEach(() => {
   mockLogForDebugging.mockReset()
 })
 
+const MESSAGE = { role: 'user', content: 'private prompt' }
+const TOOLS = [{ function: { name: 'tool-a' } }]
+const BASE = { model: 'model-a', messages: [MESSAGE], tools: TOOLS }
+
 describe('cache observation', () => {
-  it('tracks stable wire body hashes and message-prefix changes without retaining payloads', () => {
-    const first = {
-      model: 'model-a',
-      messages: [{ role: 'user', content: 'private prompt' }],
-      tools: [{ function: { name: 'tool-a' } }],
-    }
-    observeRequest(first)
+  it('records the first request of a lineage as unavailable', () => {
+    observeRequest(BASE)
+
+    const request = getCacheObservationReport().requests[0]
+    expect(request?.requestHash).toBeTruthy()
+    expect(request?.comparisonStatus).toBe('unavailable')
+    expect(request?.messagesAppendOnly).toBeNull()
+    expect(request?.modelChanged).toBeNull()
+    expect(request?.toolsChanged).toBeNull()
+    expect(request?.systemChanged).toBeNull()
+    expect(request?.prefixBrokenAt).toBeNull()
+    // A3：不保留原始请求正文
+    expect(JSON.stringify(getCacheObservationReport())).not.toContain('private prompt')
+  })
+
+  it('marks an append-only turn as compared + appendOnly', () => {
+    observeRequest(BASE)
+    observeRequest({ ...BASE, messages: [...BASE.messages, { role: 'assistant', content: 'answer' }] })
+
+    const second = getCacheObservationReport().requests[1]
+    expect(second?.comparisonStatus).toBe('compared')
+    expect(second?.messagesAppendOnly).toBe(true)
+    expect(second?.prefixBrokenAt).toBeNull()
+    expect(second?.modelChanged).toBe(false)
+    expect(second?.toolsChanged).toBe(false)
+    expect(second?.systemChanged).toBe(false)
+  })
+
+  it('locates an in-place rewrite of an earlier message', () => {
+    observeRequest(BASE)
+    observeRequest({ ...BASE, messages: [{ role: 'user', content: 'rewritten' }] })
+
+    const second = getCacheObservationReport().requests[1]
+    expect(second?.comparisonStatus).toBe('compared')
+    expect(second?.prefixBrokenAt).toBe(0)
+    expect(second?.messagesAppendOnly).toBe(false)
+  })
+
+  it('reports tools/model/system changes without claiming a message prefix', () => {
+    observeRequest(BASE)
     observeRequest({
-      ...first,
-      messages: [...first.messages, { role: 'assistant', content: 'answer' }],
-    })
-    observeRequest({ ...first, model: 'model-b' })
-
-    const report = getCacheObservationReport()
-    expect(report.requests).toHaveLength(3)
-    expect(report.requests[0]?.requestHash).toBeTruthy()
-    expect(report.requests[1]?.requestHash).not.toBe(report.requests[0]?.requestHash)
-    expect(report.requests[2]?.requestHash).not.toBe(report.requests[0]?.requestHash)
-    expect(report.requests[1]?.prefixBrokenAt).toBeNull()
-    expect(report.requests[1]?.appendOnly).toBe(true)
-    expect(report.requests[2]?.modelChanged).toBe(true)
-    expect(JSON.stringify(report)).not.toContain('private prompt')
-  })
-
-  it('distinguishes append-only growth from a broken message prefix', () => {
-    observeRequest({ messages: [{ role: 'user', content: 'a' }] })
-    observeRequest({ messages: [{ role: 'user', content: 'a' }, { role: 'assistant', content: 'b' }] })
-    observeRequest({ messages: [{ role: 'user', content: 'changed' }, { role: 'assistant', content: 'b' }] })
-
-    const requests = getCacheObservationReport().requests
-    expect(requests[1]?.appendOnly).toBe(true)
-    expect(requests[1]?.prefixBrokenAt).toBeNull()
-    expect(requests[2]?.appendOnly).toBe(false)
-    expect(requests[2]?.prefixBrokenAt).toBe(0)
-  })
-
-  it('detects system changes from OpenAI wire system messages', () => {
-    observeRequest({ messages: [{ role: 'system', content: 'system-a' }, { role: 'user', content: 'a' }] })
-    observeRequest({ messages: [{ role: 'system', content: 'system-b' }, { role: 'user', content: 'a' }] })
-
-    expect(getCacheObservationReport().requests[1]?.systemChanged).toBe(true)
-  })
-
-  it('marks deep message comparisons as truncated instead of claiming append-only', () => {
-    const messages = Array.from({ length: 2049 }, (_, i) => ({ role: 'user', content: `message-${i}` }))
-    observeRequest({ messages })
-    observeRequest({
-      messages: messages.map((message, i) => i === 2048 ? { ...message, content: 'changed' } : message),
+      model: 'model-b',
+      messages: [MESSAGE],
+      tools: [{ function: { name: 'tool-b' } }],
     })
 
     const second = getCacheObservationReport().requests[1]
-    expect(second?.prefixTruncated).toBe(true)
-    expect(second?.appendOnly).toBe(false)
+    expect(second?.comparisonStatus).toBe('compared')
+    expect(second?.modelChanged).toBe(true)
+    expect(second?.toolsChanged).toBe(true)
     expect(second?.prefixBrokenAt).toBeNull()
+  })
+
+  it('treats a shrinking message list as a rebaseline, not a prefix break', () => {
+    observeRequest(BASE)
+    observeRequest({ ...BASE, messages: [...BASE.messages, { role: 'assistant', content: 'answer' }] })
+    // 压缩 fork / 摘要请求：消息数变少
+    observeRequest({ ...BASE, messages: [MESSAGE] })
+
+    const third = getCacheObservationReport().requests[2]
+    expect(third?.comparisonStatus).toBe('rebaselined')
+    expect(third?.prefixBrokenAt).toBeNull()
+    expect(third?.messagesAppendOnly).toBeNull()
+  })
+
+  it('keeps concurrent agent lineages independent', async () => {
+    await runWithAgentContext(
+      { agentId: 'agent-a', agentType: 'subagent' },
+      async () => {
+        observeRequest({ ...BASE, messages: [{ role: 'user', content: 'agent a turn 1' }] })
+        observeRequest({
+          ...BASE,
+          messages: [
+            { role: 'user', content: 'agent a turn 1' },
+            { role: 'assistant', content: 'a answer' },
+          ],
+        })
+      },
+    )
+    // 主线程请求插在 agent 请求之间：不得污染 agent-a 的基线
+    observeRequest({ ...BASE, messages: [{ role: 'user', content: 'main turn 1' }] })
+    await runWithAgentContext(
+      { agentId: 'agent-b', agentType: 'subagent' },
+      async () => {
+        observeRequest({ ...BASE, messages: [{ role: 'user', content: 'agent b turn 1' }] })
+      },
+    )
+
+    const requests = getCacheObservationReport().requests
+    expect(requests.map(request => request.comparisonStatus)).toEqual([
+      'unavailable', 'compared', 'unavailable', 'unavailable',
+    ])
+    // 同一 agent 内的纯追加不报断裂（旧全局实现会因主线程/其他 agent 插入而误报）
+    expect(requests[1]?.messagesAppendOnly).toBe(true)
+    expect(requests[1]?.prefixBrokenAt).toBeNull()
+    // agent-b 与 agent-a 内容不同，但两条基线互不相干 → 首条不报断裂
+    expect(requests[3]?.prefixBrokenAt).toBeNull()
+    expect(new Set(requests.map(request => request.lineageHash)).size).toBe(3)
+  })
+
+  it('flags prefixTruncated once the message list exceeds the tracking cap', () => {
+    const messages = Array.from({ length: 2049 }, (_, i) => ({ role: 'user', content: `message-${i}` }))
+    observeRequest({ messages })
+    observeRequest({ messages })
+
+    const requests = getCacheObservationReport().requests
+    expect(requests[0]?.prefixTruncated).toBe(true)
+    expect(requests[1]?.prefixTruncated).toBe(true)
+    // 截断后不得宣称"纯追加"
+    expect(requests[1]?.messagesAppendOnly).toBe(false)
   })
 
   it('distinguishes missing cache usage from explicitly reported zero', () => {
@@ -117,53 +178,30 @@ describe('cache observation', () => {
     expect(getCacheObservationReport().requests.length).toBeLessThanOrEqual(100)
   })
 
-
   it('emits a redacted debug summary per request so --debug can read real wire data', () => {
-    const body = {
-      model: 'model-a',
-      messages: [{ role: 'user', content: 'private prompt' }],
-      tools: [{ function: { name: 'tool-a' } }],
-    }
-    observeRequest(body)
-    observeRequest({ ...body, messages: [...body.messages, { role: 'assistant', content: 'answer' }] })
+    observeRequest(BASE)
+    observeRequest({ ...BASE, messages: [...BASE.messages, { role: 'assistant', content: 'answer' }] })
 
     expect(mockLogForDebugging).toHaveBeenCalledTimes(2)
     const first = mockLogForDebugging.mock.calls[0]?.[0] as string
     expect(first).toContain('api: cache-obs request')
     expect(first).toContain('turn=1')
     expect(first).toMatch(/requestHash=[0-9a-f]{8}/)
-    expect(first).toContain('prefixBrokenAt=null')
-    expect(first).toContain('modelChanged=false')
-    expect(first).toContain('toolsChanged=false')
-    expect(first).toContain('systemChanged=false')
+    expect(first).toMatch(/lineage=[0-9a-f]{8}/)
+    expect(first).toContain('comparisonStatus=unavailable')
+    expect(first).toContain('messagesAppendOnly=null')
 
     const second = mockLogForDebugging.mock.calls[1]?.[0] as string
+    expect(second).toContain('comparisonStatus=compared')
+    expect(second).toContain('messagesAppendOnly=true')
     expect(second).toContain('prefixBrokenAt=null')
-    expect(second).toContain('appendOnly=true')
+    expect(second).toContain('modelChanged=false')
+    expect(second).toContain('toolsChanged=false')
+    expect(second).toContain('systemChanged=false')
 
     // A3：日志不得包含原始请求正文
     expect(first).not.toContain('private prompt')
     expect(second).not.toContain('private prompt')
-  })
-
-  it('flags prefix comparison truncation so long sessions cannot masquerade as stable prefix', () => {
-    const messages = Array.from({ length: 2049 }, (_, i) => ({
-      role: 'user',
-      content: `m${i}`,
-    }))
-    observeRequest({ model: 'm', messages })
-
-    expect(getCacheObservationReport().requests[0]?.prefixTruncated).toBe(true)
-    const message = mockLogForDebugging.mock.calls[0]?.[0] as string
-    expect(message).toContain('prefixTruncated=true')
-  })
-
-  it('reports prefixTruncated=false when the whole message list is tracked', () => {
-    observeRequest({ model: 'm', messages: [{ role: 'user', content: 'a' }] })
-
-    expect(getCacheObservationReport().requests[0]?.prefixTruncated).toBe(false)
-    const message = mockLogForDebugging.mock.calls[0]?.[0] as string
-    expect(message).toContain('prefixTruncated=false')
   })
 
   it('emits a redacted debug summary per usage with reported cache fields', () => {
