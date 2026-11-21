@@ -1,4 +1,4 @@
-import { createHash } from 'crypto'
+import { createHash, randomUUID } from 'crypto'
 import { logForDebugging } from '../../utils/debug.js'
 
 const MAX_OBSERVATIONS = 100
@@ -11,6 +11,7 @@ const CACHE_HIT_FIELDS = [
 const CACHE_MISS_FIELDS = ['prompt_cache_miss_tokens'] as const
 
 type RequestObservation = {
+  requestId: string
   turn: number
   requestHash: string
   prefixBrokenAt: number | null
@@ -23,6 +24,7 @@ type RequestObservation = {
 }
 
 type UsageObservation = {
+  requestId: string
   turn: number
   source: 'stream' | 'non-stream'
   reportedHitTokens: number | null
@@ -47,6 +49,7 @@ export type CacheObservationReport = {
 
 const requestObservations: RequestObservation[] = []
 const usageObservations: UsageObservation[] = []
+const observationSessionId = randomUUID()
 let previousMessageHashes: string[] | undefined
 let previousMessageCount = 0
 let previousMessageTruncated = false
@@ -85,7 +88,7 @@ function collectFields(
   return { value, fields }
 }
 
-export function observeRequest(payload: unknown): void {
+export function observeRequest(payload: unknown): string {
   try {
     const body = payload && typeof payload === 'object'
       ? payload as Record<string, unknown>
@@ -126,6 +129,7 @@ export function observeRequest(payload: unknown): void {
       (message as Record<string, unknown>).role === 'system',
     ))
     const observation: RequestObservation = {
+      requestId: `${observationSessionId}:${requestTurn + 1}`,
       turn: ++requestTurn,
       requestHash: hash(payload),
       appendOnly,
@@ -146,7 +150,8 @@ export function observeRequest(payload: unknown): void {
     // 脱敏 debug 摘要：只含哈希与计数，不含原始 payload（计划 §4.5 / A3）。
     // logForDebugging 自身保证非 --debug 会话不落盘（debug.ts:shouldLogDebugMessage）。
     logForDebugging(
-      `api: cache-obs request turn=${observation.turn}` +
+      `api: cache-obs request requestId=${observation.requestId}` +
+        ` turn=${observation.turn}` +
         ` requestHash=${observation.requestHash.slice(0, 8)}` +
         ` prefixBrokenAt=${observation.prefixBrokenAt ?? 'null'}` +
         ` appendOnly=${observation.appendOnly}` +
@@ -155,8 +160,10 @@ export function observeRequest(payload: unknown): void {
         ` toolsChanged=${observation.toolsChanged}` +
         ` systemChanged=${observation.systemChanged}`,
     )
+    return observation.requestId
   } catch {
     // Diagnostics must never affect the provider request.
+    return 'untracked'
   }
 }
 
@@ -166,6 +173,7 @@ export function observeUsage(
   usage: unknown,
   source: UsageObservation['source'],
   fields: CacheObservationFields = {},
+  requestId = 'untracked',
 ): void {
   try {
     const raw = usage && typeof usage === 'object'
@@ -175,6 +183,7 @@ export function observeUsage(
     const miss = collectFields(raw, CACHE_MISS_FIELDS)
     const creation = collectFields(raw, fields.creation ?? [])
     const record: UsageObservation = {
+      requestId,
       turn: ++usageTurn,
       source,
       reportedHitTokens: hit.value,
@@ -190,7 +199,8 @@ export function observeUsage(
     if (usageObservations.length > MAX_OBSERVATIONS) usageObservations.shift()
     // 缺失字段显式输出 null / none，绝不默认为 0（计划 §4.7）。
     logForDebugging(
-      `api: cache-obs usage turn=${record.turn}` +
+      `api: cache-obs usage requestId=${record.requestId}` +
+        ` turn=${record.turn}` +
         ` source=${record.source}` +
         ` hit=${record.reportedHitTokens ?? 'null'}` +
         ` hitFields=${record.reportedHitFields.join(',') || 'none'}` +

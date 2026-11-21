@@ -19,6 +19,7 @@ import { readFileSync } from 'fs'
 const RECORD_PATTERN = /cache-obs\s+(request|usage)\s+(.*)$/
 
 export type RequestRecord = {
+  requestId: string
   turn: number
   requestHash: string
   prefixBrokenAt: number | null
@@ -29,12 +30,15 @@ export type RequestRecord = {
 }
 
 export type UsageRecord = {
+  requestId: string
   turn: number
   source: string
   hit: number | null
   hitFields: string[]
   miss: number | null
   missFields: string[]
+  creation: number | null
+  creationFields: string[]
   prompt: number | null
   completion: number | null
 }
@@ -77,6 +81,7 @@ function parseRequest(pairs: Record<string, string>): RequestRecord | null {
   const turn = toNumberOrNull(pairs.turn)
   if (turn === null) return null
   return {
+    requestId: pairs.requestId ?? '',
     turn,
     requestHash: pairs.requestHash ?? '',
     prefixBrokenAt: toNumberOrNull(pairs.prefixBrokenAt),
@@ -91,12 +96,15 @@ function parseUsage(pairs: Record<string, string>): UsageRecord | null {
   const turn = toNumberOrNull(pairs.turn)
   if (turn === null) return null
   return {
+    requestId: pairs.requestId ?? '',
     turn,
     source: pairs.source ?? 'unknown',
     hit: toNumberOrNull(pairs.hit),
     hitFields: toFieldList(pairs.hitFields),
     miss: toNumberOrNull(pairs.miss),
     missFields: toFieldList(pairs.missFields),
+    creation: toNumberOrNull(pairs.creation),
+    creationFields: toFieldList(pairs.creationFields),
     prompt: toNumberOrNull(pairs.prompt),
     completion: toNumberOrNull(pairs.completion),
   }
@@ -144,9 +152,10 @@ function pad(value: string, width: number): string {
 
 function formatRequests(requests: RequestRecord[]): string {
   if (requests.length === 0) return '(no request observations)'
-  const header = ['turn', 'requestHash', 'prefixBrokenAt', 'prefixTruncated', 'model', 'tools', 'system']
+  const header = ['requestId', 'turn', 'requestHash', 'prefixBrokenAt', 'prefixTruncated', 'model', 'tools', 'system']
   const changed = (flag: boolean) => (flag ? 'CHANGED' : '-')
   const rows = requests.map(record => [
+    String(record.requestId || '-'),
     String(record.turn),
     record.requestHash || '-',
     record.prefixBrokenAt === null ? 'null' : String(record.prefixBrokenAt),
@@ -165,16 +174,19 @@ function formatRequests(requests: RequestRecord[]): string {
 
 function formatUsages(usages: UsageRecord[]): string {
   if (usages.length === 0) return '(no usage observations)'
-  const header = ['turn', 'source', 'hit', 'hitFields', 'miss', 'missFields', 'prompt', 'completion']
+  const header = ['requestId', 'turn', 'source', 'hit', 'hitFields', 'miss', 'missFields', 'creation', 'creationFields', 'prompt', 'completion']
   const show = (value: number | null) => (value === null ? 'null' : String(value))
   const showFields = (fields: string[]) => (fields.length === 0 ? 'none' : fields.join('|'))
   const rows = usages.map(record => [
+    String(record.requestId || '-'),
     String(record.turn),
     record.source,
     show(record.hit),
     showFields(record.hitFields),
     show(record.miss),
     showFields(record.missFields),
+    show(record.creation),
+    showFields(record.creationFields),
     show(record.prompt),
     show(record.completion),
   ])
@@ -190,7 +202,7 @@ function formatPrefixEvents(requests: RequestRecord[]): string {
   const events: string[] = []
   for (const record of requests) {
     if (record.prefixBrokenAt !== null) {
-      events.push(`turn=${record.turn} prefixBrokenAt=${record.prefixBrokenAt}`)
+      events.push(`requestId=${record.requestId || '-'} turn=${record.turn} prefixBrokenAt=${record.prefixBrokenAt}`)
     }
     const changes = [
       record.modelChanged ? 'model' : null,
@@ -198,7 +210,7 @@ function formatPrefixEvents(requests: RequestRecord[]): string {
       record.systemChanged ? 'system' : null,
     ].filter(Boolean)
     if (changes.length > 0) {
-      events.push(`turn=${record.turn} changed=${changes.join('+')}`)
+      events.push(`requestId=${record.requestId || '-'} turn=${record.turn} changed=${changes.join('+')}`)
     }
   }
   return events.length === 0 ? '(none)' : events.join('\n')

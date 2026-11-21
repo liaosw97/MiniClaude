@@ -83,6 +83,25 @@ describe('parseCacheObservationLog', () => {
     expect(ignored).toBe(1)
   })
 
+  it('correlates usage records with the request that produced them', () => {
+    const input = [
+      '2026-11-10T10:08:12.174Z [DEBUG] api: cache-obs request requestId=7 turn=7 requestHash=cb9e717b prefixBrokenAt=null prefixTruncated=false modelChanged=false toolsChanged=false systemChanged=false',
+      '2026-11-10T10:08:12.176Z [DEBUG] api: cache-obs usage requestId=7 turn=7 source=stream hit=7 hitFields=prompt_cache_hit_tokens miss=3 missFields=prompt_cache_miss_tokens creation=2 creationFields=prompt_cache_write_tokens prompt=12 completion=4',
+    ].join('\n')
+
+    const { requests, usages } = parseCacheObservationLog(input)
+    expect(requests[0]?.requestId).toBe('7')
+    expect(usages[0]?.requestId).toBe('7')
+    expect(usages[0]).toMatchObject({
+      hit: 7,
+      miss: 3,
+      creation: 2,
+      creationFields: ['prompt_cache_write_tokens'],
+      prompt: 12,
+    })
+    expect(formatCacheObservationReport(parseCacheObservationLog(input))).toContain('requestId  turn')
+  })
+
   it('keeps records in file order across multiple concatenated logs', () => {
     const second = [
       '2026-11-10T11:00:00.000Z [DEBUG] api: cache-obs request turn=1 requestHash=ffffffff prefixBrokenAt=null prefixTruncated=false modelChanged=false toolsChanged=false systemChanged=false',
