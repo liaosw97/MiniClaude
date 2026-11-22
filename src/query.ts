@@ -15,6 +15,7 @@ import {
   type CompactionResult,
   buildPostCompactMessages,
   compactConversation,
+  stripImagesFromMessages,
 } from './services/compact/compact.js'
 /* eslint-disable @typescript-eslint/no-require-imports */
 const reactiveCompact = feature('REACTIVE_COMPACT')
@@ -45,8 +46,13 @@ import type {
 import { logError } from './utils/log.js'
 import {
   PROMPT_TOO_LONG_ERROR_MESSAGE,
+  isMediaSizeErrorMessage,
   isPromptTooLongMessage,
 } from './services/api/errors.js'
+import {
+  countMediaBlocks,
+  tryStripMediaForOverflow,
+} from './query/mediaRecovery.js'
 import { logAntError, logForDebugging } from './utils/debug.js'
 import {
   createUserMessage,
@@ -639,12 +645,16 @@ async function* queryLoop(
         isAutoCompactEnabled()
     }
     // Hoist media-recovery gate once per turn. Withholding (inside the
-    // stream loop) and recovery (after) must agree; CACHED_MAY_BE_STALE can
-    // flip during the 5-30s stream, and withhold-without-recover would eat
-    // the message. PTL doesn't hoist because its withholding is ungated —
-    // it predates the experiment and is already the control-arm baseline.
-    const mediaRecoveryEnabled =
-      reactiveCompact?.isReactiveCompactEnabled() ?? false
+    // stream loop) and recovery (after) must agree; withhold-without-recover
+    // would eat the message. PTL doesn't hoist because its withholding is
+    // ungated — it predates the experiment and is already the control-arm
+    // baseline.
+    //
+    // The gate is "this turn still has strippable media" rather than the
+    // ant-only REACTIVE_COMPACT module: after a successful strip the turn has
+    // no media left, so the retried request is not withheld and a repeat
+    // rejection surfaces instead of spiraling. See `query/mediaRecovery.ts`.
+    const mediaRecoveryEnabled = countMediaBlocks(messagesForQuery) > 0
     if (
       !compactionResult &&
       querySource !== 'compact' &&
@@ -844,7 +854,8 @@ async function* queryLoop(
             }
             if (
               mediaRecoveryEnabled &&
-              reactiveCompact?.isWithheldMediaSizeError(message)
+              message.type === 'assistant' &&
+              isMediaSizeErrorMessage(message)
             ) {
               withheld = true
             }
@@ -1112,7 +1123,8 @@ async function* queryLoop(
       // prevents a spiral and the error surfaces.
       const isWithheldMedia =
         mediaRecoveryEnabled &&
-        reactiveCompact?.isWithheldMediaSizeError(lastMessage)
+        lastMessage?.type === 'assistant' &&
+        isMediaSizeErrorMessage(lastMessage)
       if (isWithheld413) {
         // First: drain all staged context-collapses. Gated on the PREVIOUS
         // transition not being collapse_drain_retry — if we already drained
@@ -1228,6 +1240,42 @@ async function* queryLoop(
           continue
         }
 
+        // Media strip-retry: strip the oversized image/document blocks and
+        // retry once. Independent of the (absent) ant-only reactive compact.
+        // `hasAttempted` is derived from the previous transition so a turn can
+        // strip at most once even if an attachment re-adds media.
+        if (isWithheldMedia) {
+          const stripped = tryStripMediaForOverflow<Message>({
+            messages: messagesForQuery,
+            hasAttempted: state.transition?.reason === 'media_strip_retry',
+            strip: stripImagesFromMessages,
+            countMedia: countMediaBlocks,
+            aborted: () => toolUseContext.abortController.signal.aborted,
+          })
+          if (stripped.ok) {
+            yield createSystemMessage(
+              `Media too large for this request (${stripped.mediaStripped} image/document block(s) removed) — retrying without them`,
+              'warning',
+            )
+            state = {
+              messages: stripped.messages,
+              toolUseContext,
+              autoCompactTracking: tracking,
+              maxOutputTokensRecoveryCount,
+              hasAttemptedReactiveCompact,
+              maxOutputTokensOverride: undefined,
+              pendingToolUseSummary: undefined,
+              stopHookActive: undefined,
+              turnCount,
+              transition: {
+                reason: 'media_strip_retry',
+                mediaStripped: stripped.mediaStripped,
+              },
+            }
+            continue
+          }
+        }
+
         // No recovery — surface the withheld error and exit instead of
         // falling through to stop hooks, which could form a retry cycle.
         yield lastMessage
@@ -1314,7 +1362,13 @@ async function* queryLoop(
       // error → hook blocking → retry → error → …
       if (lastMessage?.isApiErrorMessage) {
         void executeStopFailureHooks(lastMessage, toolUseContext)
-        return { reason: 'completed' }
+        // A media rejection that already burned its one strip-retry lands here
+        // (nothing left to withhold) — keep the reason accurate instead of
+        // reporting a clean completion for a failed turn.
+        const mediaExhausted =
+          lastMessage.type === 'assistant' &&
+          isMediaSizeErrorMessage(lastMessage)
+        return { reason: mediaExhausted ? 'image_error' : 'completed' }
       }
 
       const stopHookResult = yield* handleStopHooks(

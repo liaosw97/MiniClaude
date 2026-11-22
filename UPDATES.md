@@ -1,5 +1,28 @@
 # UPDATES
 
+## 2026-11-23 — 媒体超限恢复（strip-retry）
+
+背景：计划文档 §6.1 缺口 1/4——图片/PDF/多图被拒时本轮直接终止。扣留判定依赖 `reactiveCompact?.isWithheldMediaSizeError`，而该模块是 ant-only 能力，在外部构建里恒为 `null`，判定恒 `false`。
+
+关键决定：**不复活 `reactiveCompact`**。它的门控是 `feature('REACTIVE_COMPACT')`，打开会连带改变 PTL 扣留与 auto-compact 的预判分支（`query.ts` 里 `!(isReactiveCompactEnabled() && isAutoCompactEnabled())`）。媒体恢复不依赖任何缓存/摘要语义，因此落成独立模块。
+
+| 提交 | 内容 |
+| --- | --- |
+| 本次 | `src/query/mediaRecovery.ts`：`tryStripMediaForOverflow`（一次 strip-retry，拒绝原因 `already_attempted` / `aborted` / `media_unstrippable`）+ `countMediaBlocks`（与 `stripImagesFromMessages` 同作用域：user 消息 + `tool_result.content` 嵌套） |
+| 本次 | `src/query.ts`：扣留判定改用 `isMediaSizeErrorMessage`；门控改为 `countMediaBlocks(messagesForQuery) > 0`（不再读 stub）；剥离成功后 `transition.reason = 'media_strip_retry'` 并提示移除块数；剥离无效则原样浮出错误；媒体重试耗尽后返回 `image_error` 而非 `completed` |
+| 本次 | `src/query/transitions.ts`：`Continue` 新增 `media_strip_retry` |
+| 本次 | `tests/query/mediaRecovery.test.ts`：剥离成功 / 无媒体 / 剥离无效 / 已尝试 / 已取消 + 计数作用域 + 「剥离后计数归零 ⇒ 不再扣留」防螺旋不变式 |
+
+防螺旋机制：不引入新的 attempt 计数器——「媒体计数在剥离前后是否下降」同时决定扣留与重试；剥离成功后计数归零，重试轮不再扣留，重复拒绝自然浮出。`transition.reason === 'media_strip_retry'` 作为第二道保险。
+
+验证：`bun run typecheck` 0 错误；`bun run vitest run` 223 文件 / 2130 用例通过（3 skipped）；`bun run build` 成功（验证未破坏 `feature()` 宏约束）。
+
+已知限制：
+
+1. 判定复用 Anthropic 措辞（`image exceeds maximum` / `many-image` / `maximum of N PDF pages`），OpenAI 兼容网关措辞未覆盖——需计划文档 §6.2 的真实超限样本扩充词表。
+2. 只有单元级验证，没有驱动真实 queryLoop 的 413 mock 端到端用例。
+3. 只做媒体剥离，token 层 strip-retry 未做。
+
 ## 2026-11-21 — 缓存前缀血缘修复 / trace 写入修复与 E0↔E1 对齐 / provider 价格表
 
 三条独立但共用同一条链路的改动，都先取证再改代码。

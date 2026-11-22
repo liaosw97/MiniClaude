@@ -1,13 +1,14 @@
 # OpenAI 兼容路线的前缀缓存优化 + 原生缺陷修补方案
 
-> 日期：2026-11-01（最近修订：2026-11-21）
-> 当前阶段：P0 请求摘要、会话级前缀比较、usage 观测、离线分析器已实现并有回归用例；账单核对与缓存因果验证尚未完成。P1/P2/P3 须另行评审
+> 日期：2026-11-01（最近修订：2026-11-23）
+> 当前阶段：P0 请求摘要、会话级前缀比较、usage 观测、离线分析器已实现并有回归用例；媒体超限 strip-retry 已单独落地（§6.1）。账单核对与缓存因果验证尚未完成。P1/P2/P3 须另行评审
 > 范围：OpenAI-compatible adapter 观测、离线日志分析、缓存实验记录及相关测试
 
 **修订记录**
 
 | 日期 | 变更 |
 |---|---|
+| 2026-11-23 | 媒体超限恢复落地：新增 `src/query/mediaRecovery.ts`（strip-retry，不依赖 ant-only `REACTIVE_COMPACT` 门控），§6.1 缺口 1/4 关闭 |
 | 2026-11-21 | 落地 `adapterConfig.pricing`（每百万 token、provider/per-model 两级）并接入 cost-tracker，成本显示币种跟随配置；§7.1 从“未实现字段”改为实际 schema |
 | 2026-11-21 | 新增 E1 对齐器（`align-cache-obs-trace`）与 `trace repair`；实测 164/164 请求 hash 与 usage 双侧一致，2026-11-10 trace 的 turn=38/39 配对缺口定位为写入交错并修复 |
 | 2026-11-21 | 恢复会话级前缀比较（按会话+agent 血缘隔离，见 §4.2/§4.3）；重写 §6.1（413 已有 `tryCompactForOverflow` 兜底，原“任何 413 直接终止”判断作废）；删除已过期的 `tsc` 1953 错误约束与已修复的 `reasoningEffortMap` 风险；附录 B 行号改为符号锚点并新增文档锚点测试 |
@@ -115,7 +116,7 @@ OpenAI-compatible 客户端不会发送 Anthropic `cache_control` / `defer_loadi
 |---|---|---|
 | 缓存行为与计费 | 目标网关待实测 | 需查阅其实现与服务端口径 |
 | 压缩对缓存/成本的影响 | 待实测 | 不在本方案范围内评估 |
-| 413 自救 | 当前 `reactiveCompact` 为 stub；本阶段不修 | 文档所述能力，未在本阶段核实 |
+| 413 自救 | PTL 已有 `tryCompactForOverflow` 兜底；媒体超限已单独实现 strip-retry（§6.1）| 文档所述能力，未在本阶段核实 |
 
 ---
 
@@ -426,7 +427,7 @@ bun run build --feature=PROMPT_CACHE_BREAK_DETECTION
 
 ### 6.1 `reactiveCompact`：现状、增量价值与剩余缺口
 
-**现状（2026-11-21 核实）**：`reactiveCompact` 在外部构建中恒为 `null`，但 413 **不会**直接终止本轮——`src/query.ts` 已接入 `tryCompactForOverflow`（`src/query/overflowRecovery.ts`）做一次溢出压缩，只有压缩后没有 token 进展才放弃（测试：`tests/query/contextOverflowRecovery.test.ts`）。
+**现状（2026-11-23 核实）**：`reactiveCompact` 在外部构建中恒为 `null`，但 413 **不会**直接终止本轮——`src/query.ts` 已接入 `tryCompactForOverflow`（`src/query/overflowRecovery.ts`）做一次溢出压缩，只有压缩后没有 token 进展才放弃（测试：`tests/query/contextOverflowRecovery.test.ts`）。媒体超限（图片/PDF/多图）也已不再走这个 stub：判定与重试改由 `src/query/mediaRecovery.ts` 提供，见下表第 1/4 行的落地说明。
 
 ```ts
 // src/query.ts#tryCompactForOverflow 调用点（节选）
@@ -440,10 +441,10 @@ if (compacted === undefined && isWithheld413 && !hasAttemptedReactiveCompact) {
 
 | # | 缺口 | 现状 | 影响 |
 |---|---|---|---|
-| 1 | **媒体超限无恢复** | `isWithheldMedia` 依赖 `reactiveCompact?.isWithheldMediaSizeError`，stub 恒 `false` | 图片/PDF/多图 413 直接结束本轮 |
+| 1 | **媒体超限无恢复** | ✅ 已修复（2026-11-23）：扣留判定改用 `src/services/api/errors.ts#isMediaSizeErrorMessage`，恢复走 `src/query/mediaRecovery.ts#tryStripMediaForOverflow` | 图片/PDF/多图 413 可剥离后重试一次 |
 | 2 | PTL 判定依赖 stub | `reactiveCompact?.isWithheldPromptTooLong` 恒 `false`（`claude.ts` 侧另有 `isPromptTooLongMessage`）| 网关用非标准错误体时识别不到 |
 | 3 | 恢复不保热前缀 | overflow 压缩未携带 `cacheSafeParams` | 压缩后整段前缀作废（对 E2/E3 的影响待实测）|
-| 4 | 无 strip-retry 层级 | 只有“压缩一次” | 超大媒体无法靠压缩解决 |
+| 4 | 无 strip-retry 层级 | ✅ 媒体部分已补（2026-11-23，见 `src/query/mediaRecovery.ts#tryStripMediaForOverflow`）；token 层面的 strip-retry 仍未做 | 超大媒体不再必然终止本轮 |
 
 **契约表**（从调用点反推，含此前遗漏的导出）：
 
@@ -453,7 +454,7 @@ if (compacted === undefined && isWithheld413 && !hasAttemptedReactiveCompact) {
 | `isReactiveOnlyMode()` | `src/commands/compact/compact.ts#isReactiveOnlyMode` | `boolean` |
 | `tryReactiveCompact(params)` | `src/query.ts#tryReactiveCompact` | `Promise<CompactionResult \| undefined>`（**不是** `Message[] \| null`：调用点判 `=== undefined`，再交给 `buildPostCompactMessages`）|
 | `isWithheldPromptTooLong(msg)` | `src/query.ts#isWithheldPromptTooLong`（2 处）| `boolean` |
-| `isWithheldMediaSizeError(msg)` | `src/query.ts#isWithheldMediaSizeError`（2 处）| `boolean` |
+| `isWithheldMediaSizeError(msg)` | ~~`src/query.ts` 调用点~~ 已不再调用 stub；媒体判定与重试改走 `src/services/api/errors.ts#isMediaSizeErrorMessage` + `src/query/mediaRecovery.ts#tryStripMediaForOverflow` | — |
 | `reactiveCompactOnPromptTooLong(messages, cacheSafeParams, options)` | `src/commands/compact/compact.ts#reactiveCompactOnPromptTooLong` | `Promise<ReactiveCompactOutcome>`（`{ ok, reason }`）|
 | `runReactiveCompact(messages)` | 仅测试/内部 | `Promise<T>`，透传输入 |
 
@@ -466,7 +467,7 @@ if (compacted === undefined && isWithheld413 && !hasAttemptedReactiveCompact) {
 3. `hasAttemptedReactiveCompact` 防螺旋（`src/query.ts#hasAttemptedReactiveCompact` 注释已说明：413 → hook 阻塞 → 重试 → 413 的死循环）。
 4. 恢复成功后设置 `transition.reason = 'reactive_compact_retry'`，与既有状态机一致。
 5. `taskBudget` 的 carryover（`src/query.ts#taskBudgetRemaining`）需保留。
-6. **优先补的是媒体剥离**（缺口 1/4）：它不依赖缓存语义，收益确定；纯 PTL 已有 overflow 兜底，优先级次之。
+6. **优先补的是媒体剥离**（缺口 1/4）：它不依赖缓存语义，收益确定；纯 PTL 已有 overflow 兜底，优先级次之。**已实现（2026-11-23）**：没有复活 `reactiveCompact`——那会把 PTL/auto-compact 门控一起打开；改为独立模块 `src/query/mediaRecovery.ts`，防螺旋靠“媒体计数在剥离前后是否下降”，不引入新的 attempt 计数器。
 
 ### 6.2 provider-aware 错误识别（本链路独有）
 
@@ -497,6 +498,8 @@ export function classifyProviderError(statusCode: number, body: unknown): Provid
 - 构造确定性的超限响应（mock 413 或经目标模型 tokenizer 验证的输入）→ 验证 `reactive_compact_retry` 状态转移与恢复行为；同时覆盖摘要失败、压缩后仍超限及重试耗尽
 - **已有基线不得回退**：`tests/query/contextOverflowRecovery.test.ts`（无 token 进展时不接受压缩结果）必须继续绿
 - 媒体超限（图片/PDF/多图 413）至少有一次可恢复路径，且压缩后仍超限时能干净地带着错误结束本轮
+  - ✅ 单元级已覆盖（`tests/query/mediaRecovery.test.ts`：剥离成功 / 无媒体 / 剥离无效 / 已尝试过 / 已取消）；端到端 queryLoop 用例仍缺
+  - ⚠️ 已知限制：判定复用 Anthropic 措辞（`image exceeds` / `many-image` / `maximum of N PDF pages`）；OpenAI 网关措辞需 §6.2 的 fixture 到位后再扩
 - 未达阈值时，wire 中的工具结果**逐字节保持原样**（快照对比）
 - 用真实网关超长响应样本，`isWithheldPromptTooLong` 返回 `true`
 
@@ -618,6 +621,7 @@ P0 观测器、adapter 接线、分析器和定向测试已实现。后续缓存
 
 
 - `src/services/api/cacheObservation.ts`：请求对象哈希、按会话/agent 血缘的逐条前缀比较、usage 字段摘要；不保存请求正文。
+- `src/query/mediaRecovery.ts` + `src/query.ts` 接线：媒体超限 strip-retry（扣留 → 剥离 image/document → 重试一次 → 仍失败则带错误结束）；不触碰 `REACTIVE_COMPACT` 门控。测试 `tests/query/mediaRecovery.test.ts`。
 - `src/services/api/protocol/openai-adapter.ts`：在流式与非流式路径的 SDK 调用前观测 adapter 请求对象，并在 usage 解析处记录字段来源；E1 wire body 由 trace 提供。
 - `tests/services/api/cacheObservation.test.ts`（前缀语义 + 血缘隔离 + 脱敏）、`tests/analyze-cache-obs.test.ts`（含旧日志兼容）、`tests/services/compact/reactiveCompact.contract.test.ts`（stub 契约）、`tests/helpers/features.test.ts`（`withFeatures`）、`tests/docs/plan-anchors.test.ts`（文档锚点）。
 - 脱敏 debug 摘要（§4.9）：`api: cache-obs request|usage` 行，包含 requestId / 血缘哈希 / comparisonStatus / usage 计数，不含原始请求正文。
@@ -699,7 +703,7 @@ export async function withFeatures<T>(names: readonly string[], fn: () => T | Pr
 
 | 层次 | 内容 | 结论 |
 |---|---|---|
-| **A 直接补** | `reactiveCompact` 的**媒体剥离**（缺口 1/4）+ provider 错误分类 | ✅ 收益确定，不依赖缓存语义；纯 PTL 已有 `tryCompactForOverflow` 兜底，优先级次之 |
+| **A 直接补** | `reactiveCompact` 的**媒体剥离**（缺口 1/4）+ provider 错误分类 | ✅ 媒体剥离已完成（2026-11-23，实现落在 `src/query/mediaRecovery.ts`，未改 `reactiveCompact`）；provider 错误分类仍等真实超限样本 |
 | **B 需先解 gate** | `HISTORY_SNIP`（新建 SnipTool + 加入 `fullExperimentalFeatures` + 处理 `[id:]` 标签打穿 VCR 夹具）| ⚠️ 中，400–700 行 |
 | **C 放弃** | `context collapse`、`cached microcompact` | ❌ 性价比最低 / 需服务端 cache_edits 支持 |
 
@@ -740,6 +744,10 @@ export async function withFeatures<T>(names: readonly string[], fn: () => T | Pr
 | cached MC 配置（硬编码关）| `src/services/compact/cachedMCConfig.ts#getCachedMCConfig` |
 | 摘要 prompt 与 cache-safe fork | `src/services/compact/prompt.ts#getCompactPrompt` |
 | 413 溢出兜底（已存在）| `src/query.ts#tryCompactForOverflow`、`src/query/overflowRecovery.ts#tryCompactForOverflow` |
+| 媒体 strip-retry | `src/query/mediaRecovery.ts#tryStripMediaForOverflow`、`src/query/mediaRecovery.ts#countMediaBlocks` |
+| 媒体超限判定（消息级）| `src/services/api/errors.ts#isMediaSizeErrorMessage` |
+| 媒体剥离实现 | `src/services/compact/compact.ts#stripImagesFromMessages` |
+| 媒体重试状态转移 | `src/query/transitions.ts#Continue` |
 | reactive compact 接入点 | `src/query.ts#reactiveCompact`、`src/query.ts#reactive_compact_retry` |
 | reactiveCompact stub 契约 | `src/services/compact/reactiveCompact.ts#tryReactiveCompact` |
 
@@ -766,7 +774,8 @@ export async function withFeatures<T>(names: readonly string[], fn: () => T | Pr
 当前未完成事项（E1 对齐已完成，见 §4.9.2）：
 
 1. **E3 证据**：取得逐请求账单或网关侧缓存/路由日志。这是 A1 闭环的唯一缺口。
-2. **跨进程/跨会话比较**：当前血缘键只在进程内，重启后无基线；如需历史回放，用 trace 的会话目录重建序列。
-3. **非流式路径实测**：现有真实样本全部为 `stream=true`，对齐器已支持非流式记录但缺样本。
+2. **媒体恢复的端到端用例**：现有验证只到单元级（`tests/query/mediaRecovery.test.ts`）；驱动真实 queryLoop 的 413 mock 用例未写，属已知覆盖缺口。
+3. **跨进程/跨会话比较**：当前血缘键只在进程内，重启后无基线；如需历史回放，用 trace 的会话目录重建序列。
+4. **非流式路径实测**：现有真实样本全部为 `stream=true`，对齐器已支持非流式记录但缺样本。
 
 缺少 E3 时，不追加真实长请求，也不启动前缀改写、压缩或成本自动决策。
