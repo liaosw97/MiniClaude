@@ -633,6 +633,19 @@ OpenAI 路径 adapter 原先不参与成本计算（`getModelCosts` 对非 Anthr
   ```
 
   核对方式：把 `statusLine` 的累计成本与 `bun run billing:gateway` 同时段 `quota/500000` 对比，量级应一致（残余差异来自取整与档位切换）。
+- **已对账（2026-11-23，E2 ↔ E3）**：用本仓库的 print 模式跑真实请求，取 `--output-format json` 的 `total_cost_usd` 与同一请求的网关账单对比：
+
+  | 场景 | 应用自报 | 网关账单 | 偏差 |
+  |---|---|---|---|
+  | 全未命中（36,505 miss / out 2）| $0.00912825 | `quota 4564` = $0.009128 | 0.003% |
+  | 高命中（2,969 miss + 33,536 hit / out 46）| $0.00095593 | `quota 478` = $0.000956 | 0.007% |
+
+  差异量级正是 `quota` 取整（1 quota = $0.000002），因此**客户端成本估算与账单同口径**；命中那一次相比全未命中省下 **89.6%**，与 1:50 的价格比一致。复现：
+
+  ```bash
+  bun run ./src/entrypoints/cli.tsx -p "reply with the single word: ok" --output-format json
+  bun run billing:gateway --page-size 5   # 找 prompt 位数匹配的那条，quota/500000
+  ```
 - **对外契约**：`statusLine` JSON 的 `cost.total_cost_usd` 数值口径 = 配置币种，另附 `total_cost_currency`（缺省 `USD`）；设置页与 `/cost` 输出的符号跟随币种。
 
 ### 7.2 压缩决策：先离线评估，不按简化公式自动触发
@@ -685,7 +698,7 @@ P0 是闸门。若判出网关问题，按以下分支处理：
 | **A2** | adapter 请求对象与 usage 观测覆盖流式/非流式路径，不改变请求；E0 可与 E1 wire body 自动对齐 | 定向单测 + `align-cache-obs-trace` 实测 164/164 hash 与 usage 全部一致（仅流式样本） | ✅ 完成（E1 对齐）；非流式样本仍未实测 |
 | **A3** | 未经批准的原始请求正文不会由观测器保留或落盘 | 观测器测试与实现检查 | ✅ 观测器只保留脱敏摘要；opt-in trace 含完整 prompt，须按敏感数据处理 |
 | **A4** | 文档引用的代码锚点不漂移 | `tests/docs/plan-anchors.test.ts` 逐个校验 `路径#符号` | ✅ 新增 |
-| **A5** | provider 价格表可配置并进入成本计算（含 per-model 覆盖、非法配置告警、币种显示） | `registry-pricing` / `modelCost.pricing` 单测；anthropic 路径行为不变 | ✅ 完成（成本仍是估算，不等于账单） |
+| **A5** | provider 价格表可配置并进入成本计算（含 per-model 覆盖、非法配置告警、币种显示） | `registry-pricing` / `modelCost.pricing` 单测；anthropic 路径行为不变；**2026-11-23 与网关逐请求账单对账两例**（全 miss / 高 hit，偏差 ≤0.007% = quota 取整） | ✅ 完成（不再是纯估算，已与账单同口径） |
 | P1+ | 前缀优化、超限恢复和成本决策另行定范围及验收 | — | 未启动 |
 
 ---
