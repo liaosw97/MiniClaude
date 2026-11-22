@@ -1,5 +1,38 @@
 # UPDATES
 
+## 2026-11-23 — A1 / E3 闭环：网关逐请求账单
+
+背景：计划文档 A1「真实网关 usage 字段及计费口径得到验证」卡了很久，因为它要求在**网关侧**拿到逐请求账单或路由日志。之前只能拿客户端 usage 推算（E2），`credit` 字段单位未知，据此推的「hit/miss ≈ 1:30」与费率表 1:50 矛盾。
+
+实测发现目标网关（one-api/new-api 系）挂了几个只读接口：
+
+| 端点 | 内容 |
+| --- | --- |
+| `GET /api/log/token?p=0&page_size=N` | **逐请求账单**：`quota`、`raw_cost`、`cache_tokens`、`input_price`/`cache_price`/`completion_price`、`matched_tier` |
+| `GET /api/usage/token` | 令牌累计 quota 用量 |
+| `GET /v1/dashboard/billing/usage` | 区间金额（分） |
+
+新增 `scripts/gateway-billing.ts` + `bun run billing:gateway`：抓取 → 脱敏（去 username/token_name/ip/user_id/精确时间与首字延迟）→ **用日志自带字段反推公式并逐条复核** → 可选 `--save` 落盘 fixture。
+
+100 条真实记录的结果：
+
+| 项 | 结论 |
+| --- | --- |
+| `raw_cost = (prompt−cache)×input + cache×cache + completion×completion` | 逐条复算，最大相对误差 **2e-14%**（公式成立） |
+| `quota = round(raw_cost × 倍率)` | 倍率中位 **0.125**（offpeak 档 + 渠道分组叠加；文档里没有这层，只能反推），取整偏差 ≤ 1 |
+| 换算 | **500000 quota = $1**（与另两个端点互校） |
+| 有效单价 | 未命中 **$0.25/M**、命中 **$0.005/M**、输出 **$1/M** → **命中:未命中 = 1:50** |
+| 流量结构 | 命中占输入 token 74.7%，但 **miss 仍占总成本 87.6%** |
+
+顺带把 `credit` 钉死：同一条请求双侧对照（客户端 `usage.credit` ↔ 账单 `#3774419`），`credit 0.12` ↔ `raw_cost 3676` ↔ `quota 460` ↔ **$0.00092**，即 `credit ≈ raw_cost/30400 ≈ quota/3800 ≈ $0.0077`。三个独立样本比值一致（±0.5%），说明它线性但**不是货币**（响应里另有 `usage.quota.percent`，疑与订阅额度挂钩）。因此早先由 `credit` 推出的「1:30」作废，真实计费比值以账单为准 = **1:50**。
+
+两个可执行结论：
+
+1. `adapterConfig.pricing` 应按账单填 `inputMissPerMillion: 0.25` / `inputHitPerMillion: 0.005` / `outputPerMillion: 1` / `currency: "USD"`——文档 §7.1 示例里的 `currency: "CNY"` 会让显示金额高估一个汇率倍数（**该 provider 当前没有配 pricing，所以成本显示恒为 0**）。
+2. 命中率再高也压不动 miss 那一截（74.7% 命中仍对应 87.6% 成本），这给 P1 前缀优化定了量化目标。
+
+回归：`tests/gateway-billing.test.ts` 直读 fixture，锁住公式零误差、倍率区间、1:50 比值、有效单价、字段不全时返回 `undefined`（不拿估算值冒充账单）、脱敏不残留标识字段。
+
 ## 2026-11-23 — provider 错误样本探针
 
 背景：计划文档 §6.2 要写 `error-classify.ts`，但本链路独有的事实——目标网关对「上下文超长 / 媒体超限」的真实措辞——未知。文档约束：不许照抄 Anthropic / OpenAI 措辞去猜。

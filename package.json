@@ -36,7 +36,8 @@
     "align-cache-obs-trace": "bun run ./scripts/align-cache-obs-trace.ts",
     "pack:offline": "bun run ./scripts/pack-offline.ts",
     "pack:offline:all": "bun run ./scripts/pack-offline.ts --all",
-    "probe:provider-errors": "bun run scripts/probe-provider-errors.ts"
+    "probe:provider-errors": "bun run scripts/probe-provider-errors.ts",
+    "billing:gateway": "bun run scripts/gateway-billing.ts"
   },
   "dependencies": {
     "@alcalzone/ansi-tokenize": "^0.3.0",

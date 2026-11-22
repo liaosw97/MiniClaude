@@ -1,13 +1,14 @@
 # OpenAI 兼容路线的前缀缓存优化 + 原生缺陷修补方案
 
 > 日期：2026-11-01（最近修订：2026-11-23）
-> 当前阶段：P0 请求摘要、会话级前缀比较、usage 观测、离线分析器已实现并有回归用例；媒体超限 strip-retry 已单独落地（§6.1）。账单核对与缓存因果验证尚未完成。P1/P2/P3 须另行评审
+> 当前阶段：P0 请求摘要、会话级前缀比较、usage 观测、离线分析器已实现并有回归用例；媒体超限 strip-retry 已单独落地（§6.1）；**账单核对（A1/E3）已闭环**（2026-11-23）。剩缓存命中规则本身（网关侧缓存/路由日志）未验证。P1/P2/P3 须另行评审
 > 范围：OpenAI-compatible adapter 观测、离线日志分析、缓存实验记录及相关测试
 
 **修订记录**
 
 | 日期 | 变更 |
 |---|---|
+| 2026-11-23 | **A1 闭环（E3）**：网关 `GET /api/log/token` 提供逐请求账单（`quota`/`raw_cost`/`cache_tokens`/价格字段）。100 条样本公式复算零误差，命中:未命中 = **1:50**，500000 quota = $1，offpeak 倍率 0.125；新增 `bun run billing:gateway` 与 fixture 回归。同时更正 `credit`：它不是货币（≈ raw_cost/30400 ≈ $0.0077），早先「1:30」推断作废，且费率数字的币种是 USD 不是 ¥ |
 | 2026-11-23 | `context_length_x2` 实测：2.0M 估算 token 被拒（`400` + 「exceeds the model limit」/「超过了模型上限」）。该句式原本不在归一化表内 → **真实超长不触发压缩**；已补匹配器，§6.4 PTL 正向样本闭环。窗口边界收敛为 896k 接受 / 2.0M 拒绝 |
 | 2026-11-23 | 图片梯度实测（1/2/10/50/150 张）：1 张即 `400`，各档文案逐字相同 ⇒ 模型**能力**不接受媒体，不是尺寸/数量超限。§6.2 据此定下「图片拒绝不得归入 `media_size`」并把结论写进 fixture 驱动回归 |
 | 2026-11-23 | 分类器落地：新增 `src/services/api/protocol/error-classify.ts`（只认机器可读 `code` + 已确认文案）；`isMediaSizeError` 改为委托它；shim 现在把上游 `code` 保留进 Anthropic 错误信封，修掉 `403 model_not_allowed` 被当成凭据问题引导 `/login` 的错向 |
@@ -73,7 +74,7 @@ OpenAI-compatible 只描述请求协议，不保证缓存粒度、缓存 TTL、�
 
 ### 执行建议
 
-P0 的 adapter 请求对象观测、会话级前缀比较、usage 记录和离线分析器已实现。后续只在获得可核查的账单/网关证据（E3）后继续；不以重复长请求堆样本。P1/P2/P3 不承诺收益，须另行评审。
+P0 的 adapter 请求对象观测、会话级前缀比较、usage 记录、离线分析器和账单核对（A1）已完成。命中计费口径由网关逐请求账单确认（命中 : 未命中 = 1 : 50，见 §4.10）；但**命中判定发生在哪一层、TTL 与跨实例行为仍无网关侧证据**，因此不以重复长请求堆样本，也不据此启动前缀改写或压缩决策。P1/P2/P3 不承诺收益，须另行评审。
 
 ---
 
@@ -389,7 +390,15 @@ trace 文件在 turn 38/39 附近存在 request/response 配对缺口，并有 2
 - 最新已存一轮 `docs/cache/my-pricing.json`：7 个 case 均 HTTP 200；`same-request-2` 与 `append-only` 各报告 27,392 hit，`prefix-late-change` 报告 0 hit。该结果与旧三轮末段修改时的高 hit 不同；它是单轮观测，不能单凭此推断缓存根因或普遍规则。
 - 离线人民币重算 `docs/cache/本轮人民币离线重算.json` 使用用户确认的谷时费率；其中 `same-request-1` 到 `same-request-2` 的估算差异反映费率假设与 usage 变化，不构成账单证明。缓存写入价格仍未知。此前账单列表与详情曾有 ¥0.000001 差异，原因未确认。
 - 早期 a1–a8 记录显示同一网关短实验的重复请求字段数值未变化；b1–b6 记录没有可用的缓存 hit/miss 字段。它们不能替代后续长前缀控制变量结果，也不作为费用证据。
-- **`credit` 与 token 的线性关系（2026-11-23 探针采集，E2）**：同一个 `deepseek-v4.1-flash` 上三个独立样本—— 27,599 全 miss → `credit` 0.91（32.97 credit/1M）、896,037 全 miss → 29.44（32.86 credit/1M，与上一点相差 0.35%）、27,392 高 hit → 0.03（1.10 credit/1M）。结论：`credit` 是按 token 线性计量的量，hit/miss 比值 ≈ **1:30**。这与 §4.10 引用的用户费率表（¥0.005 : ¥0.25 = **1:50**）不一致，需向网关确认 `credit` 转人民币的系数与命中计价口径。仍属 E2：只知道“线性关系”，不知道单位与账单口径。
+- **E3 已取得（2026-11-23）：网关逐请求账单**。`GET /api/log/token`（one-api/new-api 系）返回逐请求 `quota` / `raw_cost` / `cache_tokens` / `input_price` / `cache_price` / `completion_price` / `matched_tier`，抓取与复核见 `bun run billing:gateway`（`scripts/gateway-billing.ts`），样本在 `tests/fixtures/gateway-billing/`，回归在 `tests/gateway-billing.test.ts`。
+  - 公式在 100 条真实记录上逐条复算，`raw_cost` 最大相对误差 **2e-14%**：
+    `raw_cost = (prompt − cache) × input_price + cache × cache_price + completion × completion_price`
+  - `quota = round(raw_cost × 倍率)`，实测倍率中位 **0.125**（offpeak 档与渠道分组叠加；文档里没有，只能从数据反推），取整偏差 ≤ 1 quota。
+  - `500000 quota = $1`（与 `/api/usage/token` 累计用量、`/v1/dashboard/billing/usage` 区间金额互校）。
+  - **有效单价：未命中 $0.25/M、命中 $0.005/M、输出 $1/M → 命中 : 未命中 = 1 : 50**，与本文引用的费率数字一致，但**币种是 USD**（早先记作 ¥ 属标注错误）。
+  - 同一批样本（100 条）：命中占输入 token 74.7%，但 **miss 仍占总成本 87.6%**——命中率再高也压不动 miss 那一截，这是 P1 的量化前提。
+- **`credit` 不是货币（更正前一条推断）**。同一条请求双侧对照（客户端 `usage.credit` ↔ 账单 `#3774419`）：`credit 0.12` ↔ `raw_cost 3676` ↔ `quota 460` ↔ **$0.00092**，即 `credit ≈ raw_cost / 30400 ≈ quota / 3800 ≈ $0.0077`。三组独立样本（0.12 / 0.91 / 29.44）比值一致（±0.5%），说明它线性但**单位未知**（响应里另有 `usage.quota.percent`，疑与订阅额度挂钩）。由此：早先由 `credit` 推出的「hit/miss ≈ 1:30」**作废**——那是把账务积分当成了钱；真实计费比值以账单为准，即 **1:50**。
+- **可执行结论**：`adapterConfig.pricing` 应按账单填 `inputMissPerMillion: 0.25`、`inputHitPerMillion: 0.005`、`outputPerMillion: 1`、`currency: "USD"`；§7.1 示例里的 `currency: "CNY"` 会让显示金额高估一个汇率倍数。
 
 **结论与边界**：现有多轮数据支持“目标网关曾报告与请求前缀变化相关的缓存 usage 模式”，但末段修改结果并非跨轮稳定；不能据此确定网关内部缓存 key、路由、TTL 或因果规则。`credit` 与 hit/miss 的相关性不等于金额定义或账单对账；费率复算也不等于真实成本确认。要确认计费收益，必须逐请求核对网关费用明细；要解释单轮差异，需对应 Request ID 的网关路由/缓存日志。当前不再重复发送长请求；没有账单或服务端日志时，不继续推测。P1/P2/P3 仍保持未启动。
 
@@ -612,6 +621,15 @@ OpenAI 路径 adapter 原先不参与成本计算（`getModelCosts` 对非 Anthr
 - **校验失败即丢弃并告警**：缺少必填项、负数、非数字 → 整块 `pricing` 被忽略并 `console.warn`；未知键/非法 `currency` 只丢该键。避免"配置写错 → 静默按 0 计价"。
 - **计价口径**：OpenAI 路径的 unified usage 已把 `prompt_tokens` 拆成 miss（`inputTokens`）+ hit（`cacheReadTokens`）+ creation，因此 `calculateUSDCost` 直接用：`miss×inputMiss + hit×inputHit + creation×cacheWrite + output×output`。流式（`message_delta`）与非流式（fallback）两条路径都会记账。
 - **仍是估算**：这是客户端按配置费率算的**估算值（E2 级）**，不是网关账单（E3）。数值正确性依赖费率与 usage 口径都经过核对。
+- **2026-11-23 费率已由 E3 核对（§4.10）**：目标网关的实际有效价为 `inputMiss 0.25`、`inputHit 0.005`、`output 1.0`，**单位为 USD**；上面示例把它标成 `CNY` 会让显示金额高估一个汇率倍数。按账单应写：
+
+  ```json
+  "adapterConfig": {
+    "pricing": { "currency": "USD", "inputMissPerMillion": 0.25, "inputHitPerMillion": 0.005, "outputPerMillion": 1.0 }
+  }
+  ```
+
+  核对方式：把 `statusLine` 的累计成本与 `bun run billing:gateway` 同时段 `quota/500000` 对比，量级应一致（残余差异来自取整与档位切换）。
 - **对外契约**：`statusLine` JSON 的 `cost.total_cost_usd` 数值口径 = 配置币种，另附 `total_cost_currency`（缺省 `USD`）；设置页与 `/cost` 输出的符号跟随币种。
 
 ### 7.2 压缩决策：先离线评估，不按简化公式自动触发
@@ -660,7 +678,7 @@ P0 是闸门。若判出网关问题，按以下分支处理：
 | # | 断言 | 手段 | 阶段 |
 |---|---|---|---|
 | **A0** | 会话级前缀比较可用，且区分 append-only / 断裂 / 重建 | 单测：追加、就地改写、条数变少、并发 agent 血缘隔离、截断告警 | ✅ 完成（2026-11-21）|
-| **A1** | 真实网关 usage 字段及计费口径得到验证；证据不足时标为未确认 | 历史真实流式记录显示 hit/miss 字段与 `prompt=hit+miss`；没有逐请求账单或路由日志 | **未闭环**：只确认 provider 上报字段（E2）|
+| **A1** | 真实网关 usage 字段及计费口径得到验证；证据不足时标为未确认 | **E3 已取得**：`GET /api/log/token` 逐请求账单（`quota`/`raw_cost`/`cache_tokens`/价格字段），100 条公式复算零误差；命中:未命中 = 1:50，500000 quota = $1，offpeak 倍率 0.125 —— 工具 `bun run billing:gateway`，回归 `tests/gateway-billing.test.ts` | ✅ 完成（2026-11-23）|
 | **A2** | adapter 请求对象与 usage 观测覆盖流式/非流式路径，不改变请求；E0 可与 E1 wire body 自动对齐 | 定向单测 + `align-cache-obs-trace` 实测 164/164 hash 与 usage 全部一致（仅流式样本） | ✅ 完成（E1 对齐）；非流式样本仍未实测 |
 | **A3** | 未经批准的原始请求正文不会由观测器保留或落盘 | 观测器测试与实现检查 | ✅ 观测器只保留脱敏摘要；opt-in trace 含完整 prompt，须按敏感数据处理 |
 | **A4** | 文档引用的代码锚点不漂移 | `tests/docs/plan-anchors.test.ts` 逐个校验 `路径#符号` | ✅ 新增 |
@@ -839,6 +857,7 @@ export async function withFeatures<T>(names: readonly string[], fn: () => T | Pr
 | provider 价格表类型 | `src/services/api/protocol/types.ts#AdapterPricing` |
 | provider 错误语义分类 | `src/services/api/protocol/error-classify.ts#classifyProviderError` |
 | 上游错误码读取 | `src/services/api/errors.ts#getProviderErrorCode` |
+| 网关逐请求账单（E3）| `scripts/gateway-billing.ts#summarizeBills`、`scripts/gateway-billing.ts#decodeBillRecord` |
 | 价格表解析 / per-model 覆盖 | `src/services/api/protocol/openai-adapter.ts#getPricing`、`src/services/api/protocol/registry.ts#narrowPricing` |
 | 价格表 → 成本 | `src/utils/modelCost.ts#pricingToModelCosts`、`src/utils/modelCost.ts#getCostCurrencySymbol` |
 
@@ -846,9 +865,9 @@ export async function withFeatures<T>(names: readonly string[], fn: () => T | Pr
 
 当前未完成事项（E1 对齐已完成，见 §4.9.2）：
 
-1. **E3 证据**：取得逐请求账单或网关侧缓存/路由日志。这是 A1 闭环的唯一缺口。
+1. **~~E3 证据~~（已完成 2026-11-23）**：逐请求账单已从 `GET /api/log/token` 取得并复核，A1 闭环。仍缺的是**网关侧缓存/路由日志**（命中判定发生在哪一层、TTL、跨实例共享），那属于缓存因果而非计费。
 2. **媒体恢复的端到端用例**：现有验证只到单元级（`tests/query/mediaRecovery.test.ts`）；驱动真实 queryLoop 的 413 mock 用例未写，属已知覆盖缺口。
-3. **provider 错误样本采集**：已采集 7 个真实样本（`tests/fixtures/provider-errors/`）并据此实现 `error-classify.ts` 与超长措辞归一化（403 模型权限、图片能力拒绝、真实超长三条边界）；均已 fixture 驱动回归。仅剩网关侧 E3 证据（账单/路由日志）待取得。
+3. **provider 错误样本采集**：已采集 7 个真实样本（`tests/fixtures/provider-errors/`）并据此实现 `error-classify.ts` 与超长措辞归一化（403 模型权限、图片能力拒绝、真实超长三条边界）；均已 fixture 驱动回归。
 4. **跨进程/跨会话比较**：当前血缘键只在进程内，重启后无基线；如需历史回放，用 trace 的会话目录重建序列。
 5. **非流式路径实测**：现有真实样本全部为 `stream=true`，对齐器已支持非流式记录但缺样本；探针全部非流式，跑通后可直接用其 `accepted` 样本对齐。
 
