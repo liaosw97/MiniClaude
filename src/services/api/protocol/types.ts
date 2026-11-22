@@ -25,6 +25,17 @@ export interface Usage { inputTokens: number; outputTokens: number; cacheCreatio
  * 避免"每 token 小数"（0.5e-6）写法。OpenAI 兼容路线用它让 cost-tracker 产出非零成本；
  * Anthropic 路径仍走 `src/utils/modelCost.ts` 的内置 MODEL_COSTS。
  */
+export interface PricingTier {
+  /** 'HH:MM'（24 小时制，含） */
+  from: string
+  /** 'HH:MM'（不含）；`from > to` 视为跨天窗口（如 22:00–06:00） */
+  to: string
+  /** 命中窗口时三项单价同时乘的倍数（必须 > 0） */
+  multiplier: number
+  /** 覆盖顶层 timezone（窗口跨时区时才需要） */
+  timezone?: string
+}
+
 export interface AdapterPricing {
   /** 计价币种（ISO 代码或 CNY/USD 等；仅影响成本显示符号，默认 USD） */
   currency?: string
@@ -36,6 +47,17 @@ export interface AdapterPricing {
   outputPerMillion: number
   /** 缓存写入；缺省 0（无写入费率数据时不虚增成本，需在报告中注明） */
   cacheWritePerMillion?: number
+  /**
+   * 分时段（峰谷）档位：基础价视为窗口外的价格，命中窗口再乘 multiplier。
+   * 实测目标网关：`deepseek-v4.1-flash` 在 `Asia/Shanghai` 的 09:00–12:00 与
+   * 14:00–18:00 为 peak（×2），其余 offpeak（计划文档 §4.10）。
+   */
+  tiers?: PricingTier[]
+  /**
+   * `tiers` 的默认 IANA 时区。**网关的档位按它自己的时区定义**，与本机时区无关；
+   * 跨时段计费时必须显式写，否则按本机时区解释（会算错）。
+   */
+  timezone?: string
 }
 
 export type UnifiedStreamEvent =

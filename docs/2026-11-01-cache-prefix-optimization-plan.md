@@ -8,6 +8,7 @@
 
 | 日期 | 变更 |
 |---|---|
+| 2026-11-23 | 价格表支持分时（峰谷）档位：`pricing.tiers[]` + `pricing.timezone`（IANA），窗口 `[from,to)` 支持跨天，命中则三项单价乘 multiplier；非法档位/时区告警并丢弃。§4.10 的 peak 翻倍不再只能手改 |
 | 2026-11-23 | **A1 闭环（E3）**：网关 `GET /api/log/token` 提供逐请求账单（`quota`/`raw_cost`/`cache_tokens`/价格字段）。100 条样本公式复算零误差，命中:未命中 = **1:50**，500000 quota = $1，offpeak 倍率 0.125；新增 `bun run billing:gateway` 与 fixture 回归。同时更正 `credit`：它不是货币（≈ raw_cost/30400 ≈ $0.0077），早先「1:30」推断作废，且费率数字的币种是 USD 不是 ¥ |
 | 2026-11-23 | `context_length_x2` 实测：2.0M 估算 token 被拒（`400` + 「exceeds the model limit」/「超过了模型上限」）。该句式原本不在归一化表内 → **真实超长不触发压缩**；已补匹配器，§6.4 PTL 正向样本闭环。窗口边界收敛为 896k 接受 / 2.0M 拒绝 |
 | 2026-11-23 | 图片梯度实测（1/2/10/50/150 张）：1 张即 `400`，各档文案逐字相同 ⇒ 模型**能力**不接受媒体，不是尺寸/数量超限。§6.2 据此定下「图片拒绝不得归入 `media_size`」并把结论写进 fixture 驱动回归 |
@@ -399,7 +400,7 @@ trace 文件在 turn 38/39 附近存在 request/response 配对缺口，并有 2
   - 同一批样本（100 条）：命中占输入 token 74.7%，但 **miss 仍占总成本 87.6%**——命中率再高也压不动 miss 那一截，这是 P1 的量化前提。
 - **`credit` 不是货币（更正前一条推断）**。同一条请求双侧对照（客户端 `usage.credit` ↔ 账单 `#3774419`）：`credit 0.12` ↔ `raw_cost 3676` ↔ `quota 460` ↔ **$0.00092**，即 `credit ≈ raw_cost / 30400 ≈ quota / 3800 ≈ $0.0077`。三组独立样本（0.12 / 0.91 / 29.44）比值一致（±0.5%），说明它线性但**单位未知**（响应里另有 `usage.quota.percent`，疑与订阅额度挂钩）。由此：早先由 `credit` 推出的「hit/miss ≈ 1:30」**作废**——那是把账务积分当成了钱；真实计费比值以账单为准，即 **1:50**。
 - **可执行结论**：`adapterConfig.pricing` 应按账单填 `inputMissPerMillion: 0.25`、`inputHitPerMillion: 0.005`、`outputPerMillion: 1`、`currency: "USD"`；§7.1 示例里的 `currency: "CNY"` 会让显示金额高估一个汇率倍数。
-- **峰谷档（客户端价格表存不下）**：`GET /api/pricing` 的 `billing_expr` 显示 `deepseek-v4.1-flash` 按北京时间分档：`09:00–12:00`、`14:00–18:00` 为 `peak`（p×2.0 + c×8.0 + cr×0.04，即 miss **$0.50/M**、hit **$0.01/M**、out **$2/M**），其余时段 `offpeak` 为上述半价。客户端只能存一组数 → 已按 `offpeak` 配置，**白天实际花费是显示值的 2 倍**。
+- **峰谷档（已可由 `pricing.tiers` 表达，2026-11-23）**：`GET /api/pricing` 的 `billing_expr` 显示 `deepseek-v4.1-flash` 按北京时间分档：`09:00–12:00`、`14:00–18:00` 为 `peak`（p×2.0 + c×8.0 + cr×0.04，即 miss **$0.50/M**、hit **$0.01/M**、out **$2/M**），其余时段 `offpeak` 为上述半价。基础价存 `offpeak`，峰时用档位表乘 2（见 §7.1）；未配档位时白天会按半价显示。
 - **`glm-5.3-flash`（同 provider 的 haiku 档）走经典倍率路径，无峰谷**：实测一条 `24 prompt + 4 completion` 的真实记录，`quota = round(24×0.4×0.25 + 4×0.4×3.5×0.25) = round(3.8) = 4` 完全对上（`group_ratio` 同为 0.25）。有效价：miss **$0.20/M**、hit **$0.0575/M**（`cache_ratio` 0.2875）、out **$0.70/M**。
 - **未配价格的两个 provider**：`gpt-6.1-sol`、`claude-sonnet-5-5` 当前上游持续 `502/503`，拿不到任何真实账单记录，分组倍率无法确定（它们的 `enable_groups` 与 deepseek 不同，不能套用 0.125）。因此**不写推导值**，两个 provider 的成本显示仍为 0；`/api/pricing` 里它们的系数已记录（gpt: `p×2 + c×10 + cr×0.1 + cc×2.5`，claude: `model_ratio 1 / completion 5 / cache 0.05`），待有成功请求后一条账单即可标定。
 
@@ -621,6 +622,23 @@ OpenAI 路径 adapter 原先不参与成本计算（`getModelCosts` 对非 Anthr
 - **单位**：每百万 token（与 `docs/cache/*.json` 实验费率同口径，不再写 `0.5e-6` 这类小数值）。
 - **解析顺序**：`models.<id>.pricing` → `adapterConfig.pricing` → 无（成本保持 0，既有 Anthropic 路径不受影响）。模型键与 `modelConfigs` 一致，用**请求模型名**。
 - **字段**：`inputMissPerMillion`、`outputPerMillion` 必填；`inputHitPerMillion` 缺省按 miss 计（保守，不默认命中免费）；`cacheWritePerMillion` 缺省 0（无写入费率数据时不虚增，报告中须注明）；`currency` 仅影响显示符号（USD→`$`、CNY→`¥`、其它显示代码）。
+- **分时（峰谷）档位**（`tiers` / `timezone`，2026-11-23 新增）：基础价视为窗口外价格，命中窗口时三项单价同乘 `multiplier`。窗口是半开区间 `[from, to)`，`from > to` 为跨天；`timezone` 为 IANA 名（**必须写网关的时区，不是本机时区**）；多个窗口重叠时取第一个。实现见 `src/services/api/protocol/pricing-tiers.ts#resolvePricingMultiplier`。
+
+  ```json
+  "pricing": {
+    "currency": "USD",
+    "inputMissPerMillion": 0.25,
+    "inputHitPerMillion": 0.005,
+    "outputPerMillion": 1.0,
+    "timezone": "Asia/Shanghai",
+    "tiers": [
+      { "from": "09:00", "to": "12:00", "multiplier": 2 },
+      { "from": "14:00", "to": "18:00", "multiplier": 2 }
+    ]
+  }
+  ```
+
+  写错即告警并丢弃（非法 `HH:MM`、`from === to` 空窗口、`multiplier <= 0`、非法时区）——绝不静默按错价算。
 - **校验失败即丢弃并告警**：缺少必填项、负数、非数字 → 整块 `pricing` 被忽略并 `console.warn`；未知键/非法 `currency` 只丢该键。避免"配置写错 → 静默按 0 计价"。
 - **计价口径**：OpenAI 路径的 unified usage 已把 `prompt_tokens` 拆成 miss（`inputTokens`）+ hit（`cacheReadTokens`）+ creation，因此 `calculateUSDCost` 直接用：`miss×inputMiss + hit×inputHit + creation×cacheWrite + output×output`。流式（`message_delta`）与非流式（fallback）两条路径都会记账。
 - **仍是估算**：这是客户端按配置费率算的**估算值（E2 级）**，不是网关账单（E3）。数值正确性依赖费率与 usage 口径都经过核对。

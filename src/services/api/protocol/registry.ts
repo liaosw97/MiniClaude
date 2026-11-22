@@ -5,7 +5,8 @@ import type { ProtocolFeature } from './adapter';
 import { AdapterNotFoundError } from './errors';
 import { AnthropicAdapter } from './anthropic-adapter';
 import { OpenAICompatibleAdapter, type OpenAIAdapterConfig } from './openai-adapter';
-import type { AdapterPricing } from './types';
+import type { AdapterPricing, PricingTier } from './types';
+import { isValidTimezone, parseHhMm } from './pricing-tiers';
 import { getInitialSettings } from '../../../utils/settings/settings.js';
 import { resolveProtocolWithSource } from '../../../commands/provider/resolve.js';
 import type { ResolvableProviderType } from '../../../commands/provider/resolve.js';
@@ -490,6 +491,11 @@ function narrowUsageCacheFields(v: unknown): OpenAIAdapterConfig['usageCacheFiel
  * - 可选：currency（1-8 字符）、inputHitPerMillion、cacheWritePerMillion；
  * - 未知键/非数字/负数 → 丢弃该键并告警，不阻断其余字段。
  */
+/**
+ * `pricing.tiers[]` 合法键。未知键只告警不阻断（与 provider 级字段同策略）。
+ */
+const TIER_KEYS = new Set(['from', 'to', 'multiplier', 'timezone'])
+
 function narrowPricing(
     v: unknown,
     providerName: string,
@@ -507,6 +513,8 @@ function narrowPricing(
         'inputHitPerMillion',
         'outputPerMillion',
         'cacheWritePerMillion',
+        'tiers',
+        'timezone',
     ])
     for (const key of Object.keys(raw)) {
         if (!KNOWN.has(key)) {
@@ -554,13 +562,109 @@ function narrowPricing(
         }
     }
 
+    // 分时段档位（峰谷）。非法时区/非法窗口只丢那一项（或整个 tiers），
+    // 不能静默接下去——否则白天会按半价显示，而这正是要修的问题。
+    let timezone: string | undefined
+    if (raw.timezone !== undefined) {
+        if (typeof raw.timezone === 'string' && isValidTimezone(raw.timezone.trim())) {
+            timezone = raw.timezone.trim()
+        } else {
+            console.warn(
+                `[initAdapters] Provider "${providerName}": ${scope}.timezone must be a valid IANA timezone ` +
+                    `(e.g. "Asia/Shanghai"); ignored — tiers will use the local timezone.`,
+            )
+        }
+    }
+
+    let tiers: PricingTier[] | undefined
+    if (raw.tiers !== undefined) {
+        tiers = narrowPricingTiers(raw.tiers, providerName, scope)
+        if (tiers !== undefined && tiers.length === 0) tiers = undefined
+    }
+
     return {
         ...(currency ? { currency } : {}),
         inputMissPerMillion,
         ...(inputHitPerMillion !== undefined ? { inputHitPerMillion } : {}),
         outputPerMillion,
         ...(cacheWritePerMillion !== undefined ? { cacheWritePerMillion } : {}),
+        ...(tiers ? { tiers } : {}),
+        ...(timezone ? { timezone } : {}),
     }
+}
+
+/**
+ * `pricing.tiers` 收窄：逐项校验，坏项丢弃并告警（保留好项）。
+ * 非数组 → 整块 tiers 丢弃。
+ */
+function narrowPricingTiers(
+    v: unknown,
+    providerName: string,
+    scope: string,
+): PricingTier[] | undefined {
+    if (!Array.isArray(v)) {
+        console.warn(
+            `[initAdapters] Provider "${providerName}": ${scope}.tiers must be an array; ignored.`,
+        )
+        return undefined
+    }
+    const out: PricingTier[] = []
+    v.forEach((entry, index) => {
+        const where = `${scope}.tiers[${index}]`
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+            console.warn(`[initAdapters] Provider "${providerName}": ${where} must be an object; ignored.`)
+            return
+        }
+        const raw = entry as Record<string, unknown>
+        for (const key of Object.keys(raw)) {
+            if (!TIER_KEYS.has(key)) {
+                console.warn(
+                    `[initAdapters] Provider "${providerName}": ${where}.${key} is not a known tier field; ignored.`,
+                )
+            }
+        }
+        const from = typeof raw.from === 'string' ? raw.from.trim() : undefined
+        const to = typeof raw.to === 'string' ? raw.to.trim() : undefined
+        const fromMinutes = from !== undefined ? parseHhMm(from) : undefined
+        const toMinutes = to !== undefined ? parseHhMm(to) : undefined
+        if (fromMinutes === undefined || toMinutes === undefined) {
+            console.warn(
+                `[initAdapters] Provider "${providerName}": ${where}.from/to must be "HH:MM" (24h); ignored.`,
+            )
+            return
+        }
+        if (fromMinutes === toMinutes) {
+            console.warn(
+                `[initAdapters] Provider "${providerName}": ${where} has from === to (empty window); ignored.`,
+            )
+            return
+        }
+        const multiplier = raw.multiplier
+        if (typeof multiplier !== 'number' || !Number.isFinite(multiplier) || multiplier <= 0) {
+            console.warn(
+                `[initAdapters] Provider "${providerName}": ${where}.multiplier must be a positive number; ignored.`,
+            )
+            return
+        }
+        let tierTimezone: string | undefined
+        if (raw.timezone !== undefined) {
+            if (typeof raw.timezone === 'string' && isValidTimezone(raw.timezone.trim())) {
+                tierTimezone = raw.timezone.trim()
+            } else {
+                console.warn(
+                    `[initAdapters] Provider "${providerName}": ${where}.timezone must be a valid IANA timezone; ignored.`,
+                )
+                return
+            }
+        }
+        out.push({
+            from: from as string,
+            to: to as string,
+            multiplier,
+            ...(tierTimezone ? { timezone: tierTimezone } : {}),
+        })
+    })
+    return out
 }
 
 /**

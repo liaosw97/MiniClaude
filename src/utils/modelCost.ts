@@ -23,6 +23,7 @@ import {
   type ModelShortName,
 } from './model/model.js'
 import { getCurrentAdapter } from 'src/services/api/protocol/registry.js'
+import { resolvePricingMultiplier } from 'src/services/api/protocol/pricing-tiers.js'
 import type { AdapterPricing } from 'src/services/api/protocol/types.js'
 
 // @see https://platform.claude.com/docs/en/about-claude/pricing
@@ -158,13 +159,18 @@ const ZERO_MODEL_COSTS: ModelCosts = {
  * 所以这里直接透传 per-million 数值，不做单位换算。
  * - inputHitPerMillion 缺省 → 按 inputMissPerMillion（保守，不默认命中免费）
  * - cacheWritePerMillion 缺省 → 0（无写入费率数据时不虚增成本）
+ * - multiplier：分时段（峰谷）档位倍数，缺省 1。见 `pricing-tiers.ts`。
  */
-export function pricingToModelCosts(pricing: AdapterPricing): ModelCosts {
+export function pricingToModelCosts(
+  pricing: AdapterPricing,
+  multiplier = 1,
+): ModelCosts {
   return {
-    inputTokens: pricing.inputMissPerMillion,
-    outputTokens: pricing.outputPerMillion,
-    promptCacheReadTokens: pricing.inputHitPerMillion ?? pricing.inputMissPerMillion,
-    promptCacheWriteTokens: pricing.cacheWritePerMillion ?? 0,
+    inputTokens: pricing.inputMissPerMillion * multiplier,
+    outputTokens: pricing.outputPerMillion * multiplier,
+    promptCacheReadTokens:
+      (pricing.inputHitPerMillion ?? pricing.inputMissPerMillion) * multiplier,
+    promptCacheWriteTokens: (pricing.cacheWritePerMillion ?? 0) * multiplier,
     webSearchRequests: 0,
   }
 }
@@ -205,7 +211,10 @@ export function getModelCosts(model: string, usage: Usage): ModelCosts {
   try {
     const adapter = getCurrentAdapter()
     const pricing = adapter.getPricing?.(model)
-    if (pricing) return pricingToModelCosts(pricing)
+    if (pricing) {
+      // 分时段档位按**当前时刻**取倍数（网关按它自己的时区分峰谷，见 §4.10）
+      return pricingToModelCosts(pricing, resolvePricingMultiplier(pricing))
+    }
     if (adapter.protocolType !== 'anthropic') {
       return ZERO_MODEL_COSTS
     }

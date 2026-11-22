@@ -12,6 +12,12 @@ vi.mock('src/services/api/protocol/registry.js', () => ({
   getCurrentAdapter: vi.fn(),
 }))
 
+// 峰谷倍率：默认不注入档位（返回 1）；需要验证"倍率生效"的用例再改。
+const mockResolvePricingMultiplier = vi.fn(() => 1)
+vi.mock('src/services/api/protocol/pricing-tiers.js', () => ({
+  resolvePricingMultiplier: () => mockResolvePricingMultiplier(),
+}))
+
 import { getCurrentAdapter } from 'src/services/api/protocol/registry'
 import {
   COST_TIER_3_15,
@@ -49,6 +55,8 @@ function usageOf(parts: {
 
 beforeEach(() => {
   mockGetCurrentAdapter.mockReset()
+  mockResolvePricingMultiplier.mockReset()
+  mockResolvePricingMultiplier.mockReturnValue(1)
 })
 
 describe('pricingToModelCosts', () => {
@@ -73,6 +81,21 @@ describe('pricingToModelCosts', () => {
     const costs = pricingToModelCosts({ inputMissPerMillion: 0.5, outputPerMillion: 2 })
     expect(costs.promptCacheReadTokens).toBe(0.5)
     expect(costs.promptCacheWriteTokens).toBe(0)
+  })
+
+  it('峰谷倍率同时放大四档（含缺省值）', () => {
+    expect(
+      pricingToModelCosts(
+        { inputMissPerMillion: 0.25, inputHitPerMillion: 0.005, outputPerMillion: 1 },
+        2,
+      ),
+    ).toEqual({
+      inputTokens: 0.5,
+      outputTokens: 2,
+      promptCacheReadTokens: 0.01,
+      promptCacheWriteTokens: 0,
+      webSearchRequests: 0,
+    })
   })
 })
 
@@ -122,6 +145,28 @@ describe('getModelCosts / calculateUSDCost', () => {
     expect(calculateUSDCost('fast-model', usageOf({ miss: 1_000_000 }) as never)).toBeCloseTo(1, 10)
     expect(calculateUSDCost('slow-model', usageOf({ miss: 1_000_000 }) as never)).toBeCloseTo(10, 10)
     expect(getPricing).toHaveBeenCalledWith('fast-model')
+  })
+
+  it('峰谷倍率按当前时刻生效（白天 peak ×2）', () => {
+    mockGetCurrentAdapter.mockReturnValue({
+      protocolType: 'openai-compatible',
+      getPricing: () => ({
+        currency: 'USD',
+        inputMissPerMillion: 0.25,
+        inputHitPerMillion: 0.005,
+        outputPerMillion: 1,
+        timezone: 'Asia/Shanghai',
+        tiers: [{ from: '09:00', to: '12:00', multiplier: 2 }],
+      }),
+    } as never)
+
+    expect(calculateUSDCost('deepseek-v4.1-flash', usageOf({ miss: 1_000_000 }) as never)).toBeCloseTo(0.25, 10)
+
+    mockResolvePricingMultiplier.mockReturnValue(2)
+    expect(calculateUSDCost('deepseek-v4.1-flash', usageOf({ miss: 1_000_000 }) as never)).toBeCloseTo(0.5, 10)
+    expect(
+      calculateUSDCost('deepseek-v4.1-flash', usageOf({ hit: 1_000_000, output: 1_000_000 }) as never),
+    ).toBeCloseTo(0.01 + 2, 10)
   })
 })
 

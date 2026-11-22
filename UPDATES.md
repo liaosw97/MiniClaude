@@ -1,5 +1,40 @@
 # UPDATES
 
+## 2026-11-23 — 价格表支持分时（峰谷）档位
+
+背景：网关 `GET /api/pricing` 的 `billing_expr` 显示 `deepseek-v4.1-flash` 按北京时间分档：`09:00–12:00` 与 `14:00–18:00` 为 peak（单价 ×2），其余 offpeak。上一轮为了不让成本显示为 0，只能按 offpeak 写一组固定数——结果白天显示值低估一半。
+
+新增（`AdapterPricing` 的可选字段）：
+
+```json
+"pricing": {
+  "currency": "USD",
+  "inputMissPerMillion": 0.25,
+  "inputHitPerMillion": 0.005,
+  "outputPerMillion": 1.0,
+  "timezone": "Asia/Shanghai",
+  "tiers": [
+    { "from": "09:00", "to": "12:00", "multiplier": 2 },
+    { "from": "14:00", "to": "18:00", "multiplier": 2 }
+  ]
+}
+```
+
+| 设计点 | 取舍 |
+| --- | --- |
+| 基础价语义 | 基础价 = 窗口外（offpeak）；命中窗口再乘 `multiplier`，不写两套价目表 |
+| 时区 | 必须用 IANA 名且**是网关的时区**（`Asia/Shanghai`）——本机 `getHours()` 会算错；缺省退本机并允许档位各自覆盖 |
+| 窗口 | 半开区间 `[from, to)`；`from > to` 为跨天（22:00–06:00）；`from === to` 视为空窗口并拒绝 |
+| 重叠 | 取第一个命中的窗——行为确定，不叠乘 |
+| 校验 | 非法 `HH:MM` / 空窗口 / `multiplier <= 0` / 非法时区 → 逐项丢弃并 `console.warn`；`tiers` 非数组 → 整块丢弃但基础价仍生效。绝不静默按错价算 |
+| 注入时钟 | `resolvePricingMultiplier(pricing, at)` 可传时间，测试不依赖真实时钟 |
+
+实现：`src/services/api/protocol/pricing-tiers.ts`（纯函数，零依赖）、`modelCost.ts#pricingToModelCosts(pricing, multiplier)`、`registry.ts#narrowPricing` 校验。
+
+验证：`tsc` 0 错误；新增 `tests/services/api/protocol/pricing-tiers.test.ts`（14 例：边界 09:00 含 / 12:00 不含、跨天窗口、时区换算、档位覆盖时区、重叠取值），`registry-pricing.test.ts` 补 3 例校验，`modelCost.pricing.test.ts` 补 2 例倍率生效。
+
+已写入 `~/.claude/settings.json`（备份 `settings.json.bak-20261123-013119`），并用应用链路回放验证：北京 10:30 → 倍率 2、13:00 → 1、15:59 → 2、18:00 → 1。**注意：仓库根目录的 `cli` 是 00:04 构建的旧 bundle，要用新逻辑需重新 `bun run build` 或直接用 `bun run ./src/entrypoints/cli.tsx`。**
+
 ## 2026-11-23 — A1 / E3 闭环：网关逐请求账单
 
 背景：计划文档 A1「真实网关 usage 字段及计费口径得到验证」卡了很久，因为它要求在**网关侧**拿到逐请求账单或路由日志。之前只能拿客户端 usage 推算（E2），`credit` 字段单位未知，据此推的「hit/miss ≈ 1:30」与费率表 1:50 矛盾。

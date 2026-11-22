@@ -117,8 +117,7 @@ describe('adapterConfig.pricing（A6）', () => {
     expect(warnSpy.mock.calls.some(call => String(call[0]).includes('non-negative number'))).toBe(true)
   })
 
-  it('未知键与非法 currency 丢弃但不阻断其余字段', () => {
-    mockGetInitialSettings.mockReturnValue(
+  it('未知键与非法 currency 丢弃但不阻断其余字段', () => {    mockGetInitialSettings.mockReturnValue(
       providerWith({
         pricing: {
           inputMissPerMillion: 0.5,
@@ -137,6 +136,83 @@ describe('adapterConfig.pricing（A6）', () => {
     })
     expect(warnSpy.mock.calls.some(call => String(call[0]).includes('cacheWriteCost'))).toBe(true)
     expect(warnSpy.mock.calls.some(call => String(call[0]).includes('currency must be'))).toBe(true)
+  })
+
+  // 峰谷档位（A6 补充）：白天单价翻倍，写错必须告警而不是静默按半价算。
+  it('合法 tiers + timezone 进入适配器', () => {
+    mockGetInitialSettings.mockReturnValue(
+      providerWith({
+        pricing: {
+          currency: 'USD',
+          inputMissPerMillion: 0.25,
+          inputHitPerMillion: 0.005,
+          outputPerMillion: 1,
+          timezone: 'Asia/Shanghai',
+          tiers: [
+            { from: '09:00', to: '12:00', multiplier: 2 },
+            { from: '14:00', to: '18:00', multiplier: 2 },
+          ],
+        },
+      }),
+    )
+
+    initAdapters()
+
+    expect(deepseekAdapter().getPricing()).toMatchObject({
+      timezone: 'Asia/Shanghai',
+      tiers: [
+        { from: '09:00', to: '12:00', multiplier: 2 },
+        { from: '14:00', to: '18:00', multiplier: 2 },
+      ],
+    })
+    expect(warnSpy).not.toHaveBeenCalled()
+  })
+
+  it('非法档位逐项丢弃，合法项保留；非法 timezone 丢弃并告警', () => {
+    mockGetInitialSettings.mockReturnValue(
+      providerWith({
+        pricing: {
+          inputMissPerMillion: 0.25,
+          outputPerMillion: 1,
+          timezone: 'Mars/Olympus',
+          tiers: [
+            { from: '09:00', to: '12:00', multiplier: 2 },
+            { from: '24:00', to: '26:00', multiplier: 2 },
+            { from: '09:00', to: '09:00', multiplier: 2 },
+            { from: '14:00', to: '18:00', multiplier: 0 },
+            { from: '14:00', to: '18:00', multiplier: 2, timezone: 'Nowhere/Land' },
+            { from: '14:00', to: '18:00', multiplier: 2, bogus: true },
+          ],
+        },
+      }),
+    )
+
+    initAdapters()
+
+    const pricing = deepseekAdapter().getPricing()!
+    expect(pricing.timezone).toBeUndefined()
+    // 只有第一项与最后一项（多写一个未知键但本身合法）通过
+    expect(pricing.tiers).toEqual([
+      { from: '09:00', to: '12:00', multiplier: 2 },
+      { from: '14:00', to: '18:00', multiplier: 2 },
+    ])
+    const warnings = warnSpy.mock.calls.map(call => String(call[0])).join('\n')
+    expect(warnings).toContain('timezone must be a valid IANA timezone')
+    expect(warnings).toContain('from/to must be "HH:MM"')
+    expect(warnings).toContain('from === to')
+    expect(warnings).toContain('multiplier must be a positive number')
+    expect(warnings).toContain('bogus')
+  })
+
+  it('tiers 非数组 → 整块丢弃并告警，basic 价格仍生效', () => {
+    mockGetInitialSettings.mockReturnValue(
+      providerWith({ pricing: { inputMissPerMillion: 0.25, outputPerMillion: 1, tiers: 'peak' } }),
+    )
+
+    initAdapters()
+
+    expect(deepseekAdapter().getPricing()).toEqual({ inputMissPerMillion: 0.25, outputPerMillion: 1 })
+    expect(warnSpy.mock.calls.some(call => String(call[0]).includes('tiers must be an array'))).toBe(true)
   })
 
   it('未配置 pricing 时 getPricing 返回 undefined（成本保持 0）', () => {
