@@ -9,6 +9,7 @@
 | 日期 | 变更 |
 |---|---|
 | 2026-11-23 | 媒体超限恢复落地：新增 `src/query/mediaRecovery.ts`（strip-retry，不依赖 ant-only `REACTIVE_COMPACT` 门控），§6.1 缺口 1/4 关闭 |
+| 2026-11-23 | 新增 provider 错误样本探针 `scripts/probe-provider-errors.ts`（默认 dry-run，产物写 `tests/fixtures/provider-errors/`，正文与密钥不落盘），§6.2 行动项可执行 |
 | 2026-11-21 | 落地 `adapterConfig.pricing`（每百万 token、provider/per-model 两级）并接入 cost-tracker，成本显示币种跟随配置；§7.1 从“未实现字段”改为实际 schema |
 | 2026-11-21 | 新增 E1 对齐器（`align-cache-obs-trace`）与 `trace repair`；实测 164/164 请求 hash 与 usage 双侧一致，2026-11-10 trace 的 turn=38/39 配对缺口定位为写入交错并修复 |
 | 2026-11-21 | 恢复会话级前缀比较（按会话+agent 血缘隔离，见 §4.2/§4.3）；重写 §6.1（413 已有 `tryCompactForOverflow` 兜底，原“任何 413 直接终止”判断作废）；删除已过期的 `tsc` 1953 错误约束与已修复的 `reasoningEffortMap` 风险；附录 B 行号改为符号锚点并新增文档锚点测试 |
@@ -489,6 +490,25 @@ export function classifyProviderError(statusCode: number, body: unknown): Provid
 
 **行动项**：先发一次故意超长的请求，把网关真实响应体存入 `tests/fixtures/provider-errors/`，再据此写分类。样本来源不必手抄：trace 已保留非 JSON 错误体（`src/services/trace/traceRecorder.ts#RAW_BODY_MAX_CHARS`，上限 8192 字符），可从 trace 直接导出作 fixture。
 
+**探针已就绪（2026-11-23）**：`bun run probe:provider-errors`（`scripts/probe-provider-errors.ts#buildProbeScenarios`）从 `~/.claude/settings.json` 的 `providers.<name>.env` 取端点与密钥，默认 **dry-run**，加 `--yes` 才发请求：
+
+```bash
+bun run probe:provider-errors --provider keketoken            # 只看计划，不发请求
+bun run probe:provider-errors --provider keketoken --yes      # OpenAI 兼容路由
+bun run probe:provider-errors --provider keketoken-claude --yes  # Anthropic 协议路由
+```
+
+| 场景 | 内容 | 默认 |
+|---|---|---|
+| `control_invalid_model` | 不存在的模型（preflight：验证端点/鉴权，不耗 token）| ✅ |
+| `context_length` | 按 `adapterConfig.contextWindow` + 8000 的超窗纯文本（约 4 MiB body）| ✅ |
+| `many_images` | 150 张 1x1 PNG | ✅ |
+| `oversized_image` | 声明 20000×20000 的 PNG 头，无像素数据 | `--all` |
+
+产物写 `tests/fixtures/provider-errors/<provider>__<scenario>.json`：`status` / `outcome`（`rejected` / `accepted` / `network_error`）/ `parsedError{type,code,message}` / 已脱敏截断的 `rawText` / `requestShape`（无正文，只有计数与 `bodySha256_8`）。请求正文与密钥**从不落盘**。
+
+两点副产物：探针全部用 `stream: false`，顺带补齐 §10 A2 缺的非流式样本；`outcome=accepted` 本身也是结论——说明该网关**没有**这个限制（例如 `context_length` 被接受即说明本地 `contextWindow` 高估）。
+
 ### 6.3 压控 pruner（改造而非照抄）
 
 是否会因 pruner 改动而损失缓存，取决于目标 provider 的缓存语义，不能预设为全 miss。只有在 P0 证实该行为且成本测量支持时，才把 pruner 限定在已决定压缩之后；否则依现有压缩策略与实际账单评估。参数沿用业界常见值（阈值 8192 码点 → 保留头 4096 + `middle pruned` 标记 + 尾 1024）也须通过目标模型上下文和质量测试确认。
@@ -502,6 +522,7 @@ export function classifyProviderError(statusCode: number, body: unknown): Provid
   - ⚠️ 已知限制：判定复用 Anthropic 措辞（`image exceeds` / `many-image` / `maximum of N PDF pages`）；OpenAI 网关措辞需 §6.2 的 fixture 到位后再扩
 - 未达阈值时，wire 中的工具结果**逐字节保持原样**（快照对比）
 - 用真实网关超长响应样本，`isWithheldPromptTooLong` 返回 `true`
+  - 探针已实现（`bun run probe:provider-errors`，`tests/fixtures/provider-errors/README.md`）；**样本尚未采集**，分类器 `error-classify.ts` 未开始
 
 ---
 
@@ -756,6 +777,7 @@ export async function withFeatures<T>(names: readonly string[], fn: () => T | Pr
 | 主题 | 位置 |
 |---|---|
 | `defaultFeatures = []` | `scripts/build.ts#defaultFeatures` |
+| provider 错误样本探针 | `scripts/probe-provider-errors.ts#buildProbeScenarios`、`scripts/probe-provider-errors.ts#summarizeProbeResponse` |
 | `fullExperimentalFeatures` 列表 | `scripts/build.ts#fullExperimentalFeatures` |
 | Node 构建的 feature 实现 | `scripts/build-node.ts#feature` |
 | 测试中 `feature()` 恒 false | `tests/setup.ts#vi.mock` |
@@ -775,7 +797,8 @@ export async function withFeatures<T>(names: readonly string[], fn: () => T | Pr
 
 1. **E3 证据**：取得逐请求账单或网关侧缓存/路由日志。这是 A1 闭环的唯一缺口。
 2. **媒体恢复的端到端用例**：现有验证只到单元级（`tests/query/mediaRecovery.test.ts`）；驱动真实 queryLoop 的 413 mock 用例未写，属已知覆盖缺口。
-3. **跨进程/跨会话比较**：当前血缘键只在进程内，重启后无基线；如需历史回放，用 trace 的会话目录重建序列。
-4. **非流式路径实测**：现有真实样本全部为 `stream=true`，对齐器已支持非流式记录但缺样本。
+3. **provider 错误样本采集**：探针已就绪，需实际跑一次 `bun run probe:provider-errors --yes`（最坏约 ¥0.25 量级）后，才能写 `error-classify.ts` 并扩媒体/超长词表；当前 `isMediaSizeError` 仍只有 Anthropic 措辞。
+4. **跨进程/跨会话比较**：当前血缘键只在进程内，重启后无基线；如需历史回放，用 trace 的会话目录重建序列。
+5. **非流式路径实测**：现有真实样本全部为 `stream=true`，对齐器已支持非流式记录但缺样本；探针全部非流式，跑通后可直接用其 `accepted` 样本对齐。
 
 缺少 E3 时，不追加真实长请求，也不启动前缀改写、压缩或成本自动决策。

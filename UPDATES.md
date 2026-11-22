@@ -1,5 +1,26 @@
 # UPDATES
 
+## 2026-11-23 — provider 错误样本探针
+
+背景：计划文档 §6.2 要写 `error-classify.ts`，但本链路独有的事实——目标网关对「上下文超长 / 媒体超限」的真实措辞——未知。文档约束：不许照抄 Anthropic / OpenAI 措辞去猜。
+
+新增 `scripts/probe-provider-errors.ts` + `bun run probe:provider-errors`：
+
+| 项 | 处理 |
+| --- | --- |
+| 配置来源 | 直接读 `~/.claude/settings.json` 的 `providers.<name>.env`（`ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN`），不需要手工粘贴密钥 |
+| 默认行为 | **dry-run**，只打印场景规模与最坏成本量级；`--yes` 才发请求 |
+| preflight | 先跑 `control_invalid_model`（不耗 token）；遇 401/403 自动停，除非 `--force` |
+| 场景 | `context_length`（窗口+8000 的超窗文本）、`many_images`（150 张 1x1 PNG），`--all` 额外带 `oversized_image`（20000×20000 PNG 头） |
+| 产物 | `tests/fixtures/provider-errors/<provider>__<scenario>.json`，含 `status` / `outcome` / `parsedError{type,code,message}` / 已脱敏截断的 `rawText` / `requestShape` |
+| 不落盘 | 请求正文（只有计数、内容类型、`bodySha256_8`）、API key、`set-cookie` 类响应头 |
+
+两个刻意的副作用：探针全部 `stream: false`，顺带补齐计划文档 §10 A2 缺的非流式真实样本；`outcome=accepted`（200）本身也是结论——说明该网关没有该限制，例如 `context_length` 被接受就说明本地 `adapterConfig.contextWindow` 高估。
+
+验证：`bun run typecheck` 0 错误；`bun run vitest run` 224 文件 / 2147 用例通过（3 skipped）；两条协议路由的 dry-run 均正常（`keketoken` → `/chat/completions`，`keketoken-claude` → `/messages`），**尚未真正发送请求**。
+
+下一步：跑 `bun run probe:provider-errors --provider keketoken --yes` 采集样本，再据 `rawText` 写 `error-classify.ts` 并扩 `isMediaSizeError` 词表。
+
 ## 2026-11-23 — 媒体超限恢复（strip-retry）
 
 背景：计划文档 §6.1 缺口 1/4——图片/PDF/多图被拒时本轮直接终止。扣留判定依赖 `reactiveCompact?.isWithheldMediaSizeError`，而该模块是 ant-only 能力，在外部构建里恒为 `null`，判定恒 `false`。

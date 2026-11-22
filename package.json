@@ -35,7 +35,8 @@
     "analyze-cache-obs": "bun run ./scripts/analyze-cache-obs.ts",
     "align-cache-obs-trace": "bun run ./scripts/align-cache-obs-trace.ts",
     "pack:offline": "bun run ./scripts/pack-offline.ts",
-    "pack:offline:all": "bun run ./scripts/pack-offline.ts --all"
+    "pack:offline:all": "bun run ./scripts/pack-offline.ts --all",
+    "probe:provider-errors": "bun run scripts/probe-provider-errors.ts"
   },
   "dependencies": {
     "@alcalzone/ansi-tokenize": "^0.3.0",
