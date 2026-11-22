@@ -49,7 +49,20 @@
 
 - **不**把这条文案扩进 `isMediaSizeError`（那会让媒体恢复删掉用户图片后重试，比不恢复更糟）；
 - 用户侧已有既有兜底：「400 + 会话含图片」 → 提示切换到视觉模型，不动用户图片；
-- `context_length_x2` 仍未跑（约 ¥0.5 量级）：本网关至今没返回过任何超长错误。
+
+第四轮采样（`context_length_x2`，约 2.0M 估算 token，真的花了 ¥0.5 量级）——**这轮挖出一个真 bug**：
+
+```
+400 server_error / code:"400"
+exceeds the model limit. Please shorten the content, remove large attachments, or start a new task.
+本次输入加上历史对话超过了模型上限。请精简内容、删掉大附件，或新建任务。
+```
+
+`normalizeContextLengthMessage` 的匹配表里没有这个句式（原有 OpenAI/DeepSeek/vLLM/Qwen/Moonshot 几类），也就是说：**真实超长时，本网关的报错不会被认成 PTL**——不会触发压缩，用户只看到一条原始 400。已补匹配器（无数字 → 归一化为 `prompt is too long (upstream: …)`，gap 不可解析时降级逐组压缩）。
+
+同时把「不能误伤」写进同一条测试：同网关的媒体能力拒绝（`这个模型不接受`）**不得**被归一化成 PTL（压缩降不下图片能力，会死循环）。
+
+窗口边界收敛：896k 接受、2.0M 拒绝 ⇒ 真实上限在 0.9M–2M 之间，`contextWindow=1000000` 落在区间内。
 
 ## 2026-11-23 — provider 错误语义分类器
 

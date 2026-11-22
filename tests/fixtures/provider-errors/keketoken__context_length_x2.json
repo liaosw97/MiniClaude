@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "capturedAt": "2026-11-22T17:01:03.746Z",
+  "provider": "keketoken",
+  "protocol": "openai-compatible",
+  "endpointHost": "api.keketoken.com",
+  "requestPath": "/chat/completions",
+  "model": "deepseek-v4.1-flash",
+  "scenario": "context_length_x2",
+  "scenarioKind": "context_length",
+  "exploratory": true,
+  "note": "窗口两倍（约 2,000,000 token）：逼网关报“超长”本身；若也被接受，说明窗口配置不是限制项",
+  "requestShape": {
+    "messages": 1,
+    "contentTypes": [
+      "text"
+    ],
+    "approxPromptTokens": 2000026,
+    "approxBytes": 8000103,
+    "bodySha256_8": "c2eccf1a"
+  },
+  "status": 400,
+  "outcome": "rejected",
+  "elapsedMs": 39020,
+  "responseHeaders": {
+    "content-type": "application/json; charset=utf-8",
+    "x-request-id": "ec11d0de-04a3-405c-904e-55170f6a114d",
+    "server": "nginx"
+  },
+  "parsedError": {
+    "type": "server_error",
+    "code": "400",
+    "message": "upstream 400: exceeds the model limit. Please shorten the content, remove large attachments, or start a new task.\",\"zh\":\"本次输入加上历史对话超过了模型上限。请精简内容、删掉大附件，或新建任务。\",\"zh-hant\":\"本次輸入加上歷史對話超過模型上限。請精簡內容、刪除大型附件，或新建任務。\"},\"actions\":[\"EDIT_INPUT\",\"SUBMIT_FEEDBACK\"]}"
+  },
+  "rawText": "{\"error\":{\"message\":\"upstream 400: exceeds the model limit. Please shorten the content, remove large attachments, or start a new task.\\\",\\\"zh\\\":\\\"本次输入加上历史对话超过了模型上限。请精简内容、删掉大附件，或新建任务。\\\",\\\"zh-hant\\\":\\\"本次輸入加上歷史對話超過模型上限。請精簡內容、刪除大型附件，或新建任務。\\\"},\\\"actions\\\":[\\\"EDIT_INPUT\\\",\\\"SUBMIT_FEEDBACK\\\"]}\",\"type\":\"server_error\",\"param\":null,\"code\":\"400\"}}",
+  "rawTextTruncated": false
+}

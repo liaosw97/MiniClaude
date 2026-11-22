@@ -14,6 +14,7 @@ import { describe, expect, it } from 'vitest'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { classifyProviderError } from 'src/services/api/protocol/error-classify'
+import { normalizeContextLengthMessage } from 'src/services/api/openai-fetch-adapter'
 
 interface ProviderErrorFixture {
   scenario: string
@@ -58,7 +59,7 @@ const fixtures = loadFixtures()
 
 describe('classifyProviderError（真实网关样本）', () => {
   it('样本齐全（否则下面的断言会静默空跑）', () => {
-    expect(fixtures.length).toBeGreaterThanOrEqual(6)
+    expect(fixtures.length).toBeGreaterThanOrEqual(7)
   })
 
   it('403 + code=model_not_allowed → model_not_allowed（不依赖中文文案）', () => {
@@ -99,6 +100,39 @@ describe('classifyProviderError（真实网关样本）', () => {
     expect(fixture.parsedError).toBeNull()
     // 没有错误报文可分类：只看 status 无法产出语义类别。
     expect(classifyFixture(fixture)).toBe('other')
+  })
+
+  it('2.0M 估算 token 被拒 → 真实超长样本经归一化后是 PTL', () => {
+    const fixture = byScenario(fixtures, 'context_length_x2')
+    expect(fixture.status).toBe(400)
+    // `code` 是无信息的 "400"，唯一可用信号是文案；文案是中英繁三语嵌套的。
+    expect(fixture.parsedError?.code).toBe('400')
+    expect(fixture.parsedError?.message).toContain('exceeds the model limit')
+    expect(fixture.parsedError?.message).toContain('超过了模型上限')
+
+    const normalized = normalizeContextLengthMessage(
+      fixture.parsedError?.message ?? '',
+      { status: fixture.status, code: fixture.parsedError?.code },
+    )
+    // errors.ts 只认这个句式（大小写不敏感）→ 压缩/PTL 专用处理才会触发。
+    expect(normalized).toMatch(/^prompt is too long/i)
+    // 文案不带数字 → gap 不可解析，调用方降级为逐组压缩（不报错）。
+    expect(normalized).not.toMatch(/\d+ tokens > \d+ tokens/)
+    expect(classifyProviderError({ message: normalized })).toBe(
+      'context_length',
+    )
+  })
+
+  it('媒体能力拒绝不得被当成超长（否则会反复压缩却降不下来）', () => {
+    for (const name of ['single_image', 'images_2', 'many_images']) {
+      const fixture = byScenario(fixtures, name)
+      const normalized = normalizeContextLengthMessage(
+        fixture.parsedError?.message ?? '',
+        { status: fixture.status, code: fixture.parsedError?.code },
+      )
+      expect(normalized).not.toMatch(/prompt is too long/i)
+      expect(classifyProviderError({ message: normalized })).toBe('other')
+    }
   })
 
   it('Anthropic 侧媒体尺寸措辞仍归 media_size（已确认的旧路径不回退）', () => {

@@ -318,8 +318,7 @@ describe('api/errors', () => {
 
   // 实测 keketoken：403 permission_error + code=model_not_allowed，message 是中文。
   // 令牌本身是好的，引导 /login 只会白跑一趟。
-  describe('getAssistantMessageFromError（403 模型权限）', () => {
-    it('code=model_not_allowed → 引导 /model，不提 /login', () => {
+  describe('getAssistantMessageFromError（403 模型权限）', () => {    it('code=model_not_allowed → 引导 /model，不提 /login', () => {
       const msg = getAssistantMessageFromError(
         new APIError('令牌无权访问模型 deepseek-v4.1-flash', 403, {
           type: 'permission_error',
@@ -341,6 +340,29 @@ describe('api/errors', () => {
       )
       const text = (msg.message.content as Array<{ text: string }>)[0]!.text
       expect(text).toContain('/login')
+    })
+  })
+
+  // 计划文档 §6.4：用真实网关超长响应样本验证 PTL 成立。
+  // 链路前半段（真实 fixture → 归一化成这个句式）由
+  // tests/services/api/provider-error-classify.test.ts 覆盖；这里锁后半段。
+  describe('getAssistantMessageFromError（PTL 正向样本）', () => {
+    it('keketoken 归一化后的超长文案 → isPromptTooLongMessage 为 true', () => {
+      const normalized =
+        'prompt is too long (upstream: upstream 400: exceeds the model limit. ' +
+        'Please shorten the content, remove large attachments, or start a new task.","zh":"本次输入加上历史对话超过了模型上限。)'
+      const msg = getAssistantMessageFromError(
+        new APIError(normalized, 400),
+        'deepseek-v4.1-flash',
+      )
+      expect(isPromptTooLongMessage(msg)).toBe(true)
+      // 原文进 errorDetails，供 getPromptTooLongTokenGap / 日志使用。
+      expect(msg.errorDetails).toBe(normalized)
+      // 无数字 → gap 不可解析（降级逐组压缩）。
+      expect(parsePromptTooLongTokenCounts(normalized)).toEqual({
+        actualTokens: undefined,
+        limitTokens: undefined,
+      })
     })
   })
 })

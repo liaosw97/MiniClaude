@@ -284,6 +284,17 @@ const CONTEXT_LENGTH_MATCHERS: Array<
     const m = msg.match(/range of input length should be \[1,\s*(\d+)\]/i)
     return m ? { limitTokens: Number(m[1]) } : undefined
   },
+  // keketoken / 同类网关（实测 2026-11-23：约 2.0M 估算 token 被拒，896k 被接受）：
+  // 「exceeds the model limit. Please shorten the content, remove large attachments,
+  //   or start a new task.」+ 中文「本次输入加上历史对话超过了模型上限」。
+  // 不带数字 → 只能确认 PTL 成立，gap 交给调用方降级（逐组压缩）。
+  // 必须与同网关的「媒体能力拒绝」区分：那条是「这次对话的内容这个模型不接受」
+  // /「not accept」，不含 limit/exceeds 语义；若在这里命中会把能力拒绝当 PTL
+  // 去压缩（压缩降不了图片能力，死循环）。见 tests/fixtures/provider-errors/。
+  msg =>
+    /exceeds the model limit|超过(?:了)?模型上限|超過(?:了)?模型上限/i.test(msg)
+      ? {}
+      : undefined,
   // 无数字文案：Moonshot/Kimi（token length exceeds ... maximum context length）、
   // Gemini 兼容层（input token count exceeds ...）、已归一化的 Anthropic 文案
   msg =>

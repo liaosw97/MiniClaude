@@ -8,6 +8,7 @@
 
 | 日期 | 变更 |
 |---|---|
+| 2026-11-23 | `context_length_x2` 实测：2.0M 估算 token 被拒（`400` + 「exceeds the model limit」/「超过了模型上限」）。该句式原本不在归一化表内 → **真实超长不触发压缩**；已补匹配器，§6.4 PTL 正向样本闭环。窗口边界收敛为 896k 接受 / 2.0M 拒绝 |
 | 2026-11-23 | 图片梯度实测（1/2/10/50/150 张）：1 张即 `400`，各档文案逐字相同 ⇒ 模型**能力**不接受媒体，不是尺寸/数量超限。§6.2 据此定下「图片拒绝不得归入 `media_size`」并把结论写进 fixture 驱动回归 |
 | 2026-11-23 | 分类器落地：新增 `src/services/api/protocol/error-classify.ts`（只认机器可读 `code` + 已确认文案）；`isMediaSizeError` 改为委托它；shim 现在把上游 `code` 保留进 Anthropic 错误信封，修掉 `403 model_not_allowed` 被当成凭据问题引导 `/login` 的错向 |
 | 2026-11-23 | 媒体超限恢复落地：新增 `src/query/mediaRecovery.ts`（strip-retry，不依赖 ant-only `REACTIVE_COMPACT` 门控），§6.1 缺口 1/4 关闭 |
@@ -500,6 +501,7 @@ export function classifyProviderError(statusCode: number, body: unknown): Provid
 | `control_invalid_model` | `403`，`type=access_denied` / `code=model_not_allowed`，message **中文**（`令牌无权访问模型 …`）| 令牌有效；不能按状态码分类 |
 | `context_length`（约 1.0M 估算 token）| **`200` accepted**，`prompt_tokens=896037`、`finish_reason=length`、`credit=29.44` | 896k 输入被接受 → 本网关/模型没有在 1M 前拒绝；要拿超长错误必须继续往上蹿（`context_length_x2`）|
 | `many_images`（150 张 1x1 PNG）| `400`，`type=server_error` / `code:"400"`，内嵌 upstream 文案「这次对话的内容这个模型不接受…」+ `actions:[SWITCH_MODEL,…]` | **不是**媒体尺寸错误，是通用“内容/模型不接受”包装；无法与内容类拒绝区分 |
+| `context_length_x2`（约 2.0M 估算 token）| `400`，`type=server_error` / `code:"400"`，文案「**exceeds the model limit**. Please shorten the content, remove large attachments, or start a new task.」+「本次输入加上历史对话超过了模型上限」+ `actions:[EDIT_INPUT,…]` | **真实超长样本**。`code` 无信息，只能靠文案；且这个句式原代码**认不出**（会只丢一条原始 400，不触发压缩）→ 已修，见下 |
 
 两个教训写进分类器设计：
 
@@ -526,6 +528,10 @@ export function classifyProviderError(statusCode: number, body: unknown): Provid
 3. 保留 Anthropic 媒体尺寸措辞表，`isMediaSizeError` 改为委托它（单一事实源）。
 
 `code` 原先在 shim 里被丢掉，现写进 Anthropic 错误信封（`openai-fetch-adapter.ts#toAnthropicErrorResponse`）。否则 403 `model_not_allowed` 会落进通用 401/403 分支引导用户 `/login`——凭据其实是好的，白跑一趟。回归：`tests/services/api/provider-error-classify.test.ts` 逐条读上述 fixture 断言（含「图片梯度不得归为 media_size」的反向断言）。
+
+**超长措辞归一化（2026-11-23 补齐）**：`context_length_x2` 的 2.0M token 首轮被拒，才发现本网关的超长文案（`exceeds the model limit` / `超过了模型上限`）不在 `normalizeContextLengthMessage` 的匹配表里——真实超长时它只会以一条原始 `400` 露出，压缩与 PTL 专用处理都不触发。已加入匹配器（无数字 → 归一化为 `prompt is too long (upstream: …)`，gap 交给调用方降级逐组压缩）。
+
+窗口边界由此收敛：**896k 接受、2.0M 拒绝** ⇒ 本模型真实上下文在 0.9M–2M 之间，`contextWindow=1000000` 的配置落在区间内但仍属估计。
 
 **探针已就绪（2026-11-23）**：`bun run probe:provider-errors`（`scripts/probe-provider-errors.ts#buildProbeScenarios`）从 `~/.claude/settings.json` 的 `providers.<name>.env` 取端点与密钥，默认 **dry-run**，加 `--yes` 才发请求：
 
@@ -564,8 +570,8 @@ bun run probe:provider-errors --provider keketoken-claude --yes  # Anthropic 协
   - ⚠️ 已知限制（2026-11-23 实测加重）：判定复用 Anthropic 措辞（`image exceeds` / `many-image` / `maximum of N PDF pages`）；OpenAI 网关措辞需 §6.2 的 fixture 到位后再扩。已采集到的 keketoken 媒体拒绝表现为通用 `400`「这次对话的内容这个模型不接受」+ `actions:[SWITCH_MODEL…]`，**与内容类拒绝不可区分**——若把它当媒体错误扩进词表，会误删用户图片后重试，因此暂不扩。
 - 未达阈值时，wire 中的工具结果**逐字节保持原样**（快照对比）
 - 用真实网关超长响应样本，`isWithheldPromptTooLong` 返回 `true`
-  - ⚠️ 仍缺正向样本：探针已跑 6 个场景，`context_length`（约 1.0M 估算 token）返回 **`200` accepted**，本网关从未返回过超长错误。再往上撞需 `--scenario context_length_x2`（约 2M token，约 ¥0.5 量级）
-  - ✅ 分类器已实现并有 fixture 驱动回归：`src/services/api/protocol/error-classify.ts#classifyProviderError` + `tests/services/api/provider-error-classify.test.ts`（403 模型权限、图片能力拒绝两条边界）
+  - ✅ 2026-11-23 闭环：`keketoken__context_length_x2.json`（2.0M token 被拒）→ 归一化 → `isPromptTooLongMessage` 为 `true`。前半段在 `tests/services/api/provider-error-classify.test.ts`，后半段在 `tests/services/api/errors.test.ts`
+  - ✅ 分类器已实现并有 fixture 驱动回归：`src/services/api/protocol/error-classify.ts#classifyProviderError`（403 模型权限、图片能力拒绝两条边界）
 
 ---
 
@@ -842,7 +848,7 @@ export async function withFeatures<T>(names: readonly string[], fn: () => T | Pr
 
 1. **E3 证据**：取得逐请求账单或网关侧缓存/路由日志。这是 A1 闭环的唯一缺口。
 2. **媒体恢复的端到端用例**：现有验证只到单元级（`tests/query/mediaRecovery.test.ts`）；驱动真实 queryLoop 的 413 mock 用例未写，属已知覆盖缺口。
-3. **provider 错误样本采集**：已采集 6 个真实样本（`tests/fixtures/provider-errors/`）并据此实现 `error-classify.ts`（403 模型权限、图片能力拒绝两条边界）；仍缺「真实超长错误」样本——1.0M 估算 token 被接受，需 `--scenario context_length_x2`（约 ¥0.5 量级），因此 `isWithheldPromptTooLong` 的正向路径目前只有 mock 覆盖。
+3. **provider 错误样本采集**：已采集 7 个真实样本（`tests/fixtures/provider-errors/`）并据此实现 `error-classify.ts` 与超长措辞归一化（403 模型权限、图片能力拒绝、真实超长三条边界）；均已 fixture 驱动回归。仅剩网关侧 E3 证据（账单/路由日志）待取得。
 4. **跨进程/跨会话比较**：当前血缘键只在进程内，重启后无基线；如需历史回放，用 trace 的会话目录重建序列。
 5. **非流式路径实测**：现有真实样本全部为 `stream=true`，对齐器已支持非流式记录但缺样本；探针全部非流式，跑通后可直接用其 `accepted` 样本对齐。
 

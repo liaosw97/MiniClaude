@@ -1061,6 +1061,39 @@ describe('#3 上下文超长错误归一化', () => {
     })
   })
 
+  it('keketoken「exceeds the model limit」→ 归一化为无数字 PTL（实测 2026-11-23）', async () => {
+    const { text } = await callNonStreaming(400, {
+      error: {
+        // 真实报文：中英繁三语嵌套在同一段 message 里，code 是无信息的 "400"。
+        message:
+          'upstream 400: exceeds the model limit. Please shorten the content, remove large attachments, or start a new task.","zh":"本次输入加上历史对话超过了模型上限。请精简内容、删掉大附件，或新建任务。',
+        type: 'server_error',
+        code: '400',
+      },
+    })
+    const parsed = JSON.parse(text)
+    expect(parsed.error.message).toMatch(/^prompt is too long/i)
+    // 原文保留便于排障
+    expect(parsed.error.message).toContain('exceeds the model limit')
+    // 不带数字 → gap 不可解析，调用方降级为逐组压缩
+    expect(parsePromptTooLongTokenCounts(parsed.error.message)).toEqual({
+      actualTokens: undefined,
+      limitTokens: undefined,
+    })
+  })
+
+  it('同网关的媒体能力拒绝不被当成 PTL（否则压缩降不下来）', async () => {
+    const { text } = await callNonStreaming(400, {
+      error: {
+        message:
+          'upstream 400: 这次对话的内容这个模型不接受，与网络无关。请新建任务、换个模型或稍后重试。',
+        type: 'server_error',
+        code: '400',
+      },
+    })
+    expect(JSON.parse(text).error.message).not.toContain('prompt is too long')
+  })
+
   it('429/5xx 即使文案含 context length 也不改写（status 守门）', async () => {
     const { text } = await callNonStreaming(503, {
       error: {

@@ -656,8 +656,9 @@ const USAGE = `provider 错误样本探针（默认 dry-run）
   --settings <path>      默认 ~/.claude/settings.json
   --protocol <p>         openai-compatible | anthropic（默认取 provider.type）
   --model <id>           覆盖 provider 的 model
-  --scenario <name>      只跑一个场景（control_invalid_model / context_length /
-                         many_images / oversized_image）
+  --scenario <name>      只跑指定场景（可重复）；可用：control_invalid_model /
+                         context_length / many_images / single_image / images_2 /
+                         images_10 / images_50 / context_length_x2 / oversized_image
   --all                  连探索性场景一起跑
   --exceed-tokens <n>    超窗场景的超出量（默认 8000）
   --images <n>           多图场景的图片数（默认 150）
