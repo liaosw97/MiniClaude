@@ -399,6 +399,9 @@ trace 文件在 turn 38/39 附近存在 request/response 配对缺口，并有 2
   - 同一批样本（100 条）：命中占输入 token 74.7%，但 **miss 仍占总成本 87.6%**——命中率再高也压不动 miss 那一截，这是 P1 的量化前提。
 - **`credit` 不是货币（更正前一条推断）**。同一条请求双侧对照（客户端 `usage.credit` ↔ 账单 `#3774419`）：`credit 0.12` ↔ `raw_cost 3676` ↔ `quota 460` ↔ **$0.00092**，即 `credit ≈ raw_cost / 30400 ≈ quota / 3800 ≈ $0.0077`。三组独立样本（0.12 / 0.91 / 29.44）比值一致（±0.5%），说明它线性但**单位未知**（响应里另有 `usage.quota.percent`，疑与订阅额度挂钩）。由此：早先由 `credit` 推出的「hit/miss ≈ 1:30」**作废**——那是把账务积分当成了钱；真实计费比值以账单为准，即 **1:50**。
 - **可执行结论**：`adapterConfig.pricing` 应按账单填 `inputMissPerMillion: 0.25`、`inputHitPerMillion: 0.005`、`outputPerMillion: 1`、`currency: "USD"`；§7.1 示例里的 `currency: "CNY"` 会让显示金额高估一个汇率倍数。
+- **峰谷档（客户端价格表存不下）**：`GET /api/pricing` 的 `billing_expr` 显示 `deepseek-v4.1-flash` 按北京时间分档：`09:00–12:00`、`14:00–18:00` 为 `peak`（p×2.0 + c×8.0 + cr×0.04，即 miss **$0.50/M**、hit **$0.01/M**、out **$2/M**），其余时段 `offpeak` 为上述半价。客户端只能存一组数 → 已按 `offpeak` 配置，**白天实际花费是显示值的 2 倍**。
+- **`glm-5.3-flash`（同 provider 的 haiku 档）走经典倍率路径，无峰谷**：实测一条 `24 prompt + 4 completion` 的真实记录，`quota = round(24×0.4×0.25 + 4×0.4×3.5×0.25) = round(3.8) = 4` 完全对上（`group_ratio` 同为 0.25）。有效价：miss **$0.20/M**、hit **$0.0575/M**（`cache_ratio` 0.2875）、out **$0.70/M**。
+- **未配价格的两个 provider**：`gpt-6.1-sol`、`claude-sonnet-5-5` 当前上游持续 `502/503`，拿不到任何真实账单记录，分组倍率无法确定（它们的 `enable_groups` 与 deepseek 不同，不能套用 0.125）。因此**不写推导值**，两个 provider 的成本显示仍为 0；`/api/pricing` 里它们的系数已记录（gpt: `p×2 + c×10 + cr×0.1 + cc×2.5`，claude: `model_ratio 1 / completion 5 / cache 0.05`），待有成功请求后一条账单即可标定。
 
 **结论与边界**：现有多轮数据支持“目标网关曾报告与请求前缀变化相关的缓存 usage 模式”，但末段修改结果并非跨轮稳定；不能据此确定网关内部缓存 key、路由、TTL 或因果规则。`credit` 与 hit/miss 的相关性不等于金额定义或账单对账；费率复算也不等于真实成本确认。要确认计费收益，必须逐请求核对网关费用明细；要解释单轮差异，需对应 Request ID 的网关路由/缓存日志。当前不再重复发送长请求；没有账单或服务端日志时，不继续推测。P1/P2/P3 仍保持未启动。
 

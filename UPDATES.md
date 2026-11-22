@@ -33,6 +33,22 @@
 
 回归：`tests/gateway-billing.test.ts` 直读 fixture，锁住公式零误差、倍率区间、1:50 比值、有效单价、字段不全时返回 `undefined`（不拿估算值冒充账单）、脱敏不残留标识字段。
 
+### 已写入的 pricing 配置（`~/.claude/settings.json`）
+
+该 provider **原先没有配 `adapterConfig.pricing`**，所以成本显示恒为 0。按账单写入：
+
+| 位置 | 值 | 依据 |
+| --- | --- | --- |
+| `providers.keketoken.adapterConfig.pricing` | USD / miss 0.25 / hit 0.005 / out 1.0 | 495 条真实账单复核（**谷时**）|
+| `providers.keketoken.models["glm-5.3-flash"]`（含 `[1m]` 变体）| USD / miss 0.20 / hit 0.0575 / out 0.70 | 实测经典倍率路径（`24×0.4×0.25 + 4×0.4×3.5×0.25 = 3.8 → quota 4`）|
+
+两个附带事实：
+
+1. **深寻模型分峰谷档**：`09:00–12:00` 与 `14:00–18:00`（北京时间）为 peak，价格翻倍（miss $0.50/M、hit $0.01/M、out $2/M）。客户端价格表只能存一组数，所以白天显示的成本是实际的一半。
+2. **另两个 provider 故意不配**：`gpt-6.1-sol`、`claude-sonnet-5-5` 当前上游持续 `502/503`，拿不到真实账单记录，分组倍率无法确定（`enable_groups` 与 deepseek 不同）。宁可不配（显示 0），也不写一个可能错 4 倍的推导管数；等它们能调通，一条成功请求即可标定。
+
+验证方式：用应用自己的链路回放（`initAdapters()` → `getCurrentAdapter('keketoken').getPricing(model)` → `calculateUSDCost`），`1M miss` 分别得到 `$0.25`（deepseek，带不带 `[1m]` 都一样）与 `$0.20`（glm），币种符号 `$`。旧设置已备份为 `settings.json.bak-<时间戳>`。
+
 ## 2026-11-23 — provider 错误样本探针
 
 背景：计划文档 §6.2 要写 `error-classify.ts`，但本链路独有的事实——目标网关对「上下文超长 / 媒体超限」的真实措辞——未知。文档约束：不许照抄 Anthropic / OpenAI 措辞去猜。
