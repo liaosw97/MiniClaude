@@ -358,19 +358,20 @@ function toAnthropicErrorResponse(
     typeof (err as { status?: unknown }).status === 'number'
       ? (err as { status: number }).status
       : 500
+  // 上游机器可读错误码（OpenAI SDK APIError#code）。文案会被上游包装/截断甚至
+  // 本地化（keketoken 的 403 message 是中文），只有 code 是稳定可匹配的字段 ——
+  // 因此必须原样写进 Anthropic 错误信封，供 error-classify 使用。
+  const upstreamCode =
+    err && typeof err === 'object' && 'code' in err
+      ? (err as { code?: unknown }).code
+      : undefined
   // 404 + 协议是 host 启发式猜出来的 → 最可能的原因是「端点其实是 Anthropic
   // Messages 格式，被当成 Chat Completions 发过去」。报错本身给出下一步动作，
   // 而不是让用户对着一条 404 自行猜测（#8 衍生的可诊断性改造）。
   // #3：上下文超长文案归一化（errors.ts 只认 "prompt is too long: N tokens > M"）
   const normalizedMessage = normalizeContextLengthMessage(
     err instanceof Error ? err.message : String(err),
-    {
-      status,
-      code:
-        err && typeof err === 'object' && 'code' in err
-          ? (err as { code?: unknown }).code
-          : undefined,
-    },
+    { status, code: upstreamCode },
   )
 
   const message =
@@ -392,10 +393,24 @@ function toAnthropicErrorResponse(
             : status === 400
               ? 'invalid_request_error'
               : 'api_error'
-  return new Response(JSON.stringify({ type: 'error', error: { type, message } }), {
-    status,
-    headers: { 'content-type': 'application/json' },
-  })
+  return new Response(
+    JSON.stringify({
+      type: 'error',
+      error: {
+        type,
+        message,
+        // Anthropic 信封本身没有 code 字段；多带一个不影响 SDK 解析，
+        // 但让 classifyProviderError 不必依赖本地化文案。
+        ...(typeof upstreamCode === 'string' && upstreamCode.trim()
+          ? { code: upstreamCode }
+          : {}),
+      },
+    }),
+    {
+      status,
+      headers: { 'content-type': 'application/json' },
+    },
+  )
 }
 
 // ---------------------------------------------------------------------------

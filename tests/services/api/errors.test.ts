@@ -17,10 +17,12 @@ vi.mock('@anthropic-ai/sdk', () => ({
   APIError: class APIError extends Error {
     status: number
     headers: any
-    constructor(message: string, status: number) {
+    error?: any
+    constructor(message: string, status: number, error?: any) {
       super(message)
       this.name = 'APIError'
       this.status = status
+      this.error = error
       this.headers = {
         get: vi.fn(() => null),
       }
@@ -273,10 +275,25 @@ describe('api/errors', () => {
       const error = new Error('Something else')
       expect(classifyAPIError(error)).toBe('unknown')
     })
+
+    it('403 + code=model_not_allowed → model_not_allowed（不是 auth_error）', () => {
+      const error = new APIError('令牌无权访问模型 x', 403, {
+        type: 'permission_error',
+        code: 'model_not_allowed',
+        message: '令牌无权访问模型 x',
+      })
+      expect(classifyAPIError(error)).toBe('model_not_allowed')
+    })
+
+    it('403 无 code → 仍是 auth_error（真凭据问题不得被带走）', () => {
+      expect(classifyAPIError(new APIError('Invalid x-api-key', 403))).toBe(
+        'invalid_api_key',
+      )
+      expect(classifyAPIError(new APIError('forbidden', 403))).toBe('auth_error')
+    })
   })
 
-  describe('getAssistantMessageFromError（#8.1 反向协议提示）', () => {
-    it('400 + 未声明 type + 非官方 host → 追加 openai-compatible 建议', () => {
+  describe('getAssistantMessageFromError（#8.1 反向协议提示）', () => {    it('400 + 未声明 type + 非官方 host → 追加 openai-compatible 建议', () => {
       vi.mocked(shouldSuggestOpenAICompatibleType).mockReturnValue(true)
       const msg = getAssistantMessageFromError(
         new APIError('The upstream request could not be completed.', 400),
@@ -296,6 +313,34 @@ describe('api/errors', () => {
       const text = (msg.message.content as Array<{ text: string }>)[0]!.text
       expect(text).not.toContain('openai-compatible')
       expect(text).toContain('plain 400')
+    })
+  })
+
+  // 实测 keketoken：403 permission_error + code=model_not_allowed，message 是中文。
+  // 令牌本身是好的，引导 /login 只会白跑一趟。
+  describe('getAssistantMessageFromError（403 模型权限）', () => {
+    it('code=model_not_allowed → 引导 /model，不提 /login', () => {
+      const msg = getAssistantMessageFromError(
+        new APIError('令牌无权访问模型 deepseek-v4.1-flash', 403, {
+          type: 'permission_error',
+          code: 'model_not_allowed',
+          message: '令牌无权访问模型 deepseek-v4.1-flash',
+        }),
+        'deepseek-v4.1-flash',
+      )
+      const text = (msg.message.content as Array<{ text: string }>)[0]!.text
+      expect(text).toContain('not allowed for this token')
+      expect(text).toContain('/model')
+      expect(text).not.toContain('/login')
+    })
+
+    it('403 无 code → 仍按凭据问题引导 /login', () => {
+      const msg = getAssistantMessageFromError(
+        new APIError('forbidden', 403),
+        'deepseek-v4.1-flash',
+      )
+      const text = (msg.message.content as Array<{ text: string }>)[0]!.text
+      expect(text).toContain('/login')
     })
   })
 })

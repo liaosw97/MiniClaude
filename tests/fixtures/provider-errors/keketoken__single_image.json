@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "capturedAt": "2026-11-22T16:46:33.646Z",
+  "provider": "keketoken",
+  "protocol": "openai-compatible",
+  "endpointHost": "api.keketoken.com",
+  "requestPath": "/chat/completions",
+  "model": "deepseek-v4.1-flash",
+  "scenario": "single_image",
+  "scenarioKind": "single_image",
+  "exploratory": false,
+  "note": "单张 1x1 PNG：区分「模型不支持图片」与「图片数量超限」的基线",
+  "requestShape": {
+    "messages": 1,
+    "contentTypes": [
+      "text",
+      "image"
+    ],
+    "approxPromptTokens": 78,
+    "approxBytes": 309,
+    "bodySha256_8": "0acec13b"
+  },
+  "status": 400,
+  "outcome": "rejected",
+  "elapsedMs": 1399,
+  "responseHeaders": {
+    "content-type": "application/json; charset=utf-8",
+    "x-request-id": "510efbd4-20eb-4011-89a1-69fa80e0beef",
+    "server": "nginx"
+  },
+  "parsedError": {
+    "type": "server_error",
+    "code": "400",
+    "message": "upstream 400: sue. Please start a new task, switch models, or try again later.\",\"zh\":\"这次对话的内容这个模型不接受，与网络无关。请新建任务、换个模型或稍后重试。\",\"zh-hant\":\"本次對話內容此模型不接受，與網路無關。請新建任務、切換模型或稍後重試。\"},\"actions\":[\"SWITCH_MODEL\",\"SUBMIT_FEEDBACK\",\"NEW_CONVERSATION\"]}"
+  },
+  "rawText": "{\"error\":{\"message\":\"upstream 400: sue. Please start a new task, switch models, or try again later.\\\",\\\"zh\\\":\\\"这次对话的内容这个模型不接受，与网络无关。请新建任务、换个模型或稍后重试。\\\",\\\"zh-hant\\\":\\\"本次對話內容此模型不接受，與網路無關。請新建任務、切換模型或稍後重試。\\\"},\\\"actions\\\":[\\\"SWITCH_MODEL\\\",\\\"SUBMIT_FEEDBACK\\\",\\\"NEW_CONVERSATION\\\"]}\",\"type\":\"server_error\",\"param\":null,\"code\":\"400\"}}",
+  "rawTextTruncated": false
+}

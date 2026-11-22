@@ -38,14 +38,32 @@
 
 新增三个待跑场景：`single_image`（单图基线）、`images_2/10/50`（数量梯度）、`context_length_x2`（两倍窗口逼出超长）；`--scenario` 改为可重复。
 
-下一步：
+第三轮采样（图片数量梯度，真实运行）：
 
-```bash
-bun run probe:provider-errors --yes --scenario single_image   --scenario images_2 --scenario images_10 --scenario images_50
-# 可选，约 ¥0.5 量级：--scenario context_length_x2
-```
+| 图片数 | 结果 |
+| --- | --- |
+| 1 | `400 server_error` / `code:"400"` |
+| 2 / 10 / 50 / 150 | 同上，文案**逐字相同** |
 
-拿到结果后再写 `error-classify.ts`。
+结论：1 张就失败、各档文案不变 ⇒ 这不是「媒体尺寸/数量超限」，而是**模型能力不接受媒体**。所以：
+
+- **不**把这条文案扩进 `isMediaSizeError`（那会让媒体恢复删掉用户图片后重试，比不恢复更糟）；
+- 用户侧已有既有兜底：「400 + 会话含图片」 → 提示切换到视觉模型，不动用户图片；
+- `context_length_x2` 仍未跑（约 ¥0.5 量级）：本网关至今没返回过任何超长错误。
+
+## 2026-11-23 — provider 错误语义分类器
+
+新增 `src/services/api/protocol/error-classify.ts`（`classifyProviderError`），只做三件事，每条都有 fixture 支撑：
+
+| 规则 | 依据 |
+| --- | --- |
+| 读机器可读 `code`：`model_not_allowed` / `context_length_exceeded` | 文案会本地化（中文）并被上游截断（`upstream 400: sue. …`），不可匹配 |
+| PTL 兜底认 `prompt is too long` | shim 已把各家超长文案归一化成这个带数字的句式 |
+| 保留 Anthropic 媒体尺寸措辞表 | 已确认的旧路径不回退；`isMediaSizeError` 改为委托分类器（单一事实源） |
+
+顺带修一个真实错向：上游 `code` 原先在 shim（`openai-fetch-adapter.ts#toAnthropicErrorResponse`）里被丢掉，导致 `403 + model_not_allowed` 落进通用 401/403 分支，提示「Please run /login」——**凭据其实是好的**，白跑一趟。现在 `code` 会写进 Anthropic 错误信封，`getAssistantMessageFromError` 与 `classifyAPIError` 都据此分流（`model_not_allowed` → 引导 `/model`）。
+
+回归：`tests/services/api/provider-error-classify.test.ts` 逐条读 `tests/fixtures/provider-errors/*.json` 断言，包括反向断言「图片梯度场景不得归为 `media_size` / `context_length`」；`tests/services/api/openai-fetch-adapter.test.ts` 断言信封保留 `code`（无 code 时不凭空造）。
 
 ## 2026-11-23 — 媒体超限恢复（strip-retry）
 

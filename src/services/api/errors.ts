@@ -50,6 +50,7 @@ import {
 } from '../claudeAiLimits.js'
 import { shouldProcessRateLimits } from '../rateLimitMocking.js' // Used for /mock-limits command
 import { extractConnectionErrorDetails, formatAPIError } from './errorUtils.js'
+import { classifyProviderError } from './protocol/error-classify.js'
 
 export const API_ERROR_MESSAGE_PREFIX = 'API Error'
 
@@ -129,13 +130,12 @@ export function getPromptTooLongTokenGap(
  * isMediaSizeError(errorDetails) is tautologically true for that path. API
  * wording drift causes graceful degradation (errorDetails stays undefined,
  * caller short-circuits), not a false negative.
+ *
+ * 措辞表已移到 `services/api/protocol/error-classify.ts#matchesAnthropicMediaSize`，
+ * 与 provider 级语义分类共用同一张表（单一事实源）。
  */
 export function isMediaSizeError(raw: string): boolean {
-  return (
-    (raw.includes('image exceeds') && raw.includes('maximum')) ||
-    (raw.includes('image dimensions exceed') && raw.includes('many-image')) ||
-    /maximum of \d+ PDF pages/.test(raw)
-  )
+  return classifyProviderError({ message: raw }) === 'media_size'
 }
 
 /**
@@ -860,6 +860,27 @@ export function getAssistantMessageFromError(
     })
   }
 
+  // 令牌/模型权限：实测 keketoken 返回 `403 permission_error` + `code=model_not_allowed`，
+  // message 是中文「令牌无权访问模型 …」（见 tests/fixtures/provider-errors/）。
+  // 凭据本身是好的——引导 /login 只会白跑一趟，可执行动作是 /model。
+  // 必须读 code：同一个 403 也可能是真的凭据问题，不能按状态码一刀切。
+  if (
+    error instanceof APIError &&
+    classifyProviderError({
+      code: getProviderErrorCode(error),
+      message: error.message,
+    }) === 'model_not_allowed'
+  ) {
+    const switchCmd = getIsNonInteractiveSession() ? '--model' : '/model'
+    const fallbackSuggestion = getModelFallbackSuggestion(model)
+    return createAssistantAPIErrorMessage({
+      content: fallbackSuggestion
+        ? `The model ${model} is not allowed for this token. Try ${switchCmd} to switch to ${fallbackSuggestion}, or ask your admin to enable this model.`
+        : `The model ${model} is not allowed for this token. Run ${switchCmd} to pick a different model, or ask your admin to enable access.`,
+      error: 'invalid_request',
+    })
+  }
+
   // Generic handler for other 401/403 authentication errors
   if (
     error instanceof APIError &&
@@ -950,6 +971,16 @@ export function getAssistantMessageFromError(
     content: API_ERROR_MESSAGE_PREFIX,
     error: 'unknown',
   })
+}
+
+/**
+ * 上游机器可读错误码。OpenAI 兼容路由由 shim 写进 Anthropic 错误信封
+ * （`openai-fetch-adapter.ts#toAnthropicErrorResponse`）；Anthropic 原生响应不带 code。
+ */
+export function getProviderErrorCode(error: unknown): string | undefined {
+  if (!(error instanceof APIError)) return undefined
+  const body = error.error as { code?: unknown } | undefined
+  return typeof body?.code === 'string' ? body.code : undefined
 }
 
 /**
@@ -1137,6 +1168,17 @@ export function classifyAPIError(error: unknown): string {
     )
   ) {
     return 'oauth_org_not_allowed'
+  }
+
+  if (
+    error instanceof APIError &&
+    (error.status === 401 || error.status === 403) &&
+    classifyProviderError({
+      code: getProviderErrorCode(error),
+      message: error.message,
+    }) === 'model_not_allowed'
+  ) {
+    return 'model_not_allowed'
   }
 
   // Generic auth errors

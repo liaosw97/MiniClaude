@@ -1109,8 +1109,57 @@ describe('#3 上下文超长错误归一化', () => {
   })
 })
 
-describe('#3 归一化幂等性', () => {
-  it('已归一化文案不再重复包装（带数字与不带数字两种形态）', () => {
+// ---------------------------------------------------------------------------
+// 上游机器可读 code 必须逃过 Anthropic 信封（error-classify 依此判定，
+// 因为真实网关的 message 是本地化文案，见 tests/fixtures/provider-errors/）
+// ---------------------------------------------------------------------------
+
+describe('上游 error.code 透传到 Anthropic 信封', () => {
+  async function callWithBody(status: number, body: unknown) {
+    const mock = await startMockServer(() => ({
+      status,
+      body: JSON.stringify(body),
+    }))
+    servers.push(mock)
+    const adapter = new OpenAICompatibleAdapter({
+      baseURL: `${mock.url}/v1`,
+      apiKey: 'test-key',
+    })
+    const shim = createOpenAIFetchAdapter({ adapter })
+    const resp = await shim(
+      new Request('http://placeholder/v1/messages', {
+        method: 'POST',
+        body: anthropicStreamBody({ stream: false }),
+      }),
+    )
+    return { resp, parsed: JSON.parse(await resp.text()) }
+  }
+
+  it('403 model_not_allowed（中文 message）→ code 保留', async () => {
+    const { resp, parsed } = await callWithBody(403, {
+      error: {
+        message: '令牌无权访问模型 deepseek-v4.1-flash__probe_nonexistent',
+        type: 'access_denied',
+        param: null,
+        code: 'model_not_allowed',
+      },
+    })
+    expect(resp.status).toBe(403)
+    expect(parsed.error.type).toBe('permission_error')
+    expect(parsed.error.code).toBe('model_not_allowed')
+    // 文案保持中文原文，不被改写
+    expect(parsed.error.message).toContain('令牌无权访问模型')
+  })
+
+  it('没有 code 的错误不凭空造一个', async () => {
+    const { parsed } = await callWithBody(403, {
+      error: { message: 'forbidden', type: 'permission_error' },
+    })
+    expect(parsed.error.code).toBeUndefined()
+  })
+})
+
+describe('#3 归一化幂等性', () => {  it('已归一化文案不再重复包装（带数字与不带数字两种形态）', () => {
     const withNumbers = 'prompt is too long: 9000 tokens > 8192 tokens'
     expect(normalizeContextLengthMessage(withNumbers, { status: 400 })).toBe(withNumbers)
 
