@@ -10,6 +10,7 @@
 |---|---|
 | 2026-11-23 | 媒体超限恢复落地：新增 `src/query/mediaRecovery.ts`（strip-retry，不依赖 ant-only `REACTIVE_COMPACT` 门控），§6.1 缺口 1/4 关闭 |
 | 2026-11-23 | 新增 provider 错误样本探针 `scripts/probe-provider-errors.ts`（默认 dry-run，产物写 `tests/fixtures/provider-errors/`，正文与密钥不落盘），§6.2 行动项可执行 |
+| 2026-11-23 | 首次采样：捕获 keketoken 的 `403 access_denied / model_not_allowed`（中文 message）；修正探针 preflight——原按状态码判会把「模型权限」误当鉴权失败并停掉采集；§6.2 补「不按状态码、不按英文措辞」两条设计约束 |
 | 2026-11-21 | 落地 `adapterConfig.pricing`（每百万 token、provider/per-model 两级）并接入 cost-tracker，成本显示币种跟随配置；§7.1 从“未实现字段”改为实际 schema |
 | 2026-11-21 | 新增 E1 对齐器（`align-cache-obs-trace`）与 `trace repair`；实测 164/164 请求 hash 与 usage 双侧一致，2026-11-10 trace 的 turn=38/39 配对缺口定位为写入交错并修复 |
 | 2026-11-21 | 恢复会话级前缀比较（按会话+agent 血缘隔离，见 §4.2/§4.3）；重写 §6.1（413 已有 `tryCompactForOverflow` 兜底，原“任何 413 直接终止”判断作废）；删除已过期的 `tsc` 1953 错误约束与已修复的 `reasoningEffortMap` 风险；附录 B 行号改为符号锚点并新增文档锚点测试 |
@@ -486,7 +487,12 @@ export function classifyProviderError(statusCode: number, body: unknown): Provid
 |---|---|
 | Anthropic | HTTP 413 / `prompt is too long` |
 | OpenAI 官方 | HTTP 400 + `code: 'context_length_exceeded'` |
-| 当前网关（keketoken） | **未知** |
+| 当前网关（keketoken） | 超长/媒体措辞**仍未知**；已实测的是「模型级权限」（见下）|
+
+**已捕获的真实样本（2026-11-23，`tests/fixtures/provider-errors/keketoken__control_invalid_model.json`）**：请求不存在的模型 → `403`，信封 `{error:{message,type,code,param}}`，`type=access_denied` / `code=model_not_allowed`，**message 是中文**（`令牌无权访问模型 …`）。两个教训写进分类器设计：
+
+1. **不能按状态码分类**：同一个 `403` 既可能是凭据问题，也可能是模型权限问题；必须读 `code` / `type`。
+2. **不能按英文措辞匹配**：这家网关的错误文案是中文，`isMediaSizeError` 现有的英文子串（`image exceeds maximum` 等）在本链路极可能永不命中——这正是 §6.1 媒体恢复的已知限制。
 
 **行动项**：先发一次故意超长的请求，把网关真实响应体存入 `tests/fixtures/provider-errors/`，再据此写分类。样本来源不必手抄：trace 已保留非 JSON 错误体（`src/services/trace/traceRecorder.ts#RAW_BODY_MAX_CHARS`，上限 8192 字符），可从 trace 直接导出作 fixture。
 

@@ -19,7 +19,13 @@
 
 验证：`bun run typecheck` 0 错误；`bun run vitest run` 224 文件 / 2147 用例通过（3 skipped）；两条协议路由的 dry-run 均正常（`keketoken` → `/chat/completions`，`keketoken-claude` → `/messages`），**尚未真正发送请求**。
 
-下一步：跑 `bun run probe:provider-errors --provider keketoken --yes` 采集样本，再据 `rawText` 写 `error-classify.ts` 并扩 `isMediaSizeError` 词表。
+首次采样（2026-11-23，真实运行 `--yes`）暴露了探针自己的 bug：preflight 按状态码判鉴权，而 keketoken 对「不存在的模型」返回 `403 access_denied / model_not_allowed` —— 令牌其实有效，采集却被误停。
+
+已修：`judgePreflight` 改为读 `code`/`type` 与文案判定（401 或 key/token 类 code/中文「令牌无效」→ `auth_failed`；`model_not_allowed` → 通过），控制场景的 fixture 增记 `preflightVerdict`。用例直接拿这条真实样本锁死（`tests/probe-provider-errors.test.ts`）。
+
+这条样本的额外价值：信封是 `{error:{message,type,code,param}}`，且 **message 是中文**。因此分类器既不能按状态码判（403 有两种含义），也不能按英文措辞匹配（`isMediaSizeError` 的英文子串在本链路极可能永不命中）。
+
+下一步：重跑 `bun run probe:provider-errors --provider keketoken --yes` 拿到 `context_length` / `many_images` 样本，再据 `rawText` 写 `error-classify.ts` 并扩 `isMediaSizeError` 词表。
 
 ## 2026-11-23 — 媒体超限恢复（strip-retry）
 

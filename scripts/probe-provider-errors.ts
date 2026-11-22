@@ -396,6 +396,8 @@ export type ProbeRecord = {
   }
   status: number | null
   outcome: 'rejected' | 'accepted' | 'network_error'
+  /** 仅控制场景：端点/鉴权是否可用。与 HTTP outcome 不同——403 model_not_allowed 也算 ok。 */
+  preflightVerdict?: PreflightVerdict
   elapsedMs: number
   responseHeaders: Record<string, string>
   parsedError: { type?: string; code?: string; message?: string } | null
@@ -447,6 +449,47 @@ export function extractErrorEnvelope(
     message: pick('message'),
   }
   return envelope.type || envelope.code || envelope.message ? envelope : null
+}
+
+export type PreflightVerdict = 'ok' | 'auth_failed'
+
+/**
+ * preflight 只回答一个问题：端点可达、令牌可用吗？
+ *
+ * 不能按状态码判：目标网关（keketoken）对「不存在的模型」返回
+ * `403 access_denied / model_not_allowed`，而令牌其实是有效的——把这当鉴权失败
+ * 会误停整个采集。真正的凭据问题表现为 401 或 code/文案里的 key/token 字样。
+ */
+export function judgePreflight(params: {
+  status: number | null
+  parsedError: { type?: string; code?: string; message?: string } | null
+  rawText: string
+}): PreflightVerdict {
+  const { status, parsedError, rawText } = params
+  if (status === null) return 'ok'
+
+  const code = `${parsedError?.code ?? ''} ${parsedError?.type ?? ''}`.toLowerCase()
+  const message = (parsedError?.message ?? rawText).toLowerCase()
+
+  // 模型级权限：preflight 目的已达成（端点可达、令牌被接受并回了业务错误）。
+  if (/model_not_allowed|model.*not.*(found|exist)/.test(code)) return 'ok'
+
+  if (status === 401) return 'auth_failed'
+  if (
+    /invalid[_ ]?api[_ ]?key|invalid[_ ]?token|token[_ ]?expired|unauthorized|authentication|unauthenticated/.test(
+      code,
+    )
+  ) {
+    return 'auth_failed'
+  }
+  if (
+    /incorrect api key|invalid.*(api.?key|token)|请提供.*(令牌|密钥)|(令牌|密钥)(无效|已过期|不能为空|不存在)/.test(
+      message,
+    )
+  ) {
+    return 'auth_failed'
+  }
+  return 'ok'
 }
 
 /** 响应头只保留排障需要的几个；`set-cookie` 之类一律丢弃。 */
@@ -654,11 +697,16 @@ if (import.meta.main) {
     }
 
     const summary = summarizeProbeResponse({ status, rawText, headers })
+    const preflightVerdict =
+      scenario.kind === 'control'
+        ? judgePreflight({ status, parsedError: summary.parsedError, rawText })
+        : undefined
     const record: ProbeRecord = {
       ...baseRecord(scenario, target, bodySha),
       status,
       elapsedMs: Math.round(performance.now() - started),
       ...summary,
+      ...(preflightVerdict ? { preflightVerdict } : {}),
     }
     records.push(record)
     await writeRecord(config.outDir, record)
@@ -669,17 +717,20 @@ if (import.meta.main) {
           : ''),
     )
 
-    // preflight 若连鉴权/端点都不通，继续跑只会浪费钱。
-    if (scenario.kind === 'control' && status >= 400 && !config.force && selected.length > 1) {
-      const looksLikeAuth =
-        status === 401 ||
-        status === 403 ||
-        /unauthorized|invalid.*(api|token|key)|authentication/i.test(rawText)
-      if (looksLikeAuth) {
+    // preflight 若连鉴权/端点都不通，继续跑只会浪费钱。状态码不可单独作依据：
+    // 403 既可能是凭据问题，也可能是 model_not_allowed（令牌有效）。
+    if (scenario.kind === 'control' && !config.force && selected.length > 1) {
+      if (preflightVerdict === 'auth_failed') {
         console.error(
           'preflight 未通过（鉴权/端点问题），已停止。修好配置后重跑，或加 --force 继续。',
         )
         break
+      }
+      if (status !== null && status >= 400) {
+        console.log(
+          `preflight 通过：网关回了业务错误（${summary.parsedError?.code ?? status}），` +
+            '说明端点可达、令牌被接受，继续采集。',
+        )
       }
     }
   }

@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "capturedAt": "2026-11-22T16:26:54.284Z",
+  "provider": "keketoken",
+  "protocol": "openai-compatible",
+  "endpointHost": "api.keketoken.com",
+  "requestPath": "/chat/completions",
+  "model": "deepseek-v4.1-flash",
+  "scenario": "control_invalid_model",
+  "scenarioKind": "control",
+  "exploratory": false,
+  "note": "不存在的模型：验证端点/鉴权可用，并给出网关错误信封形状（不消耗 token）",
+  "requestShape": {
+    "messages": 1,
+    "contentTypes": [
+      "text"
+    ],
+    "approxPromptTokens": 32,
+    "approxBytes": 126,
+    "bodySha256_8": "896670b7"
+  },
+  "status": 403,
+  "outcome": "rejected",
+  "elapsedMs": 659,
+  "responseHeaders": {
+    "content-type": "application/json; charset=utf-8",
+    "x-request-id": "916a2dd0-c199-4991-bf1b-fd8567301898",
+    "server": "nginx"
+  },
+  "parsedError": {
+    "type": "access_denied",
+    "code": "model_not_allowed",
+    "message": "令牌无权访问模型 deepseek-v4.1-flash__probe_nonexistent"
+  },
+  "rawText": "{\"error\":{\"message\":\"令牌无权访问模型 deepseek-v4.1-flash__probe_nonexistent\",\"type\":\"access_denied\",\"param\":null,\"code\":\"model_not_allowed\"}}",
+  "rawTextTruncated": false
+}

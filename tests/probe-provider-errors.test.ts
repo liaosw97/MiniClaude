@@ -12,6 +12,7 @@ import {
   longText,
   normalizeModelName,
   oversizedPngBase64,
+  judgePreflight,
   parseProbeArgs,
   selectProviderTarget,
   selectScenarios,
@@ -196,6 +197,75 @@ describe('oversizedPngBase64', () => {
 
   it('crc32 matches the standard known vector', () => {
     expect(crc32(new TextEncoder().encode('123456789'))).toBe(0xcbf43926)
+  })
+})
+
+describe('judgePreflight', () => {
+  // 真实捕获（2026-11-23，keketoken）：不存在的模型 → 403 但令牌有效。
+  const REAL_MODEL_NOT_ALLOWED = {
+    status: 403,
+    parsedError: {
+      type: 'access_denied',
+      code: 'model_not_allowed',
+      message: '令牌无权访问模型 deepseek-v4.1-flash__probe_nonexistent',
+    },
+    rawText:
+      '{"error":{"message":"令牌无权访问模型 deepseek-v4.1-flash__probe_nonexistent","type":"access_denied","param":null,"code":"model_not_allowed"}}',
+  }
+
+  it('treats the real gateway 403 model_not_allowed as preflight ok', () => {
+    expect(judgePreflight(REAL_MODEL_NOT_ALLOWED)).toBe('ok')
+  })
+
+  it('flags credential failures from status 401 or key/token codes', () => {
+    expect(judgePreflight({ status: 401, parsedError: null, rawText: '' })).toBe(
+      'auth_failed',
+    )
+    expect(
+      judgePreflight({
+        status: 403,
+        parsedError: { code: 'invalid_api_key', message: 'bad key' },
+        rawText: '',
+      }),
+    ).toBe('auth_failed')
+    expect(
+      judgePreflight({
+        status: 401,
+        parsedError: { type: 'authentication_error', message: 'nope' },
+        rawText: '',
+      }),
+    ).toBe('auth_failed')
+  })
+
+  it('flags Chinese credential wording and does not confuse it with model permission', () => {
+    expect(
+      judgePreflight({
+        status: 400,
+        parsedError: { message: '令牌无效' },
+        rawText: '',
+      }),
+    ).toBe('auth_failed')
+    expect(
+      judgePreflight({
+        status: 400,
+        parsedError: { message: '请提供 API 密钥' },
+        rawText: '',
+      }),
+    ).toBe('auth_failed')
+    // 「无权访问」是权限，不是凭据。
+    expect(
+      judgePreflight({
+        status: 403,
+        parsedError: { message: '令牌无权访问该分组' },
+        rawText: '',
+      }),
+    ).toBe('ok')
+  })
+
+  it('passes on network errors so the caller can report them separately', () => {
+    expect(judgePreflight({ status: null, parsedError: null, rawText: '' })).toBe(
+      'ok',
+    )
   })
 })
 
