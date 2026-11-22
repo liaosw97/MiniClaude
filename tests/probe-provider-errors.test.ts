@@ -57,6 +57,14 @@ describe('parseProbeArgs', () => {
     expect(parseProbeArgs(['--scenario', 'many_images']).scenarios).toEqual([
       'many_images',
     ])
+    expect(
+      parseProbeArgs([
+        '--scenario',
+        'single_image',
+        '--scenario',
+        'images_10',
+      ]).scenarios,
+    ).toEqual(['single_image', 'images_10'])
   })
 })
 
@@ -116,6 +124,11 @@ describe('buildProbeScenarios', () => {
       'control_invalid_model',
       'context_length',
       'many_images',
+      'single_image',
+      'images_2',
+      'images_10',
+      'images_50',
+      'context_length_x2',
       'oversized_image',
     ])
 
@@ -125,19 +138,37 @@ describe('buildProbeScenarios', () => {
       .content
     expect(content.length).toBe(4400)
 
+    // 两倍窗口场景用于逼网关真报“超长”。
+    const doubled = scenarios.find(s => s.name === 'context_length_x2')!
+    expect(
+      (doubled.body.messages as Array<{ content: string }>)[0]!.content.length,
+    ).toBe(8000)
+
     const images = scenarios.find(s => s.name === 'many_images')!
     const parts = (images.body.messages as Array<{ content: unknown[] }>)[0]!
       .content
     expect(parts).toHaveLength(4) // text + 3 images
+
+    // 梯度场景：用来区分「不支持图片」与「数量超限」。
+    const single = scenarios.find(s => s.name === 'single_image')!
+    expect(
+      (single.body.messages as Array<{ content: unknown[] }>)[0]!.content,
+    ).toHaveLength(2)
+    const ten = scenarios.find(s => s.name === 'images_10')!
+    expect(
+      (ten.body.messages as Array<{ content: unknown[] }>)[0]!.content,
+    ).toHaveLength(11)
   })
 
   it('uses anthropic image blocks on the anthropic protocol', () => {
-    const [control, , many] = buildProbeScenarios(
+    const scenarios = buildProbeScenarios(
       { ...target, protocol: 'anthropic' },
       { exceedTokens: 10, manyImageCount: 1 },
     )
-    expect(control!.body.stream).toBe(false)
-    const parts = (many!.body.messages as Array<{ content: unknown[] }>)[0]!
+    const control = scenarios.find(s => s.name === 'control_invalid_model')!
+    expect(control.body.stream).toBe(false)
+    const many = scenarios.find(s => s.name === 'many_images')!
+    const parts = (many.body.messages as Array<{ content: unknown[] }>)[0]!
       .content[1] as { type: string; source: { type: string } }
     expect(parts.type).toBe('image')
     expect(parts.source.type).toBe('base64')
@@ -152,10 +183,15 @@ describe('buildProbeScenarios', () => {
       selectScenarios(scenarios, { scenarios: undefined, all: false }).map(
         scenario => scenario.name,
       ),
-    ).not.toContain('oversized_image')
+    ).toEqual([
+      'control_invalid_model',
+      'context_length',
+      'many_images',
+      'single_image',
+    ])
     expect(
       selectScenarios(scenarios, { scenarios: undefined, all: true }),
-    ).toHaveLength(4)
+    ).toHaveLength(9)
   })
 
   it('filters by name and returns nothing for an unknown name', () => {

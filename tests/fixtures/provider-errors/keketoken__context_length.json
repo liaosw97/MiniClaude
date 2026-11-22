@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "capturedAt": "2026-11-22T16:32:20.336Z",
+  "provider": "keketoken",
+  "protocol": "openai-compatible",
+  "endpointHost": "api.keketoken.com",
+  "requestPath": "/chat/completions",
+  "model": "deepseek-v4.1-flash",
+  "scenario": "context_length",
+  "scenarioKind": "context_length",
+  "exploratory": false,
+  "note": "约 1,008,000 token 的纯文本输入（窗口 1,000,000 + 8,000）",
+  "requestShape": {
+    "messages": 1,
+    "contentTypes": [
+      "text"
+    ],
+    "approxPromptTokens": 1008026,
+    "approxBytes": 4032103,
+    "bodySha256_8": "16609c7a"
+  },
+  "status": 200,
+  "outcome": "accepted",
+  "elapsedMs": 12094,
+  "responseHeaders": {
+    "content-type": "application/json; charset=utf-8",
+    "x-request-id": "47ee395b-8224-48be-8cc9-aafa6abf3cf8",
+    "server": "nginx"
+  },
+  "parsedError": null,
+  "rawText": "{\"id\": \"01a20419d80471ec98723b9c81b72538\", \"object\": \"chat.completion\", \"created\": 1795365141, \"model\": \"deepseek-v4.1-flash\", \"choices\": [{\"index\": 0, \"message\": {\"role\": \"assistant\", \"content\": \"\", \"reasoning_content\": \"We\"}, \"finish_reason\": \"length\"}], \"usage\": {\"prompt_tokens\": 896037, \"completion_tokens\": 1, \"total_tokens\": 896038, \"completion_tokens_details\": {\"accepted_prediction_tokens\": 0, \"audio_tokens\": 0, \"reasoning_tokens\": 1, \"rejected_prediction_tokens\": 0, \"cached_tokens\": 0}, \"prompt_tokens_details\": {\"accepted_prediction_tokens\": 0, \"audio_tokens\": 0, \"reasoning_tokens\": 0, \"rejected_prediction_tokens\": 0, \"cached_tokens\": 0}, \"prompt_cache_hit_tokens\": 0, \"prompt_cache_miss_tokens\": 896037, \"cache_read_input_tokens\": 0, \"cache_creation_input_tokens\": 0, \"prompt_cache_write_tokens\": 0, \"completion_thinking_tokens\": 1, \"credit\": 29.44, \"cached_tokens\": 0, \"quota\": {\"model\": \"deepseek-v4.1-flash\", \"percent\": 49, \"reset_at\": \"1795430112\", \"shared_models\": []}}, \"elapsed_ms\": 133, \"first_chunk_at\": 1795365140.967171}",
+  "rawTextTruncated": false
+}

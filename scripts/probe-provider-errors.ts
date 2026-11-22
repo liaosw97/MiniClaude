@@ -42,7 +42,7 @@ export type ProviderTarget = {
 
 export type ProbeScenario = {
   name: string
-  kind: 'control' | 'context_length' | 'many_images' | 'oversized_image'
+  kind: 'control' | 'context_length' | 'many_images' | 'single_image' | 'oversized_image'
   body: Record<string, unknown>
   /** 粗略估算（4 字符/token），仅用于发送前提示量级。 */
   approxPromptTokens: number
@@ -75,7 +75,12 @@ export function parseProbeArgs(argv: string[]): ProbeConfig {
   }
   const has = (flag: string) => argv.includes(flag)
   const protocol = value('--protocol')
-  const scenario = value('--scenario')
+  const scenarioNames: string[] = []
+  for (let index = 0; index < argv.length; index += 1) {
+    if (argv[index] === '--scenario' && argv[index + 1]) {
+      scenarioNames.push(argv[index + 1] as string)
+    }
+  }
 
   return {
     settingsPath: value('--settings') ?? join(homedir(), '.claude', 'settings.json'),
@@ -92,7 +97,7 @@ export function parseProbeArgs(argv: string[]): ProbeConfig {
     dryRun: !has('--yes'),
     force: has('--force'),
     all: has('--all'),
-    scenarios: scenario ? [scenario] : undefined,
+    scenarios: scenarioNames.length > 0 ? scenarioNames : undefined,
   }
 }
 
@@ -182,6 +187,9 @@ function firstString(...values: unknown[]): string | undefined {
 export const TINY_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg=='
 
+/** 图片数量梯度：用来区分「模型不支持图片」与「图片数量超限」。 */
+const IMAGE_LADDER = [2, 10, 50] as const
+
 export type ScenarioOptions = {
   exceedTokens: number
   manyImageCount: number
@@ -235,6 +243,53 @@ export function buildProbeScenarios(
       contentTypes: ['text', 'image'],
       exploratory: false,
       note: `${options.manyImageCount} 张 1x1 PNG：探测「图片数量」上限`,
+    }),
+    buildScenario({
+      name: 'single_image',
+      kind: 'single_image',
+      target,
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'describe this image' },
+            buildImageBlock(target.protocol, TINY_PNG_BASE64),
+          ],
+        },
+      ],
+      contentTypes: ['text', 'image'],
+      exploratory: false,
+      note: '单张 1x1 PNG：区分「模型不支持图片」与「图片数量超限」的基线',
+    }),
+    ...IMAGE_LADDER.map(count =>
+      buildScenario({
+        name: `images_${count}`,
+        kind: 'many_images',
+        target,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'describe these images' },
+              ...Array.from({ length: count }, () =>
+                buildImageBlock(target.protocol, TINY_PNG_BASE64),
+              ),
+            ],
+          },
+        ],
+        contentTypes: ['text', 'image'],
+        exploratory: true,
+        note: `图片数梯度 ${count}：若 >=2 就失败且文案相同，说明是能力拒绝而不是数量上限`,
+      }),
+    ),
+    buildScenario({
+      name: 'context_length_x2',
+      kind: 'context_length',
+      target,
+      messages: [{ role: 'user', content: longText(contextWindow * 2) }],
+      contentTypes: ['text'],
+      exploratory: true,
+      note: `窗口两倍（约 ${(contextWindow * 2).toLocaleString()} token）：逼网关报“超长”本身；若也被接受，说明窗口配置不是限制项`,
     }),
     buildScenario({
       name: 'oversized_image',
@@ -318,6 +373,22 @@ function buildImageBlock(
     type: 'image_url',
     image_url: { url: `data:image/png;base64,${base64}` },
   }
+}
+
+function countScenarioImages(scenario: ProbeScenario): number {
+  let total = 0
+  for (const message of scenario.body.messages as Array<{
+    content?: unknown
+  }>) {
+    const content = message?.content
+    if (!Array.isArray(content)) continue
+    for (const block of content) {
+      if (!block || typeof block !== 'object') continue
+      const type = (block as { type?: unknown }).type
+      if (type === 'image' || type === 'image_url') total += 1
+    }
+  }
+  return total
 }
 
 export function longText(approxTokens: number): string {
@@ -637,24 +708,34 @@ if (import.meta.main) {
   )
   console.log(`场景数=${selected.length} 输出目录=${resolve(config.outDir)}`)
   for (const scenario of selected) {
-    const imageNote = scenario.contentTypes.includes('image')
-      ? `（含 ${scenario.name === 'many_images' ? config.manyImageCount : 1} 张图片，图片 token 由服务端另计）`
-      : ''
+    const images = countScenarioImages(scenario)
     console.log(
       `  - ${scenario.name}: body ${(scenario.approxBytes / 1024).toFixed(1)} KiB` +
-        `${imageNote || ` ≈ ${scenario.approxPromptTokens.toLocaleString()} prompt tokens`}` +
+        (images > 0
+          ? `（含 ${images} 张图片，图片 token 由服务端另计）`
+          : ` ≈ ${scenario.approxPromptTokens.toLocaleString()} prompt tokens`) +
         `${scenario.exploratory ? '（探索性）' : ''}`,
     )
   }
 
-  // 超窗场景是唯一可能真花钱的一项：被拒绝的请求通常不计费，但这未经证实。
-  const overflow = selected.find(scenario => scenario.kind === 'context_length')
+  // 大请求是唯一可能真花钱的一项：被拒绝的请求通常不计费，但这未经证实。
+  const bigOnes = selected.filter(
+    scenario => scenario.kind === 'context_length' && scenario.exploratory === false,
+  )
+  const overflow = bigOnes[0]
   if (overflow) {
     console.log(
       `\n提示：context_length 场景约 ${overflow.approxPromptTokens.toLocaleString()} 输入 token；` +
         '若网关计费该请求，按文档 §4.10 谷时费率（miss ¥0.25/M）量级约 ¥' +
         ((overflow.approxPromptTokens / 1_000_000) * 0.25).toFixed(2) +
         '（被拒绝是否计费未验证）。',
+    )
+  }
+  if (selected.some(scenario => scenario.name === 'context_length_x2')) {
+    const x2 = selected.find(scenario => scenario.name === 'context_length_x2')!
+    console.log(
+      `注意：context_length_x2 约 ${x2.approxPromptTokens.toLocaleString()} 输入 token，` +
+        `若被接受且计费，量级约 ¥${((x2.approxPromptTokens / 1_000_000) * 0.25).toFixed(2)}。`,
     )
   }
 

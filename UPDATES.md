@@ -25,7 +25,27 @@
 
 这条样本的额外价值：信封是 `{error:{message,type,code,param}}`，且 **message 是中文**。因此分类器既不能按状态码判（403 有两种含义），也不能按英文措辞匹配（`isMediaSizeError` 的英文子串在本链路极可能永不命中）。
 
-下一步：重跑 `bun run probe:provider-errors --provider keketoken --yes` 拿到 `context_length` / `many_images` 样本，再据 `rawText` 写 `error-classify.ts` 并扩 `isMediaSizeError` 词表。
+第二轮采样（真实运行）：
+
+| 场景 | 结果 | 含义 |
+| --- | --- | --- |
+| `context_length`（≈1.0M 估算 token）| `200`，`prompt_tokens=896037`、`finish_reason=length`、`credit=29.44` | 896k 输入被**接受**，本网关不在 1M 前拒绝；要抓超长错误得继续往上撞 |
+| `many_images`（150 张 1x1 PNG）| `400 server_error` / `code:"400"`，内嵌 upstream「这次对话的内容这个模型不接受…」+ `actions:[SWITCH_MODEL,…]` | **不是**媒体尺寸错误，是通用「内容/模型不接受」包装，无法与内容类拒绝区分 |
+
+因此：**不**把这条文案扩进 `isMediaSizeError`——那会让媒体恢复误删用户图片后重试。
+
+顺带从 `credit` 得到一条 E2 级证据（三样本）：27,599 全 miss → 0.91、896,037 全 miss → 29.44（两次相差 0.35%）、27,392 高 hit → 0.03，即 `credit` 按 token 线性计量，hit/miss ≈ **1:30**；而文档 §4.10 引用的费率表是 1:50，两者不一致，需向网关确认 `credit`↔人民币系数。
+
+新增三个待跑场景：`single_image`（单图基线）、`images_2/10/50`（数量梯度）、`context_length_x2`（两倍窗口逼出超长）；`--scenario` 改为可重复。
+
+下一步：
+
+```bash
+bun run probe:provider-errors --yes --scenario single_image   --scenario images_2 --scenario images_10 --scenario images_50
+# 可选，约 ¥0.5 量级：--scenario context_length_x2
+```
+
+拿到结果后再写 `error-classify.ts`。
 
 ## 2026-11-23 — 媒体超限恢复（strip-retry）
 

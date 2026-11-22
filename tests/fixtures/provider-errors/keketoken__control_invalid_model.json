@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "capturedAt": "2026-11-22T16:26:54.284Z",
+  "capturedAt": "2026-11-22T16:32:08.240Z",
   "provider": "keketoken",
   "protocol": "openai-compatible",
   "endpointHost": "api.keketoken.com",
@@ -21,10 +21,10 @@
   },
   "status": 403,
   "outcome": "rejected",
-  "elapsedMs": 659,
+  "elapsedMs": 615,
   "responseHeaders": {
     "content-type": "application/json; charset=utf-8",
-    "x-request-id": "916a2dd0-c199-4991-bf1b-fd8567301898",
+    "x-request-id": "f26fd1b4-e72d-4a00-8089-d8dbb9ed47b6",
     "server": "nginx"
   },
   "parsedError": {
@@ -33,5 +33,6 @@
     "message": "令牌无权访问模型 deepseek-v4.1-flash__probe_nonexistent"
   },
   "rawText": "{\"error\":{\"message\":\"令牌无权访问模型 deepseek-v4.1-flash__probe_nonexistent\",\"type\":\"access_denied\",\"param\":null,\"code\":\"model_not_allowed\"}}",
-  "rawTextTruncated": false
+  "rawTextTruncated": false,
+  "preflightVerdict": "ok"
 }

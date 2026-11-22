@@ -11,6 +11,7 @@
 | 2026-11-23 | 媒体超限恢复落地：新增 `src/query/mediaRecovery.ts`（strip-retry，不依赖 ant-only `REACTIVE_COMPACT` 门控），§6.1 缺口 1/4 关闭 |
 | 2026-11-23 | 新增 provider 错误样本探针 `scripts/probe-provider-errors.ts`（默认 dry-run，产物写 `tests/fixtures/provider-errors/`，正文与密钥不落盘），§6.2 行动项可执行 |
 | 2026-11-23 | 首次采样：捕获 keketoken 的 `403 access_denied / model_not_allowed`（中文 message）；修正探针 preflight——原按状态码判会把「模型权限」误当鉴权失败并停掉采集；§6.2 补「不按状态码、不按英文措辞」两条设计约束 |
+| 2026-11-23 | 采样第二轮结果：1.0M 估算 token **被接受**（`prompt_tokens=896037`），150 张图返回通用 `400`「内容不接受」而非媒体尺寸错误；据此新增单图基线 + 图片数梯度 + 两倍窗口三个场景；由 `credit` 三样本得出 hit/miss ≈ 1:30（与 §4.10 费率表 1:50 不符），记入 §4.10 |
 | 2026-11-21 | 落地 `adapterConfig.pricing`（每百万 token、provider/per-model 两级）并接入 cost-tracker，成本显示币种跟随配置；§7.1 从“未实现字段”改为实际 schema |
 | 2026-11-21 | 新增 E1 对齐器（`align-cache-obs-trace`）与 `trace repair`；实测 164/164 请求 hash 与 usage 双侧一致，2026-11-10 trace 的 turn=38/39 配对缺口定位为写入交错并修复 |
 | 2026-11-21 | 恢复会话级前缀比较（按会话+agent 血缘隔离，见 §4.2/§4.3）；重写 §6.1（413 已有 `tryCompactForOverflow` 兜底，原“任何 413 直接终止”判断作废）；删除已过期的 `tsc` 1953 错误约束与已修复的 `reasoningEffortMap` 风险；附录 B 行号改为符号锚点并新增文档锚点测试 |
@@ -385,6 +386,7 @@ trace 文件在 turn 38/39 附近存在 request/response 配对缺口，并有 2
 - 最新已存一轮 `docs/cache/my-pricing.json`：7 个 case 均 HTTP 200；`same-request-2` 与 `append-only` 各报告 27,392 hit，`prefix-late-change` 报告 0 hit。该结果与旧三轮末段修改时的高 hit 不同；它是单轮观测，不能单凭此推断缓存根因或普遍规则。
 - 离线人民币重算 `docs/cache/本轮人民币离线重算.json` 使用用户确认的谷时费率；其中 `same-request-1` 到 `same-request-2` 的估算差异反映费率假设与 usage 变化，不构成账单证明。缓存写入价格仍未知。此前账单列表与详情曾有 ¥0.000001 差异，原因未确认。
 - 早期 a1–a8 记录显示同一网关短实验的重复请求字段数值未变化；b1–b6 记录没有可用的缓存 hit/miss 字段。它们不能替代后续长前缀控制变量结果，也不作为费用证据。
+- **`credit` 与 token 的线性关系（2026-11-23 探针采集，E2）**：同一个 `deepseek-v4.1-flash` 上三个独立样本—— 27,599 全 miss → `credit` 0.91（32.97 credit/1M）、896,037 全 miss → 29.44（32.86 credit/1M，与上一点相差 0.35%）、27,392 高 hit → 0.03（1.10 credit/1M）。结论：`credit` 是按 token 线性计量的量，hit/miss 比值 ≈ **1:30**。这与 §4.10 引用的用户费率表（¥0.005 : ¥0.25 = **1:50**）不一致，需向网关确认 `credit` 转人民币的系数与命中计价口径。仍属 E2：只知道“线性关系”，不知道单位与账单口径。
 
 **结论与边界**：现有多轮数据支持“目标网关曾报告与请求前缀变化相关的缓存 usage 模式”，但末段修改结果并非跨轮稳定；不能据此确定网关内部缓存 key、路由、TTL 或因果规则。`credit` 与 hit/miss 的相关性不等于金额定义或账单对账；费率复算也不等于真实成本确认。要确认计费收益，必须逐请求核对网关费用明细；要解释单轮差异，需对应 Request ID 的网关路由/缓存日志。当前不再重复发送长请求；没有账单或服务端日志时，不继续推测。P1/P2/P3 仍保持未启动。
 
@@ -489,10 +491,20 @@ export function classifyProviderError(statusCode: number, body: unknown): Provid
 | OpenAI 官方 | HTTP 400 + `code: 'context_length_exceeded'` |
 | 当前网关（keketoken） | 超长/媒体措辞**仍未知**；已实测的是「模型级权限」（见下）|
 
-**已捕获的真实样本（2026-11-23，`tests/fixtures/provider-errors/keketoken__control_invalid_model.json`）**：请求不存在的模型 → `403`，信封 `{error:{message,type,code,param}}`，`type=access_denied` / `code=model_not_allowed`，**message 是中文**（`令牌无权访问模型 …`）。两个教训写进分类器设计：
+**已捕获的真实样本（2026-11-23，`tests/fixtures/provider-errors/`）**
+
+| 场景 | 结果 | 含义 |
+|---|---|---|
+| `control_invalid_model` | `403`，`type=access_denied` / `code=model_not_allowed`，message **中文**（`令牌无权访问模型 …`）| 令牌有效；不能按状态码分类 |
+| `context_length`（约 1.0M 估算 token）| **`200` accepted**，`prompt_tokens=896037`、`finish_reason=length`、`credit=29.44` | 896k 输入被接受 → 本网关/模型没有在 1M 前拒绝；要拿超长错误必须继续往上蹿（`context_length_x2`）|
+| `many_images`（150 张 1x1 PNG）| `400`，`type=server_error` / `code:"400"`，内嵌 upstream 文案「这次对话的内容这个模型不接受…」+ `actions:[SWITCH_MODEL,…]` | **不是**媒体尺寸错误，是通用“内容/模型不接受”包装；无法与内容类拒绝区分 |
+
+两个教训写进分类器设计：
 
 1. **不能按状态码分类**：同一个 `403` 既可能是凭据问题，也可能是模型权限问题；必须读 `code` / `type`。
-2. **不能按英文措辞匹配**：这家网关的错误文案是中文，`isMediaSizeError` 现有的英文子串（`image exceeds maximum` 等）在本链路极可能永不命中——这正是 §6.1 媒体恢复的已知限制。
+2. **不能按英文措辞匹配**：错误文案是中英繁三语嵌套的，`isMediaSizeError` 现有英文子串（`image exceeds maximum` 等）在本链路极可能永不命中——这正是 §6.1 媒体恢复的已知限制。
+
+**下一轮待采集场景**（已实现，未运行）：`single_image`（单图基线，区分“模型不支持图片”与“数量超限”）、`images_2` / `images_10` / `images_50`（数量梯度）、`context_length_x2`（两倍窗口，逼网关真报超长）。重跑：`bun run probe:provider-errors --yes --scenario single_image --scenario images_2 …`（`--scenario` 可重复）。
 
 **行动项**：先发一次故意超长的请求，把网关真实响应体存入 `tests/fixtures/provider-errors/`，再据此写分类。样本来源不必手抄：trace 已保留非 JSON 错误体（`src/services/trace/traceRecorder.ts#RAW_BODY_MAX_CHARS`，上限 8192 字符），可从 trace 直接导出作 fixture。
 
@@ -525,7 +537,7 @@ bun run probe:provider-errors --provider keketoken-claude --yes  # Anthropic 协
 - **已有基线不得回退**：`tests/query/contextOverflowRecovery.test.ts`（无 token 进展时不接受压缩结果）必须继续绿
 - 媒体超限（图片/PDF/多图 413）至少有一次可恢复路径，且压缩后仍超限时能干净地带着错误结束本轮
   - ✅ 单元级已覆盖（`tests/query/mediaRecovery.test.ts`：剥离成功 / 无媒体 / 剥离无效 / 已尝试过 / 已取消）；端到端 queryLoop 用例仍缺
-  - ⚠️ 已知限制：判定复用 Anthropic 措辞（`image exceeds` / `many-image` / `maximum of N PDF pages`）；OpenAI 网关措辞需 §6.2 的 fixture 到位后再扩
+  - ⚠️ 已知限制（2026-11-23 实测加重）：判定复用 Anthropic 措辞（`image exceeds` / `many-image` / `maximum of N PDF pages`）；OpenAI 网关措辞需 §6.2 的 fixture 到位后再扩。已采集到的 keketoken 媒体拒绝表现为通用 `400`「这次对话的内容这个模型不接受」+ `actions:[SWITCH_MODEL…]`，**与内容类拒绝不可区分**——若把它当媒体错误扩进词表，会误删用户图片后重试，因此暂不扩。
 - 未达阈值时，wire 中的工具结果**逐字节保持原样**（快照对比）
 - 用真实网关超长响应样本，`isWithheldPromptTooLong` 返回 `true`
   - 探针已实现（`bun run probe:provider-errors`，`tests/fixtures/provider-errors/README.md`）；**样本尚未采集**，分类器 `error-classify.ts` 未开始
