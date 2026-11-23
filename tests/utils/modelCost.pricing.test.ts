@@ -17,8 +17,12 @@ vi.mock('src/services/api/protocol/registry.js', () => ({
 const mockSnapshotAdapterPricing = vi.fn<() => { inputMissPerMillion: number; outputPerMillion: number } | undefined>(
   () => undefined,
 )
+// P4：过期提示需要看快照的 fetchedAt；默认「没有快照文件」
+const mockLoadSnapshot = vi.fn<() => { fetchedAt?: string } | undefined>(() => undefined)
 vi.mock('src/services/api/protocol/pricing-snapshot.js', () => ({
   snapshotAdapterPricing: (...args: unknown[]) => mockSnapshotAdapterPricing(...(args as [])),
+  loadSnapshot: (...args: unknown[]) => mockLoadSnapshot(...(args as [])),
+  SNAPSHOT_STALE_DAYS: 7,
 }))
 
 // 峰谷倍率：默认不注入档位（返回 1）；需要验证"倍率生效"的用例再改。
@@ -35,6 +39,7 @@ import {
   getCostCurrencySymbol,
   getModelCosts,
   pricingToModelCosts,
+  resetPricingWarningsForTests,
 } from '../../src/utils/modelCost'
 import { CLAUDE_SONNET_4_6_CONFIG } from '../../src/utils/model/configs'
 import { firstPartyNameToCanonical } from '../../src/utils/model/model'
@@ -69,8 +74,11 @@ beforeEach(() => {
   mockResolvePricingMultiplier.mockReturnValue(1)
   mockSnapshotAdapterPricing.mockReset()
   mockSnapshotAdapterPricing.mockReturnValue(undefined)
+  mockLoadSnapshot.mockReset()
+  mockLoadSnapshot.mockReturnValue(undefined)
   mockResolveActiveProviderName.mockReset()
   mockResolveActiveProviderName.mockReturnValue(null)
+  resetPricingWarningsForTests()
 })
 
 describe('pricingToModelCosts', () => {
@@ -210,6 +218,111 @@ describe('getModelCosts / calculateUSDCost', () => {
 
     expect(calculateUSDCost('glm-5.3-flash', usageOf({ miss: 1_000_000 }) as never)).toBeCloseTo(0.2, 10)
     expect(calculateUSDCost('unknown-model', usageOf({ miss: 1_000_000 }) as never)).toBe(0)
+  })
+})
+
+describe('价目来源开关与可见性（P4）', () => {
+  let warnSpy: ReturnType<typeof vi.spyOn>
+
+  beforeEach(() => {
+    warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    warnSpy.mockRestore()
+  })
+
+  function adapterWith(options: {
+    getPricing?: (model?: string) => unknown
+    getPricingSource?: () => 'snapshot' | 'config'
+  }) {
+    return {
+      protocolType: 'openai-compatible',
+      ...(options.getPricing ? { getPricing: options.getPricing } : {}),
+      ...(options.getPricingSource ? { getPricingSource: options.getPricingSource } : {}),
+    } as never
+  }
+
+  it("pricingSource: 'config' → 只用 settings 价，且根本不查快照", () => {
+    mockResolveActiveProviderName.mockReturnValue('keketoken')
+    mockSnapshotAdapterPricing.mockReturnValue({ inputMissPerMillion: 0.25, outputPerMillion: 1 })
+    mockGetCurrentAdapter.mockReturnValue(
+      adapterWith({
+        getPricing: () => ({ inputMissPerMillion: 9, outputPerMillion: 9 }),
+        getPricingSource: () => 'config',
+      }),
+    )
+
+    expect(calculateUSDCost('deepseek-v4.1-flash', usageOf({ miss: 1_000_000 }) as never)).toBeCloseTo(9, 10)
+    expect(mockSnapshotAdapterPricing).not.toHaveBeenCalled()
+    // 没走快照 → 不需要遮蔽/过期提示
+    expect(warnSpy).not.toHaveBeenCalled()
+  })
+
+  it('默认（无开关）仍是快照优先：旧适配器不实现 getPricingSource 也不报错', () => {
+    mockResolveActiveProviderName.mockReturnValue('keketoken')
+    mockSnapshotAdapterPricing.mockReturnValue({ inputMissPerMillion: 0.25, outputPerMillion: 1 })
+    mockGetCurrentAdapter.mockReturnValue(adapterWith({ getPricing: () => ({ inputMissPerMillion: 9, outputPerMillion: 9 }) }))
+
+    expect(calculateUSDCost('deepseek-v4.1-flash', usageOf({ miss: 1_000_000 }) as never)).toBeCloseTo(0.25, 10)
+  })
+
+  it('快照遮蔽了 settings 价 → 提示一次，并指出逃生口的写法', () => {
+    mockResolveActiveProviderName.mockReturnValue('keketoken')
+    mockSnapshotAdapterPricing.mockReturnValue({ inputMissPerMillion: 0.25, outputPerMillion: 1 })
+    mockGetCurrentAdapter.mockReturnValue(adapterWith({ getPricing: () => ({ inputMissPerMillion: 9, outputPerMillion: 9 }) }))
+
+    calculateUSDCost('deepseek-v4.1-flash', usageOf({ miss: 1_000_000 }) as never)
+    calculateUSDCost('deepseek-v4.1-flash', usageOf({ miss: 1_000_000 }) as never)
+
+    expect(warnSpy).toHaveBeenCalledTimes(1)
+    const message = String(warnSpy.mock.calls[0]![0])
+    expect(message).toMatch(/被网关快照覆盖/)
+    expect(message).toMatch(/pricingSource = "config"/)
+  })
+
+  it('只有快照、没配置价 → 不算「被遮蔽」，不提示', () => {
+    mockResolveActiveProviderName.mockReturnValue('keketoken')
+    mockSnapshotAdapterPricing.mockReturnValue({ inputMissPerMillion: 0.25, outputPerMillion: 1 })
+    mockGetCurrentAdapter.mockReturnValue(adapterWith({}))
+
+    calculateUSDCost('deepseek-v4.1-flash', usageOf({ miss: 1_000_000 }) as never)
+    expect(warnSpy).not.toHaveBeenCalled()
+  })
+
+  it('快照过期 → 提示一次并给出刷新命令（不失效，继续用旧价）', () => {
+    mockResolveActiveProviderName.mockReturnValue('keketoken')
+    mockSnapshotAdapterPricing.mockReturnValue({ inputMissPerMillion: 0.25, outputPerMillion: 1 })
+    mockLoadSnapshot.mockReturnValue({
+      fetchedAt: new Date(Date.now() - 9 * 86_400_000).toISOString(),
+    })
+    mockGetCurrentAdapter.mockReturnValue(adapterWith({}))
+
+    expect(calculateUSDCost('deepseek-v4.1-flash', usageOf({ miss: 1_000_000 }) as never)).toBeCloseTo(0.25, 10)
+    expect(warnSpy).toHaveBeenCalledTimes(1)
+    expect(String(warnSpy.mock.calls[0]![0])).toMatch(/未刷新[\s\S]*pricing:sync/)
+  })
+
+  it('快照新鲜（1 天）→ 不提示', () => {
+    mockResolveActiveProviderName.mockReturnValue('keketoken')
+    mockSnapshotAdapterPricing.mockReturnValue({ inputMissPerMillion: 0.25, outputPerMillion: 1 })
+    mockLoadSnapshot.mockReturnValue({
+      fetchedAt: new Date(Date.now() - 86_400_000).toISOString(),
+    })
+    mockGetCurrentAdapter.mockReturnValue(adapterWith({}))
+
+    calculateUSDCost('deepseek-v4.1-flash', usageOf({ miss: 1_000_000 }) as never)
+    expect(warnSpy).not.toHaveBeenCalled()
+  })
+
+  it('快照没时间戳 → 不猜年龄，不提示', () => {
+    mockResolveActiveProviderName.mockReturnValue('keketoken')
+    mockSnapshotAdapterPricing.mockReturnValue({ inputMissPerMillion: 0.25, outputPerMillion: 1 })
+    mockLoadSnapshot.mockReturnValue({})
+    mockGetCurrentAdapter.mockReturnValue(adapterWith({}))
+
+    calculateUSDCost('deepseek-v4.1-flash', usageOf({ miss: 1_000_000 }) as never)
+    expect(warnSpy).not.toHaveBeenCalled()
   })
 })
 

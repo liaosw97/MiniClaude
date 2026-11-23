@@ -60,6 +60,17 @@ export interface AdapterPricing {
   timezone?: string
 }
 
+/**
+ * 价目来源开关（provider 级，`adapterConfig.pricingSource`）。
+ *
+ * - `'snapshot'`（默认）：`pricing:sync` 从网关接口生成的价格快照优先，`settings.pricing` 作兜底；
+ * - `'config'`：只用 `settings.pricing` 的静态价（快照写错/网关改价时的逃生口）。
+ *
+ * 为什么要开关：快照一旦存在就会**遮蔽**用户在 settings 里写的价，改 settings 不生效
+ * 且没有任何提示——这比「价不对」更难排。见 docs/2026-11-23-gateway-pricing-design.md §6。
+ */
+export type PricingSource = 'snapshot' | 'config'
+
 export type UnifiedStreamEvent =
   | { type: 'text'; delta: string }
   | { type: 'tool_use_start'; id: string; name: string; input: Record<string, unknown> }

@@ -1,5 +1,5 @@
 // MiniClaude/src/services/api/protocol/adapter.ts
-import type { AdapterPricing, AdapterRequest, UnifiedResponse, UnifiedStreamEvent } from './types'
+import type { AdapterPricing, AdapterRequest, PricingSource, UnifiedResponse, UnifiedStreamEvent } from './types'
 
 export type ProtocolType = 'anthropic' | 'openai-compatible' | 'gemini' | 'bedrock'
 
@@ -32,4 +32,10 @@ export interface ProtocolAdapter {
    * 用于 non-anthropic 路线的成本估算；anthropic 路径不实现（走内置 MODEL_COSTS）。
    */
   getPricing?(model?: string): AdapterPricing | undefined
+
+  /**
+   * P4：价目来源开关（未实现 = 'snapshot' 语义，即快照优先）。
+   * 用于让「settings 价被快照遮蔽」成为可显式关闭的行为，而不是靠改文件名躲。
+   */
+  getPricingSource?(): PricingSource
 }

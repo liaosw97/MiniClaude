@@ -48,6 +48,12 @@ export type PricingSnapshot = {
   models: Record<string, SnapshotModel>
 }
 
+/**
+ * 快照多久没刷新就提示（不失效）：宁可显示旧价，也不因为过期就静默显示 0。
+ * 由 `pricing:sync` 负责刷新，提示里会直接给出命令。
+ */
+export const SNAPSHOT_STALE_DAYS = 7
+
 export function snapshotPath(provider: string): string {
   const dir = join(homedir(), '.claude', 'pricing-cache')
   return join(dir, `${provider.replace(/[^\w.-]/g, '_')}.json`)

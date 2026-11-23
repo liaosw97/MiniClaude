@@ -223,3 +223,48 @@ describe('adapterConfig.pricing（A6）', () => {
     expect(deepseekAdapter().getPricing()).toBeUndefined()
   })
 })
+
+// P4：价目来源开关。快照一旦存在就会遮蔽 settings 价，改配置不生效且无提示——
+// 所以来源必须可显式切换，且写错值不能静默当成默认值。
+describe('adapterConfig.pricingSource（P4）', () => {
+  let warnSpy: ReturnType<typeof vi.spyOn>
+
+  beforeEach(() => {
+    adapterRegistry.reset()
+    mockGetInitialSettings.mockReset()
+    warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    warnSpy.mockRestore()
+  })
+
+  it('默认（未配置）→ 快照优先语义', () => {
+    mockGetInitialSettings.mockReturnValue(providerWith({}))
+
+    initAdapters()
+
+    expect(deepseekAdapter().getPricingSource()).toBe('snapshot')
+  })
+
+  it('priceSource: "config" 原样进入适配器', () => {
+    mockGetInitialSettings.mockReturnValue(providerWith({ pricingSource: 'config' }))
+
+    initAdapters()
+
+    expect(deepseekAdapter().getPricingSource()).toBe('config')
+  })
+
+  it('非法值 → 告警并回默认 snapshot（不静默接受拼写错误）', () => {
+    mockGetInitialSettings.mockReturnValue(providerWith({ pricingSource: 'configure' }))
+
+    initAdapters()
+
+    expect(deepseekAdapter().getPricingSource()).toBe('snapshot')
+    expect(
+      warnSpy.mock.calls.some(call =>
+        String(call[0]).includes('pricingSource must be "snapshot" or "config"'),
+      ),
+    ).toBe(true)
+  })
+})

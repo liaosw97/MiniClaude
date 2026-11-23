@@ -24,7 +24,7 @@ import {
 } from './model/model.js'
 import { getCurrentAdapter, resolveActiveProviderName } from 'src/services/api/protocol/registry.js'
 import { resolvePricingMultiplier } from 'src/services/api/protocol/pricing-tiers.js'
-import { snapshotAdapterPricing } from 'src/services/api/protocol/pricing-snapshot.js'
+import { snapshotAdapterPricing, loadSnapshot, SNAPSHOT_STALE_DAYS } from 'src/services/api/protocol/pricing-snapshot.js'
 import type { AdapterPricing } from 'src/services/api/protocol/types.js'
 
 // @see https://platform.claude.com/docs/en/about-claude/pricing
@@ -207,18 +207,67 @@ export function getCostCurrencySymbol(): string {
   }
 }
 
+/**
+ * 价目提示只发一次：`getModelCosts` 是每轮都会走的热路径，不去重就会刷屏。
+ * 提示意在让人知道「行为不是你以为的那样」，所以文案必须带可执行的下一步。
+ */
+const pricingWarnings = new Set<string>()
+
+function warnPricingOnce(key: string, message: string): void {
+  if (pricingWarnings.has(key)) return
+  pricingWarnings.add(key)
+  console.warn(message)
+}
+
+/** 仅供测试：清空「只提示一次」的记录 */
+export function resetPricingWarningsForTests(): void {
+  pricingWarnings.clear()
+}
+
+/** 配置价被快照遮蔽 → 提示一次，并给出逃生口 */
+function warnShadowedConfig(providerKey: string, model: string): void {
+  warnPricingOnce(
+    `shadowed:${providerKey}:${model}`,
+    `[cost] provider "${providerKey}" 的 ${model} 价格被网关快照覆盖（快照优先）；` +
+      `要强制用 settings 里的价：adapterConfig.pricingSource = "config"。`,
+  )
+}
+
+/** 快照过期 → 提示一次（不失效：宁可显示旧价，也不因为过期就静默变成 0 成本） */
+function warnStaleSnapshot(providerKey: string, now = Date.now()): void {
+  const fetchedAt = loadSnapshot(providerKey)?.fetchedAt
+  if (!fetchedAt) return
+  const fetched = Date.parse(fetchedAt)
+  if (!Number.isFinite(fetched)) return
+  const ageDays = Math.floor((now - fetched) / 86_400_000)
+  if (ageDays < SNAPSHOT_STALE_DAYS) return
+  warnPricingOnce(
+    `stale:${providerKey}`,
+    `[cost] provider "${providerKey}" 的价格快照已 ${ageDays} 天未刷新（fetchedAt ${fetchedAt}）；` +
+      `跑 bun run pricing:sync 更新。`,
+  )
+}
+
 export function getModelCosts(model: string, usage: Usage): ModelCosts {
   // 非 Anthropic 路径的价目来源顺序（设计见 docs/2026-11-23-gateway-pricing-design.md）：
   //   1. 网关价格快照（`bun run pricing:sync` 生成，价目来自 /api/pricing + /api/ratio_config）
-  //   2. settings 里的静态价表（接口拿不到时的兜底）
+  //   2. settings 里的静态价表（接口拿不到时的兜底；`pricingSource: "config"` 可强制只用它）
   //   3. 都没有 → 零成本（既有行为，不猜）
   try {
     const adapter = getCurrentAdapter()
     // 快照按 **settings 里的 provider 名**（如 keketoken）存盘；`adapter.providerName` 是
     // 常量（'OpenAI Compatible'），直接拿它查会永远 miss。只拿它当最后的兜底。
     const providerKey = resolveActiveProviderName() ?? adapter.providerName
-    const fromSnapshot = snapshotAdapterPricing(providerKey, model)
-    const pricing = fromSnapshot ?? adapter.getPricing?.(model)
+    // P4：快照会**遮蔽** settings 价，所以来源必须可显式关掉，且遮蔽时要看得见
+    const source = adapter.getPricingSource?.() ?? 'snapshot'
+    const configured = adapter.getPricing?.(model)
+    const fromSnapshot =
+      source === 'snapshot' ? snapshotAdapterPricing(providerKey, model) : undefined
+    if (fromSnapshot) {
+      if (configured) warnShadowedConfig(providerKey, model)
+      warnStaleSnapshot(providerKey)
+    }
+    const pricing = fromSnapshot ?? configured
     if (pricing) {
       // 分时段档位按**当前时刻**取倍数（峰谷窗口来自快照/settings，见 §4.10）
       return pricingToModelCosts(pricing, resolvePricingMultiplier(pricing))

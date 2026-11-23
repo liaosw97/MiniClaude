@@ -5,7 +5,7 @@ import type { ProtocolFeature } from './adapter';
 import { AdapterNotFoundError } from './errors';
 import { AnthropicAdapter } from './anthropic-adapter';
 import { OpenAICompatibleAdapter, type OpenAIAdapterConfig } from './openai-adapter';
-import type { AdapterPricing, PricingTier } from './types';
+import type { AdapterPricing, PricingSource, PricingTier } from './types';
 import { isValidTimezone, parseHhMm } from './pricing-tiers';
 import { getInitialSettings } from '../../../utils/settings/settings.js';
 import { resolveProtocolWithSource } from '../../../commands/provider/resolve.js';
@@ -341,6 +341,11 @@ export function initAdapters(): void {
                                 providerName,
                                 `providers.${providerName}.adapterConfig.pricing`,
                             ),
+                            // P4：价目来源开关（非法值告警并回默认「快照优先」）
+                            pricingSource: narrowPricingSource(
+                                adapterConfig?.pricingSource,
+                                providerName,
+                            ),
                             // per-model wire 配置（providers.<name>.models 收窄；仅限纯 wire 字段）
                             modelConfigs: narrowModelConfigs(config.models, providerName),
                         });
@@ -374,6 +379,19 @@ export function initAdapters(): void {
 /** A1：thinkingMode 收窄（'none' | 'reasoning_effort' | 'auto'，非法值回默认 none） */
 function narrowThinkingMode(v: unknown): OpenAIAdapterConfig['thinkingMode'] {
     return v === 'reasoning_effort' || v === 'auto' ? v : v === 'none' ? 'none' : undefined
+}
+
+/**
+ * P4：价目来源开关收窄。写错时**告警**而不是静默接受：
+ * 一个拼错的 'config'（如 'configure'）会让人以为改了来源，实际仍是快照优先。
+ */
+function narrowPricingSource(v: unknown, providerName: string): PricingSource | undefined {
+    if (v === undefined) return undefined
+    if (v === 'snapshot' || v === 'config') return v
+    console.warn(
+        `[initAdapters] Provider "${providerName}": adapterConfig.pricingSource must be "snapshot" or "config"; ignored (default "snapshot").`,
+    )
+    return undefined
 }
 
 /** A1：字符串数组收窄（全 string 才接受） */

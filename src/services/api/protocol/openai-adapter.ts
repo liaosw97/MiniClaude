@@ -7,7 +7,7 @@ import {
   getProviderMaxOutputTokens,
 } from '../../../utils/model/modelOutputLimits.js'
 import type { ProtocolAdapter, ProtocolFeature } from './adapter'
-import type { AdapterPricing, AdapterRequest, ContentBlock, UnifiedResponse, UnifiedStreamEvent, Usage } from './types'
+import type { AdapterPricing, AdapterRequest, ContentBlock, PricingSource, UnifiedResponse, UnifiedStreamEvent, Usage } from './types'
 
 export interface OpenAIAdapterConfig {
   baseURL: string
@@ -52,6 +52,11 @@ export interface OpenAIAdapterConfig {
    * 产出非零成本；未配置时保持零成本（既有行为）。
    */
   pricing?: AdapterPricing
+  /**
+   * P4：价目来源开关。默认 `'snapshot'`（网关快照优先、settings 兜底）；
+   * `'config'` 时完全忽略快照，只用上面的 `pricing`。
+   */
+  pricingSource?: PricingSource
 }
 
 /**
@@ -145,6 +150,11 @@ export class OpenAICompatibleAdapter implements ProtocolAdapter {
   getPricing(model?: string): AdapterPricing | undefined {
     const fromModel = model ? this.getModelConfig(model).pricing : undefined
     return fromModel ?? this.config.pricing
+  }
+
+  /** P4：价目来源开关（默认快照优先；`config` = 忽略快照，只用 settings 价） */
+  getPricingSource(): PricingSource {
+    return this.config.pricingSource ?? 'snapshot'
   }
 
   /** F1：BetaToolChoice → OpenAI tool_choice 映射；'auto'/undefined 不传（默认行为） */
