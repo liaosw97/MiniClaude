@@ -17,6 +17,11 @@
  *   bun run pricing:sync                 # 抓取并写入 ~/.claude/pricing-cache/<provider>.json
  *   bun run pricing:sync --print         # 只打印快照，不写文件
  *   bun run pricing:sync --provider keketoken-gpt
+ *   bun run pricing:sync --no-verify     # 跳过回放自检（不推荐：可能写入算不出账单的价格）
+ *
+ * 写文件**前**会拿同一次拉到的账单回放刚生成的快照（`pricing:verify` 的纯函数部分）：
+ * 学到的 `unit` 与解析出的系数必须能重算出这些账单的 `quota`。不一致就退出码 1 且不落盘——
+ * 落一个算不出账的价格，比不落更糟。
  *
  * 安全：只发 GET，不发模型请求；不写密钥；不改 settings.json。
  */
@@ -38,6 +43,7 @@ import {
 } from '../src/services/api/protocol/billing-expr'
 import { normalizeModelName, selectProviderTarget } from './probe-provider-errors.js'
 import { apiRoot, fetchBills, getJson } from './gateway-api.js'
+import { formatVerifyReport, verifyBills } from './gateway-pricing-verify.js'
 
 const QUOTA_PER_USD = 500_000
 
@@ -64,6 +70,8 @@ type Args = {
   provider: string
   settingsPath: string
   print: boolean
+  /** 写文件前用账单回放自检（默认开） */
+  verify: boolean
   out: string | undefined
 }
 
@@ -76,6 +84,7 @@ export function parseArgs(argv: string[]): Args {
     provider: value('--provider') ?? 'keketoken',
     settingsPath: value('--settings') ?? join(homedir(), '.claude', 'settings.json'),
     print: argv.includes('--print'),
+    verify: !argv.includes('--no-verify'),
     out: value('--out'),
   }
 }
@@ -370,6 +379,26 @@ async function main(): Promise<void> {
   if (built.length === 0) {
     console.log('\n没有任何模型可写入快照（见上方跳过原因）。')
     return
+  }
+
+  // 标定即回放：用同一次拉到的账单验算刚生成的快照。多花 0 次网络请求，
+  // 却能拦住「解析器算错系数」「unit 学错模式」这类静默错误。
+  if (args.verify) {
+    console.log('')
+    const result = verifyBills(records, snapshot)
+    console.log(
+      formatVerifyReport(result, {
+        provider: args.provider,
+        ...(snapshot.fetchedAt ? { fetchedAt: snapshot.fetchedAt } : {}),
+        bills: records.length,
+      }),
+    )
+    if (result.summary.mismatch > 0) {
+      console.error(
+        '\n回放不一致：刚生成的快照算不出这些账单，**未写入**。先修价格链；确实要强写用 --no-verify。',
+      )
+      process.exit(1)
+    }
   }
 
   if (args.print) {

@@ -1,0 +1,53 @@
+{
+ "schemaVersion": 1,
+ "source": "GET https://api.keketoken.com/api/pricing",
+ "capturedAt": "2026-11-23T04:16:29.188Z",
+ "note": "只保留在用的 2 个模型（字段原样，未改数值）；其余模型与本仓成本链路无关",
+ "data": [
+  {
+   "model_name": "deepseek-v4.1-flash",
+   "description": "",
+   "icon": "",
+   "tags": "",
+   "vendor_id": 0,
+   "quota_type": 0,
+   "model_ratio": 1,
+   "model_price": 0,
+   "owner_by": "",
+   "completion_ratio": 1,
+   "enable_groups": [
+    "18",
+    "24",
+    "20",
+    "22"
+   ],
+   "supported_endpoint_types": [
+    "chat"
+   ],
+   "billing_mode": "tiered_expr",
+   "billing_expr": "((hour(\"Asia/Shanghai\") >= 9 && hour(\"Asia/Shanghai\") < 12) || (hour(\"Asia/Shanghai\") >= 14 && hour(\"Asia/Shanghai\") < 18))\n  ? tier(\"peak\", p * 2.0 + c * 8.0 + cr * 0.04)\n  : tier(\"offpeak\", p * 1.0 + c * 4.0 + cr * 0.02)"
+  },
+  {
+   "model_name": "glm-5.3-flash",
+   "description": "",
+   "icon": "",
+   "tags": "",
+   "vendor_id": 0,
+   "quota_type": 0,
+   "model_ratio": 0.4,
+   "model_price": 0,
+   "owner_by": "",
+   "completion_ratio": 3.5,
+   "enable_groups": [
+    "18",
+    "24",
+    "20",
+    "22"
+   ],
+   "supported_endpoint_types": [
+    "chat"
+   ],
+   "cache_ratio": 0.2875
+  }
+ ]
+}

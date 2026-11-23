@@ -683,6 +683,8 @@ OpenAI 路径 adapter 原先不参与成本计算（`getModelCosts` 对非 Anthr
   ```
 - **对外契约**：`statusLine` JSON 的 `cost.total_cost_usd` 数值口径 = 配置币种，另附 `total_cost_currency`（缺省 `USD`）；设置页与 `/cost` 输出的符号跟随币种。
 - **价目漂移会被回放抓出来（P2，2026-11-23）**：快照的价是「接口系数 × 分组 × 折扣层(`unit`)」算的，任一层变了都不会有通知，所以用 `scripts/gateway-pricing-verify.ts#verifyBills` 拿最近 100 条真实账单回放：逐分量比单价、端到端比 `quota`（容差 0.5%，下限 1 quota）。只读接口、不发模型请求；不一致时 `bun run pricing:verify` 退出码 1。实测 100 条：**99 ok / 0 mismatch / 1 undecodable**（那条是网关早期没写 `price` 字段的老记录）。离线回归用脱敏 fixture 固定，共 `tests/scripts/gateway-pricing-verify.test.ts` 21 例 + `tests/scripts/gateway-api.test.ts` 9 例；三个取价/核对脚本共用 `scripts/gateway-api.ts#readProviderTarget`，令牌只进请求头。
+- **标定即回放（2026-11-23）**：`scripts/gateway-pricing.ts#buildModel` 生成快照后，**写盘前**用同一次拉到的账单回放自检（多花 0 次网络请求）。解析器算错系数、`unit` 学错 `billing_mode` 这类错误会直接退出码 1 且不落盘——落一个算不出账的价格比不落更糟。取价链本身由真实 fixture 固化为 `tests/scripts/gateway-pricing.test.ts`（12 例：`billing_expr` → 谷价 base + 峰时 ×2、glm 经典倍率 → $0.20/$0.0575/$0.70、回放 0 mismatch）。
+- **节假日日历层暂不实现（2026-11-23）**：`billing_expr` 里只有 `hour()` 条件、没有日历条件，接口也不给「当前档位」；本仓现有样本全在谷时（周一 00:44–01:09），**没有任何休息日账单可反证**。按本项目的取证纪律，不先猜一层日历：若网关节假日实际给全天谷价，当前显示会高估约 1 倍，等第一个休息日/法定节假日的 `matched_tier` 账单再决定。
 
 ### 7.2 压缩决策：先离线评估，不按简化公式自动触发
 

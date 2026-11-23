@@ -1,0 +1,32 @@
+{
+ "schemaVersion": 1,
+ "source": "GET https://api.keketoken.com/api/ratio_config",
+ "capturedAt": "2026-11-23T04:16:29.188Z",
+ "note": "只保留在用模型与全部分组倍率；字段原样，未改数值",
+ "data": {
+  "model_ratio": {
+   "glm-5.3-flash": 0.4
+  },
+  "completion_ratio": {
+   "glm-5.3-flash": 3.5
+  },
+  "cache_ratio": {
+   "glm-5.3-flash": 0.2875
+  },
+  "model_price": {},
+  "group_ratio": {
+   "deepseek": 0.25,
+   "deepseek_test": 0.25,
+   "deepseek订阅专享": 0.25,
+   "ds订阅兜底": 0.25,
+   "image": 0.1,
+   "gpt_pro": 0.25,
+   "gpt_稳定": 0.35,
+   "claude": 0.35,
+   "deepseek破甲专用": 0.35
+  },
+  "user_group_ratio": {
+   "default": 1
+  }
+ }
+}

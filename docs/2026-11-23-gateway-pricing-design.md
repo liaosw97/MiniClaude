@@ -106,7 +106,7 @@ getModelCosts(model, usage) ──▶ 读快照（同步、内存缓存） ─�
 | 该模型无账单样本（学不到 `unit`） | **按 `billing_mode` 取实测默认**（`ratio` 1.0），标 `derived: true`；**绝不跨 mode 借用**（会稳定差 2 倍）|
 | 分组映射不到（如 `gpt-6.1-sol` 的 `["2","16"]`） | 拒绝推导，提示「发一次该模型请求即可标定」 |
 | 接口不可用 | 沿用旧快照（快照里带 `fetchedAt`，过期由 `pricing:sync` 负责刷新） |
-| 节假日是否谷价 | 未验证：先按「休息日全天低谷」实现，`pricing:verify` 在第一个休息日/周末用 `matched_tier` 反证；若不符就关掉日历层 |
+| 节假日是否谷价 | **未实现**：`billing_expr` 没有日历条件，本机也没有休息日样本可反证。等第一个休息日/法定节假日拿到 `matched_tier` 账单再决定是否加日历层；在那之前节假日按 expr 的时段价显示（如果网关真给全天谷价，会**高估** ≈1 倍）|
 
 ## 7. 实现清单（P1）
 
@@ -116,13 +116,25 @@ getModelCosts(model, usage) ──▶ 读快照（同步、内存缓存） ─�
 | `src/services/api/protocol/billing-expr.ts#parseBillingExpr` | 解析 `billing_expr`：两分支系数 + 分时窗口 + 倍率；不支持的形态显式报错 |
 | `scripts/gateway-pricing.ts#buildModel` | 单模型取价：expr 双分支 / 经典倍率；`#learnUnits` 从账单学 `unit` |
 | `src/utils/modelCost.ts#getModelCosts` | 价目顺序：快照 → `settings.pricing` → 0；快照按 **settings 的 provider 名**查（`resolveActiveProviderName()`，不用 `adapter.providerName`）|
-| `bun run pricing:sync` | 抓三个只读接口 → `~/.claude/pricing-cache/<provider>.json`（`--print` 只打印）|
+| `bun run pricing:sync` | 抓三个只读接口 → `~/.claude/pricing-cache/<provider>.json`（`--print` 只打印）；**写盘前**自动回放自检 |
 | `tests/services/api/protocol/pricing-snapshot.test.ts` | 12 例：坏模型/坏档位逐项丢弃、`[1m]` 后缀、无快照不抛 |
 | `scripts/gateway-api.ts#readProviderTarget` | 三个脚本共用的只读接口工具：取 `/api/*` 根、Bearer GET、拉账单 |
 | `scripts/gateway-pricing-verify.ts#verifyBills` | **P2** 账单回放（纯函数）：逐分量单价 + 端到端 quota 双向核对 |
 | `bun run pricing:verify` | 只发 `GET /api/log/token`，不一致退出码 1（`--strict` 时 `unpriced` 也算失败）|
 | `tests/scripts/gateway-pricing-verify.test.ts` | 21 例：真实 fixture 回放、峰谷按记录时间判、四种异常态、退出码 |
 | `tests/scripts/gateway-api.test.ts` | 9 例：`/v1` 去尾、Bearer 头、账单过滤、settings 缺字段报错 |
+| `tests/scripts/gateway-pricing.test.ts` | 12 例：真实接口快照 + 真实账单跑完整取价链 → 0 mismatch；unit 学错模式会立刻 mismatch |
+
+**「标定即回放」（2026-11-23）**：`pricing:sync` 写盘前拿**同一次拉到的账单**回放刚生成的快照，
+多花 0 次网络请求，却能拦住「解析器算错系数」「`unit` 学错模式」这类静默错误。
+不一致→退出码 1、**不落盘**（`--no-verify` 可强写，不推荐）。实测：
+
+```
+unit[tiered_expr] = 0.499996（99 条样本）
+deepseek-v4.1-flash  miss $0.249998/M  hit $0.005/M  out $0.999993/M  分时 09:00-12:00×2 / 14:00-18:00×2
+glm-5.3-flash        miss $0.2/M       hit $0.0575/M  out $0.7/M       经典倍率 0.4×3.5
+→ 结果：ok 99　mismatch 0　unpriced 0　undecodable 1　no-time 0　→ 已写入 keketoken.json
+```
 
 **实测（2026-11-23 11:34 +08，`bun run pricing:sync`）**
 
@@ -156,5 +168,5 @@ provider=keketoken　快照 2026-11-23T03:34:48.606Z　账单 100 条
 - [x] P1 `pricing:sync` + 快照 + `getModelCosts` 接入（已提交）
 - [x] P1.5 真实跑一次 `pricing:sync`，两个模型价格与账单对齐；补快照解析/降级顺序用例（`pricing-snapshot.test.ts` 12 例、`modelCost.pricing.test.ts` 增 2 例）
 - [x] P2 `pricing:verify` 账单回放（实测 99 ok / 0 mismatch；真实 fixture 固化为离线用例）
-- [ ] P3 日历层（节假日/调休）＋验证
+- [ ] P3 日历层（节假日/调休）＋验证 — **阻塞在证据**：需要第一个休息日/法定节假日的 `matched_tier` 账单（接口无日历字段，本机无法反证）。在那之前不加日历层
 - [ ] P4 `settings` 侧收敛为「兜底 + 开关」
