@@ -22,8 +22,9 @@ import {
   getDefaultMainLoopModelSetting,
   type ModelShortName,
 } from './model/model.js'
-import { getCurrentAdapter } from 'src/services/api/protocol/registry.js'
+import { getCurrentAdapter, resolveActiveProviderName } from 'src/services/api/protocol/registry.js'
 import { resolvePricingMultiplier } from 'src/services/api/protocol/pricing-tiers.js'
+import { snapshotAdapterPricing } from 'src/services/api/protocol/pricing-snapshot.js'
 import type { AdapterPricing } from 'src/services/api/protocol/types.js'
 
 // @see https://platform.claude.com/docs/en/about-claude/pricing
@@ -207,12 +208,19 @@ export function getCostCurrencySymbol(): string {
 }
 
 export function getModelCosts(model: string, usage: Usage): ModelCosts {
-  // 非 Anthropic 路径：配置了 provider 价格表就按表计价，否则保持零成本（既有行为）
+  // 非 Anthropic 路径的价目来源顺序（设计见 docs/2026-11-23-gateway-pricing-design.md）：
+  //   1. 网关价格快照（`bun run pricing:sync` 生成，价目来自 /api/pricing + /api/ratio_config）
+  //   2. settings 里的静态价表（接口拿不到时的兜底）
+  //   3. 都没有 → 零成本（既有行为，不猜）
   try {
     const adapter = getCurrentAdapter()
-    const pricing = adapter.getPricing?.(model)
+    // 快照按 **settings 里的 provider 名**（如 keketoken）存盘；`adapter.providerName` 是
+    // 常量（'OpenAI Compatible'），直接拿它查会永远 miss。只拿它当最后的兜底。
+    const providerKey = resolveActiveProviderName() ?? adapter.providerName
+    const fromSnapshot = snapshotAdapterPricing(providerKey, model)
+    const pricing = fromSnapshot ?? adapter.getPricing?.(model)
     if (pricing) {
-      // 分时段档位按**当前时刻**取倍数（网关按它自己的时区分峰谷，见 §4.10）
+      // 分时段档位按**当前时刻**取倍数（峰谷窗口来自快照/settings，见 §4.10）
       return pricingToModelCosts(pricing, resolvePricingMultiplier(pricing))
     }
     if (adapter.protocolType !== 'anthropic') {

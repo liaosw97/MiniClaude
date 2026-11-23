@@ -130,7 +130,7 @@ export class AdapterRegistry {
 export const adapterRegistry = new AdapterRegistry();
 
 /** 解析当前生效的 providerName（session > activeProvider；均无则 null） */
-function resolveActiveProviderName(): string | null {
+export function resolveActiveProviderName(): string | null {
     const sessionProviderName = getSessionProvider();
     if (sessionProviderName) return sessionProviderName;
     try {

@@ -10,6 +10,15 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 vi.mock('src/services/api/protocol/registry.js', () => ({
   getCurrentAdapter: vi.fn(),
+  resolveActiveProviderName: vi.fn(() => null),
+}))
+
+// 价目快照：默认「读不到快照」，需要验证优先级的用例再改。
+const mockSnapshotAdapterPricing = vi.fn<() => { inputMissPerMillion: number; outputPerMillion: number } | undefined>(
+  () => undefined,
+)
+vi.mock('src/services/api/protocol/pricing-snapshot.js', () => ({
+  snapshotAdapterPricing: (...args: unknown[]) => mockSnapshotAdapterPricing(...(args as [])),
 }))
 
 // 峰谷倍率：默认不注入档位（返回 1）；需要验证"倍率生效"的用例再改。
@@ -18,7 +27,7 @@ vi.mock('src/services/api/protocol/pricing-tiers.js', () => ({
   resolvePricingMultiplier: () => mockResolvePricingMultiplier(),
 }))
 
-import { getCurrentAdapter } from 'src/services/api/protocol/registry'
+import { getCurrentAdapter, resolveActiveProviderName } from 'src/services/api/protocol/registry'
 import {
   COST_TIER_3_15,
   calculateUSDCost,
@@ -31,6 +40,7 @@ import { CLAUDE_SONNET_4_6_CONFIG } from '../../src/utils/model/configs'
 import { firstPartyNameToCanonical } from '../../src/utils/model/model'
 
 const mockGetCurrentAdapter = vi.mocked(getCurrentAdapter)
+const mockResolveActiveProviderName = vi.mocked(resolveActiveProviderName)
 
 const SONNET = firstPartyNameToCanonical(CLAUDE_SONNET_4_6_CONFIG.firstParty)
 
@@ -57,6 +67,10 @@ beforeEach(() => {
   mockGetCurrentAdapter.mockReset()
   mockResolvePricingMultiplier.mockReset()
   mockResolvePricingMultiplier.mockReturnValue(1)
+  mockSnapshotAdapterPricing.mockReset()
+  mockSnapshotAdapterPricing.mockReturnValue(undefined)
+  mockResolveActiveProviderName.mockReset()
+  mockResolveActiveProviderName.mockReturnValue(null)
 })
 
 describe('pricingToModelCosts', () => {
@@ -149,7 +163,6 @@ describe('getModelCosts / calculateUSDCost', () => {
 
   it('峰谷倍率按当前时刻生效（白天 peak ×2）', () => {
     mockGetCurrentAdapter.mockReturnValue({
-      protocolType: 'openai-compatible',
       getPricing: () => ({
         currency: 'USD',
         inputMissPerMillion: 0.25,
@@ -167,6 +180,36 @@ describe('getModelCosts / calculateUSDCost', () => {
     expect(
       calculateUSDCost('deepseek-v4.1-flash', usageOf({ hit: 1_000_000, output: 1_000_000 }) as never),
     ).toBeCloseTo(0.01 + 2, 10)
+  })
+
+  it('快照优先于 settings：同一模型快照有价就用快照', () => {
+    mockResolveActiveProviderName.mockReturnValue('keketoken')
+    mockSnapshotAdapterPricing.mockReturnValue({ inputMissPerMillion: 0.25, outputPerMillion: 1 })
+    mockGetCurrentAdapter.mockReturnValue({
+      protocolType: 'openai-compatible',
+      getPricing: () => ({ inputMissPerMillion: 9, outputPerMillion: 9 }),
+    } as never)
+
+    expect(
+      calculateUSDCost('deepseek-v4.1-flash', usageOf({ miss: 1_000_000 }) as never),
+    ).toBeCloseTo(0.25, 10)
+    // 快照按 settings 里的 provider 名查（adapter.providerName 是常量，永远对不上文件名）
+    expect(mockSnapshotAdapterPricing).toHaveBeenCalledWith('keketoken', 'deepseek-v4.1-flash')
+  })
+
+  it('快照里没有该模型 → 回落 settings；两处都没有 → 0（不猜）', () => {
+    mockResolveActiveProviderName.mockReturnValue('keketoken')
+    mockSnapshotAdapterPricing.mockReturnValue(undefined)
+    mockGetCurrentAdapter.mockReturnValue({
+      protocolType: 'openai-compatible',
+      getPricing: (model?: string) =>
+        model === 'glm-5.3-flash'
+          ? { inputMissPerMillion: 0.2, outputPerMillion: 0.7 }
+          : undefined,
+    } as never)
+
+    expect(calculateUSDCost('glm-5.3-flash', usageOf({ miss: 1_000_000 }) as never)).toBeCloseTo(0.2, 10)
+    expect(calculateUSDCost('unknown-model', usageOf({ miss: 1_000_000 }) as never)).toBe(0)
   })
 })
 
