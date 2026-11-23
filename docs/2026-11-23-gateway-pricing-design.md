@@ -1,6 +1,6 @@
 # 网关价格表：从接口取价，配置兜底
 
-> 日期：2026-11-23　状态：P1 已实现并实测（未提交）
+> 日期：2026-11-23　状态：P1、P2 已实现并实测（P1 已提交；P2 与本文同步提交）
 > 范围：OpenAI 兼容 provider 的成本估算（`getModelCosts` → `cost-tracker`）
 
 ## 1. 目标与非目标
@@ -59,6 +59,7 @@ USD/百万 token = 系数 × group_ratio × unit(billing_mode) × 2      // 2 = 
 | 2026-11-23 | 快照优先、`settings.pricing` 兜底 | 用户要求「接口拿不到才走配置」 |
 | 2026-11-23 | 不逐请求调接口 | `getModelCosts` 是同步热路径；网络调用会把成本计算变成可失败路径 |
 | 2026-11-23 | 缺分组/缺样本时拒绝推导 | 宁可显示 0 并提示「未标定」，也不写一个可能差 2 倍的价 |
+| 2026-11-23 | 回放核对 = 真实账单 fixture 离线回归 + CLI 兜底 | fixture 让「价格链、档位窗口」的错在 CI 就红；CLI 负责发现网关侧实际变化 |
 
 ## 4. 运行时数据流
 
@@ -117,6 +118,11 @@ getModelCosts(model, usage) ──▶ 读快照（同步、内存缓存） ─�
 | `src/utils/modelCost.ts#getModelCosts` | 价目顺序：快照 → `settings.pricing` → 0；快照按 **settings 的 provider 名**查（`resolveActiveProviderName()`，不用 `adapter.providerName`）|
 | `bun run pricing:sync` | 抓三个只读接口 → `~/.claude/pricing-cache/<provider>.json`（`--print` 只打印）|
 | `tests/services/api/protocol/pricing-snapshot.test.ts` | 12 例：坏模型/坏档位逐项丢弃、`[1m]` 后缀、无快照不抛 |
+| `scripts/gateway-api.ts#readProviderTarget` | 三个脚本共用的只读接口工具：取 `/api/*` 根、Bearer GET、拉账单 |
+| `scripts/gateway-pricing-verify.ts#verifyBills` | **P2** 账单回放（纯函数）：逐分量单价 + 端到端 quota 双向核对 |
+| `bun run pricing:verify` | 只发 `GET /api/log/token`，不一致退出码 1（`--strict` 时 `unpriced` 也算失败）|
+| `tests/scripts/gateway-pricing-verify.test.ts` | 21 例：真实 fixture 回放、峰谷按记录时间判、四种异常态、退出码 |
+| `tests/scripts/gateway-api.test.ts` | 9 例：`/v1` 去尾、Bearer 头、账单过滤、settings 缺字段报错 |
 
 **实测（2026-11-23 11:34 +08，`bun run pricing:sync`）**
 
@@ -130,13 +136,25 @@ glm-5.3-flash        miss $0.2/M       hit $0.0575/M  out $0.7/M       经典倍
 
 两个模型价与 §4.10 的账单反推值一致（GLM 正是靠「按 mode 取默认」才对上：借 `tiered_expr` 的 0.5 会算成 $0.1/M）。
 
-**未做**：`pricing:verify` 回放、日历层、`len` 分档、快照 TTL 检查（快照带 `fetchedAt`，但运行时不做新鲜度判断）。
+**实测（2026-11-23 12:07 +08，`bun run pricing:verify`）**
+
+```
+provider=keketoken　快照 2026-11-23T03:34:48.606Z　账单 100 条
+容差 ±0.5%（下限 1 quota；500000 quota = $1）
+结果：ok 99　mismatch 0　unpriced 0　undecodable 1　no-time 0
+· #3797246 … undecodable：账单缺 price/raw_cost 字段（老记录），无法核对
+全部一致：快照价格（系数 × 分组 × unit）与账单同口径，档位判断也对。
+```
+
+唯一一条 `undecodable` 是网关早期没写 `price` 字段的老记录，不是价目错。
+
+**未做**：日历层、`len` 分档、快照 TTL 检查（快照带 `fetchedAt`，但运行时不做新鲜度判断）。
 
 ## 8. 待办
 
 - [x] P0 探明接口能力、确定计价模型
-- [x] P1 `pricing:sync` + 快照 + `getModelCosts` 接入（代码完成，未提交）
+- [x] P1 `pricing:sync` + 快照 + `getModelCosts` 接入（已提交）
 - [x] P1.5 真实跑一次 `pricing:sync`，两个模型价格与账单对齐；补快照解析/降级顺序用例（`pricing-snapshot.test.ts` 12 例、`modelCost.pricing.test.ts` 增 2 例）
-- [ ] P2 `pricing:verify` 账单回放（预测 tier / quota vs 实际）
+- [x] P2 `pricing:verify` 账单回放（实测 99 ok / 0 mismatch；真实 fixture 固化为离线用例）
 - [ ] P3 日历层（节假日/调休）＋验证
 - [ ] P4 `settings` 侧收敛为「兜底 + 开关」

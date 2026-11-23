@@ -682,6 +682,7 @@ OpenAI 路径 adapter 原先不参与成本计算（`getModelCosts` 对非 Anthr
   bun run billing:gateway --page-size 5   # 找 prompt 位数匹配的那条，quota/500000
   ```
 - **对外契约**：`statusLine` JSON 的 `cost.total_cost_usd` 数值口径 = 配置币种，另附 `total_cost_currency`（缺省 `USD`）；设置页与 `/cost` 输出的符号跟随币种。
+- **价目漂移会被回放抓出来（P2，2026-11-23）**：快照的价是「接口系数 × 分组 × 折扣层(`unit`)」算的，任一层变了都不会有通知，所以用 `scripts/gateway-pricing-verify.ts#verifyBills` 拿最近 100 条真实账单回放：逐分量比单价、端到端比 `quota`（容差 0.5%，下限 1 quota）。只读接口、不发模型请求；不一致时 `bun run pricing:verify` 退出码 1。实测 100 条：**99 ok / 0 mismatch / 1 undecodable**（那条是网关早期没写 `price` 字段的老记录）。离线回归用脱敏 fixture 固定，共 `tests/scripts/gateway-pricing-verify.test.ts` 21 例 + `tests/scripts/gateway-api.test.ts` 9 例；三个取价/核对脚本共用 `scripts/gateway-api.ts#readProviderTarget`，令牌只进请求头。
 
 ### 7.2 压缩决策：先离线评估，不按简化公式自动触发
 

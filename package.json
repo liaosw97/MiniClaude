@@ -39,7 +39,8 @@
     "probe:provider-errors": "bun run scripts/probe-provider-errors.ts",
     "billing:gateway": "bun run scripts/gateway-billing.ts",
     "pricing:gateway": "bun run scripts/gateway-pricing.ts",
-    "pricing:sync": "bun run scripts/gateway-pricing.ts"
+    "pricing:sync": "bun run scripts/gateway-pricing.ts",
+    "pricing:verify": "bun run scripts/gateway-pricing-verify.ts"
   },
   "dependencies": {
     "@alcalzone/ansi-tokenize": "^0.3.0",

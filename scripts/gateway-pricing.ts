@@ -37,6 +37,7 @@ import {
   type BillingCoefs,
 } from '../src/services/api/protocol/billing-expr'
 import { normalizeModelName, selectProviderTarget } from './probe-provider-errors.js'
+import { apiRoot, fetchBills, getJson } from './gateway-api.js'
 
 const QUOTA_PER_USD = 500_000
 
@@ -299,20 +300,6 @@ export function buildModel(params: {
   }
 }
 
-function apiRoot(baseUrl: string): string {
-  const trimmed = baseUrl.replace(/\/+$/, '')
-  return trimmed.endsWith('/v1') ? trimmed.slice(0, -3) : trimmed
-}
-
-async function getJson(url: string, token: string): Promise<unknown> {
-  const response = await fetch(url, {
-    headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
-  })
-  const text = await response.text()
-  if (!response.ok) throw new Error(`GET ${url} → ${response.status}: ${text.slice(0, 200)}`)
-  return JSON.parse(text)
-}
-
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2))
   if (!existsSync(args.settingsPath)) throw new Error(`找不到 ${args.settingsPath}`)
@@ -334,10 +321,7 @@ async function main(): Promise<void> {
     data?: RatioConfig
   }).data ?? {}
 
-  const logs = (await getJson(`${root}/api/log/token?p=0&page_size=100`, target.token)) as {
-    data?: unknown[]
-  }
-  const records = logs.data ?? []
+  const records = await fetchBills({ providerName: args.provider, root, token: target.token, host: new URL(root).host })
   const group = readGroup(records)
   const units = learnUnits(records, ratioConfig, group.ratio)
 
