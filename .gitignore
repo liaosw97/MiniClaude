@@ -53,11 +53,13 @@ bun-debug.log*
 .*.bun-build
 *.stackdump
 
-# 开发计划文档默认仅本地；缓存前缀方案是唯一纳入版本管理的计划记录
+# 开发计划文档默认仅本地；缓存前缀方案与价目快照方案纳入版本管理
 docs/
 !docs/
 docs/*
 !docs/2026-11-01-cache-prefix-optimization-plan.md
+# 价目快照方案被计划文档与 UPDATES 引用，必须随仓库存在
+!docs/2026-11-23-gateway-pricing-design.md
 
 # 本地工作记录
 deletion-log.md

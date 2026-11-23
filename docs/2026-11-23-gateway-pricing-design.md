@@ -1,0 +1,142 @@
+# 网关价格表：从接口取价，配置兜底
+
+> 日期：2026-11-23　状态：P1 已实现并实测（未提交）
+> 范围：OpenAI 兼容 provider 的成本估算（`getModelCosts` → `cost-tracker`）
+
+## 1. 目标与非目标
+
+**目标**：成本显示所用单价（输入未命中 / 输入命中 / 输出 / 缓存写入）尽可能来自网关接口，
+而不是手写在 `settings.json` 里；峰谷两套价同样来自接口。接口拿不到的项，回落到配置。
+
+**非目标**：不做账单对账自动化（已有 `bun run billing:gateway`）；不做压缩/前缀优化决策。
+
+## 2. 接口能力（实测，2026-11-23）
+
+| 端点 | 提供 | 备注 |
+|---|---|---|
+| `GET /api/pricing` | `billing_mode`、`billing_expr`（含峰/谷两分支系数）、`enable_groups`、经典倍率 | 分档模型的**两套价**都在表达式里 |
+| `GET /api/ratio_config` | `model_ratio` / `completion_ratio` / `cache_ratio` / `create_cache_ratio` / `model_price` / `group_ratio` / `user_group_ratio` | 经典倍率模型直接可算；含分组倍率 |
+| `GET /api/log/token` | 逐请求 `quota`、`raw_cost`、`group_ratio`、`use_group`、`matched_tier` | 用于标定 `unit`；固定最近 100 条，忽略翻页 |
+| `GET /api/usage/token` | 累计 quota | 汇率校验（500000 quota = $1） |
+
+**两个硬边界**：
+1. 接口**没有**「当前是峰还是谷」字段（`/api/pricing/current`、`/api/model/ratio` 等均返回 CF Worker 空结果）。
+   所以：窗口与两套价来自接口，**时刻判定在本地**。
+2. `billing_expr` **没有**日历条件。节假日只能本地叠加，并通过账单回放验证（见 §6）。
+
+## 3. 计价模型
+
+```
+USD/百万 token = 系数 × group_ratio × unit(billing_mode) × 2      // 2 = 1e6 / 500000
+```
+
+| 组成 | 来源 | 说明 |
+|---|---|---|
+| 系数 | `/api/pricing` 的 `billing_expr` 两分支 / `ratio_config` 的 `model_ratio` 等 | 分档模型：条件分支=峰、else 分支=谷 |
+| `group_ratio` | `ratio_config.group_ratio`，组名取自账单的 `use_group` | 实测 deepseek 组 0.25、claude 组 0.35 |
+| `unit` | **从账单学**：`(quota / raw_cost) ÷ group_ratio`，按 `billing_mode` 取中位 | 实测 `tiered_expr`=0.5、经典=1.0 |
+
+**为什么 `unit` 必须从账单学**：转售方在 `tiered_expr` 路径上叠加了自己的折扣计价，
+官方 API 没有这层，也没有文档。写死会随对方规则漂移；学习 + 记录样本数与学习时间，
+才能让偏差可被发现。已确认这一条不需要向网关求证。
+
+### 2.1 已知缺口（必须显式处理，不得推导）
+
+| 缺口 | 影响 | 当前处理 |
+|---|---|---|
+| `gpt-6.1-sol` 的 `enable_groups` 是 `["2","16"]`，映射不到 `group_ratio` 里的组名（`gpt_pro` / `gpt_稳定`） | 分组倍率无从确定，价格可能差 1.4 倍 | 跳过生成，等一条真实账单记录；`settings.pricing` 兜底 |
+| `gpt-6.1-sol` 的 expr 按 `len` 分档（272k 两段） | 需要按请求 prompt 总长选档，现有 `AdapterPricing` 只有时间维度 | 解析器显式 `unsupported`，不猜 |
+| `/api/log/token` 固定最近 100 条、忽略翻页 | 久未使用的模型可能学不到 `unit` | 借用同 `billing_mode` 的 `unit`，快照里标 `derived: true` |
+| 接口没有「当前档位」字段 | 峰谷判定必须本地做 | 窗口与倍率来自 expr，时刻判定本地（`pricing-tiers.ts`） |
+
+## 3.1 决策记录
+
+| 日期 | 决策 | 依据 |
+|---|---|---|
+| 2026-11-23 | `unit` 缺样本时**按 mode 取实测默认，绝不跨 mode 借用** | 实测 `ratio` = 1.0、`tiered_expr` = 0.5；跨 mode 借会稳定差 2 倍（实测到了：glm 被算成 $0.1/M 而非 $0.20/M）|
+| 2026-11-23 | 快照按 **settings 的 provider 名**查 | `adapter.providerName` 是常量 `'OpenAI Compatible'`，拿它查文件名永远 miss（快照会静默失效）|
+| 2026-11-23 | `unit` 从账单学，不向网关求证 | 用户确认：`tiered_expr` 那层 0.5 是**转售方的折扣计价**，官方 API 没有，接口也不给 |
+| 2026-11-23 | 快照优先、`settings.pricing` 兜底 | 用户要求「接口拿不到才走配置」 |
+| 2026-11-23 | 不逐请求调接口 | `getModelCosts` 是同步热路径；网络调用会把成本计算变成可失败路径 |
+| 2026-11-23 | 缺分组/缺样本时拒绝推导 | 宁可显示 0 并提示「未标定」，也不写一个可能差 2 倍的价 |
+
+## 4. 运行时数据流
+
+```
+pricing:sync ──(/api/pricing + /api/ratio_config + /api/log/token)──▶ ~/.claude/pricing-cache/<provider>.json
+                                                                          │
+getModelCosts(model, usage) ──▶ 读快照（同步、内存缓存） ──▶ 命中 → 求值出单价
+                                            │
+                                            └─ 未命中/无快照 → adapter.getPricing(model)（settings 静态价）
+                                                              └─ 仍无 → 0 成本 + 「未标定」标记
+```
+
+不允许逐请求访问网络：`getModelCosts` 是同步热路径。
+
+## 5. 快照格式
+
+```jsonc
+{
+  "schemaVersion": 1,
+  "provider": "keketoken",
+  "host": "api.keketoken.com",
+  "fetchedAt": "2026-11-23T02:40:00.000Z",
+  "quotaPerUsd": 500000,
+  "group": { "name": "deepseek", "ratio": 0.25 },
+  "models": {
+    "deepseek-v4.1-flash": {
+      "source": "expr",
+      "currency": "USD",
+      "timezone": "Asia/Shanghai",
+      "base": { "inputMissPerMillion": 0.25, "inputHitPerMillion": 0.005, "outputPerMillion": 1 },
+      "tiers": [{ "from": "09:00", "to": "12:00", "multiplier": 2 }, { "from": "14:00", "to": "18:00", "multiplier": 2 }],
+      "calibration": { "billingMode": "tiered_expr", "unit": 0.5, "samples": 99 }
+    }
+  }
+}
+```
+
+## 6. 验证与降级
+
+| 情况 | 行为 |
+|---|---|
+| 快照缺失 / 模型不在快照里 | 回落 settings 静态价 |
+| 两处都没有 | 成本 0，并标记「未标定」（不猜） |
+| 该模型无账单样本（学不到 `unit`） | **按 `billing_mode` 取实测默认**（`ratio` 1.0），标 `derived: true`；**绝不跨 mode 借用**（会稳定差 2 倍）|
+| 分组映射不到（如 `gpt-6.1-sol` 的 `["2","16"]`） | 拒绝推导，提示「发一次该模型请求即可标定」 |
+| 接口不可用 | 沿用旧快照（快照里带 `fetchedAt`，过期由 `pricing:sync` 负责刷新） |
+| 节假日是否谷价 | 未验证：先按「休息日全天低谷」实现，`pricing:verify` 在第一个休息日/周末用 `matched_tier` 反证；若不符就关掉日历层 |
+
+## 7. 实现清单（P1）
+
+| 文件 | 作用 |
+|---|---|
+| `src/services/api/protocol/pricing-snapshot.ts#snapshotAdapterPricing` | 运行时读快照并转成 `AdapterPricing`；`#parseSnapshot` 逐字段校验，坏条目丢弃 |
+| `src/services/api/protocol/billing-expr.ts#parseBillingExpr` | 解析 `billing_expr`：两分支系数 + 分时窗口 + 倍率；不支持的形态显式报错 |
+| `scripts/gateway-pricing.ts#buildModel` | 单模型取价：expr 双分支 / 经典倍率；`#learnUnits` 从账单学 `unit` |
+| `src/utils/modelCost.ts#getModelCosts` | 价目顺序：快照 → `settings.pricing` → 0；快照按 **settings 的 provider 名**查（`resolveActiveProviderName()`，不用 `adapter.providerName`）|
+| `bun run pricing:sync` | 抓三个只读接口 → `~/.claude/pricing-cache/<provider>.json`（`--print` 只打印）|
+| `tests/services/api/protocol/pricing-snapshot.test.ts` | 12 例：坏模型/坏档位逐项丢弃、`[1m]` 后缀、无快照不抛 |
+
+**实测（2026-11-23 11:34 +08，`bun run pricing:sync`）**
+
+```
+分组：deepseek ratio=0.25　账单样本 100 条
+unit[tiered_expr] = 0.500002（100 条样本）
+deepseek-v4.1-flash  miss $0.250001/M  hit $0.005/M   out $1.000003/M  分时 09:00-12:00×2 / 14:00-18:00×2
+glm-5.3-flash        miss $0.2/M       hit $0.0575/M  out $0.7/M       经典倍率 0.4×3.5（unit=1，无该模式样本）
+→ 已写入 ~/.claude/pricing-cache/keketoken.json
+```
+
+两个模型价与 §4.10 的账单反推值一致（GLM 正是靠「按 mode 取默认」才对上：借 `tiered_expr` 的 0.5 会算成 $0.1/M）。
+
+**未做**：`pricing:verify` 回放、日历层、`len` 分档、快照 TTL 检查（快照带 `fetchedAt`，但运行时不做新鲜度判断）。
+
+## 8. 待办
+
+- [x] P0 探明接口能力、确定计价模型
+- [x] P1 `pricing:sync` + 快照 + `getModelCosts` 接入（代码完成，未提交）
+- [x] P1.5 真实跑一次 `pricing:sync`，两个模型价格与账单对齐；补快照解析/降级顺序用例（`pricing-snapshot.test.ts` 12 例、`modelCost.pricing.test.ts` 增 2 例）
+- [ ] P2 `pricing:verify` 账单回放（预测 tier / quota vs 实际）
+- [ ] P3 日历层（节假日/调休）＋验证
+- [ ] P4 `settings` 侧收敛为「兜底 + 开关」

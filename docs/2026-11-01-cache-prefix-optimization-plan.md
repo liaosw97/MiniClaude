@@ -20,6 +20,7 @@
 | 2026-11-21 | 落地 `adapterConfig.pricing`（每百万 token、provider/per-model 两级）并接入 cost-tracker，成本显示币种跟随配置；§7.1 从“未实现字段”改为实际 schema |
 | 2026-11-21 | 新增 E1 对齐器（`align-cache-obs-trace`）与 `trace repair`；实测 164/164 请求 hash 与 usage 双侧一致，2026-11-10 trace 的 turn=38/39 配对缺口定位为写入交错并修复 |
 | 2026-11-21 | 恢复会话级前缀比较（按会话+agent 血缘隔离，见 §4.2/§4.3）；重写 §6.1（413 已有 `tryCompactForOverflow` 兜底，原“任何 413 直接终止”判断作废）；删除已过期的 `tsc` 1953 错误约束与已修复的 `reasoningEffortMap` 风险；附录 B 行号改为符号锚点并新增文档锚点测试 |
+| 2026-11-23 | 新增「价目快照」链路：`bun run pricing:sync` 从 `/api/pricing` + `/api/ratio_config` + 逐请求账单生成快照，`getModelCosts` 优先读快照、`settings.pricing` 降为兜底（方案见 `docs/2026-11-23-gateway-pricing-design.md`）；§7.1 补价目来源链与 `unit` 口径 |
 
 ---
 
@@ -146,6 +147,7 @@ OpenAI-compatible 客户端不会发送 Anthropic `cache_control` / `defer_loadi
 | **会话级前缀比较** | 按会话+agent 血缘逐条比较，输出 `compared` / `rebaselined` / `unavailable` | `src/services/api/cacheObservation.ts#observeRequest` | ✅ 已实现（2026-11-21） |
 | **真实 wire body 留存** | trace 在 fetch 层记录 body + 脱敏 headers + turn | `src/services/trace/traceRecorder.ts` | ✅ E1 证据源已存在 |
 | **provider 成本估算** | `adapterConfig.pricing` / `models.<id>.pricing`（每百万 token，含币种） | `src/utils/modelCost.ts#pricingToModelCosts` | ✅ 已实现（§7.1，估算非账单）|
+| **价目快照（接口取价）** | `bun run pricing:sync` 抓 `/api/pricing` + `/api/ratio_config` + 账单 → `~/.claude/pricing-cache/<provider>.json`；运行时优先读快照，`settings.pricing` 兜底 | `src/services/api/protocol/pricing-snapshot.ts#snapshotAdapterPricing`、`scripts/gateway-pricing.ts#buildModel` | ✅ 已实测（2026-11-23，未提交）|
 | **trace 损坏行修复** | `trace repair`：补换行保护 + 打捞嵌入记录 + `.bak` 备份 | `src/services/trace/traceStore.ts#repairTraceFile` | ✅ 已实现（§4.9.2）|
 
 **结论：数据管道已存在，缺的是"闭环 + 门禁"。**
@@ -403,6 +405,7 @@ trace 文件在 turn 38/39 附近存在 request/response 配对缺口，并有 2
 - **峰谷档（已可由 `pricing.tiers` 表达，2026-11-23）**：`GET /api/pricing` 的 `billing_expr` 显示 `deepseek-v4.1-flash` 按北京时间分档：`09:00–12:00`、`14:00–18:00` 为 `peak`（p×2.0 + c×8.0 + cr×0.04，即 miss **$0.50/M**、hit **$0.01/M**、out **$2/M**），其余时段 `offpeak` 为上述半价。基础价存 `offpeak`，峰时用档位表乘 2（见 §7.1）；未配档位时白天会按半价显示。
 - **`glm-5.3-flash`（同 provider 的 haiku 档）走经典倍率路径，无峰谷**：实测一条 `24 prompt + 4 completion` 的真实记录，`quota = round(24×0.4×0.25 + 4×0.4×3.5×0.25) = round(3.8) = 4` 完全对上（`group_ratio` 同为 0.25）。有效价：miss **$0.20/M**、hit **$0.0575/M**（`cache_ratio` 0.2875）、out **$0.70/M**。
 - **未配价格的两个 provider**：`gpt-6.1-sol`、`claude-sonnet-5-5` 当前上游持续 `502/503`，拿不到任何真实账单记录，分组倍率无法确定（它们的 `enable_groups` 与 deepseek 不同，不能套用 0.125）。因此**不写推导值**，两个 provider 的成本显示仍为 0；`/api/pricing` 里它们的系数已记录（gpt: `p×2 + c×10 + cr×0.1 + cc×2.5`，claude: `model_ratio 1 / completion 5 / cache 0.05`），待有成功请求后一条账单即可标定。
+  - **2026-11-23 补充**：分组倍率现在可从 `GET /api/ratio_config` 的 `group_ratio` 直接读（`claude` 0.35、`gpt_pro` 0.25、`gpt_稳定` 0.35），所以 `claude-sonnet-5-5` 的价格不必等账单；`gpt-6.1-sol` 仍卡住——它的 `enable_groups` 是 `["2","16"]`，映射不到组名，且表达式按 `len` 分档（272k 两段），现有档位只有时间维度。两者均不进快照，继续走 `settings.pricing` 兜底。
 
 **结论与边界**：现有多轮数据支持“目标网关曾报告与请求前缀变化相关的缓存 usage 模式”，但末段修改结果并非跨轮稳定；不能据此确定网关内部缓存 key、路由、TTL 或因果规则。`credit` 与 hit/miss 的相关性不等于金额定义或账单对账；费率复算也不等于真实成本确认。要确认计费收益，必须逐请求核对网关费用明细；要解释单轮差异，需对应 Request ID 的网关路由/缓存日志。当前不再重复发送长请求；没有账单或服务端日志时，不继续推测。P1/P2/P3 仍保持未启动。
 
@@ -639,6 +642,20 @@ OpenAI 路径 adapter 原先不参与成本计算（`getModelCosts` 对非 Anthr
   ```
 
   写错即告警并丢弃（非法 `HH:MM`、`from === to` 空窗口、`multiplier <= 0`、非法时区）——绝不静默按错价算。
+- **价目来源（2026-11-23 新增，接口取价）**：优先级是**网关价格快照 → `settings.pricing` → 无价（成本 0）**。快照由 `bun run pricing:sync` 生成，模拟见 `docs/2026-11-23-gateway-pricing-design.md`：
+
+  ```
+  USD/百万 token = 系数 × group_ratio × unit(billing_mode) × 2      // 2 = 1e6 / 500000
+  ```
+
+  | 组成 | 来源 |
+  |---|---|
+  | 系数 | `/api/pricing` 的 `billing_expr` 两分支（条件=峰、else=谷）/ `ratio_config` 的 `model_ratio` 等 |
+  | `group_ratio` | `ratio_config.group_ratio`，组名取自账单 `use_group`（本令牌 `deepseek` = 0.25）|
+  | `unit` | **从账单学**：`(quota / raw_cost) ÷ group_ratio`，按 `billing_mode` 取中位；实测 `tiered_expr` = 0.5、经典倍率 = 1.0 |
+
+  `unit` 是转售方在 `tiered_expr` 路径上叠加的折扣计价（官方 API 没有，接口也不给），所以不写死；快照里记录 `unit` 与样本数，偏离时由 `pricing:verify` 发现而不是静默改价。运行时**不做网络调用**（`getModelCosts` 是同步热路径）。快照按 **settings 里的 provider 名**查（`resolveActiveProviderName()`）——不能拿 `adapter.providerName`，那是常量 `'OpenAI Compatible'`，会与文件名永远不匹配。已知缺口：`gpt-6.1-sol` 分组映射不到 + `len` 分档未实现，两者均不进快照；`unit` 缺样本时按 mode 取实测默认（`ratio` 1.0），**不跨 mode 借**（会稳定差 2 倍）。
+
 - **校验失败即丢弃并告警**：缺少必填项、负数、非数字 → 整块 `pricing` 被忽略并 `console.warn`；未知键/非法 `currency` 只丢该键。避免"配置写错 → 静默按 0 计价"。
 - **计价口径**：OpenAI 路径的 unified usage 已把 `prompt_tokens` 拆成 miss（`inputTokens`）+ hit（`cacheReadTokens`）+ creation，因此 `calculateUSDCost` 直接用：`miss×inputMiss + hit×inputHit + creation×cacheWrite + output×output`。流式（`message_delta`）与非流式（fallback）两条路径都会记账。
 - **仍是估算**：这是客户端按配置费率算的**估算值（E2 级）**，不是网关账单（E3）。数值正确性依赖费率与 usage 口径都经过核对。
@@ -716,7 +733,7 @@ P0 是闸门。若判出网关问题，按以下分支处理：
 | **A2** | adapter 请求对象与 usage 观测覆盖流式/非流式路径，不改变请求；E0 可与 E1 wire body 自动对齐 | 定向单测 + `align-cache-obs-trace` 实测 164/164 hash 与 usage 全部一致（仅流式样本） | ✅ 完成（E1 对齐）；非流式样本仍未实测 |
 | **A3** | 未经批准的原始请求正文不会由观测器保留或落盘 | 观测器测试与实现检查 | ✅ 观测器只保留脱敏摘要；opt-in trace 含完整 prompt，须按敏感数据处理 |
 | **A4** | 文档引用的代码锚点不漂移 | `tests/docs/plan-anchors.test.ts` 逐个校验 `路径#符号` | ✅ 新增 |
-| **A5** | provider 价格表可配置并进入成本计算（含 per-model 覆盖、非法配置告警、币种显示） | `registry-pricing` / `modelCost.pricing` 单测；anthropic 路径行为不变；**2026-11-23 与网关逐请求账单对账两例**（全 miss / 高 hit，偏差 ≤0.007% = quota 取整） | ✅ 完成（不再是纯估算，已与账单同口径） |
+| **A5** | provider 价格表可配置并进入成本计算（含 per-model 覆盖、非法配置告警、币种显示） | `registry-pricing` / `modelCost.pricing` 单测；anthropic 路径行为不变；**2026-11-23 与网关逐请求账单对账两例**（全 miss / 高 hit，偏差 ≤0.007% = quota 取整）；价目可由 `bun run pricing:sync` 从接口生成（快照优先、配置兜底） | ✅ 完成（不再是纯估算，已与账单同口径） |
 | P1+ | 前缀优化、超限恢复和成本决策另行定范围及验收 | — | 未启动 |
 
 ---
@@ -752,6 +769,7 @@ P0 观测器、adapter 接线、分析器和定向测试已实现。后续缓存
 - `src/services/trace/traceStore.ts`：追加前的残行保护（`#needsLeadingNewline`）、`#repairTraceFile` / `#salvageTraceRecords`，CLI 入口 `trace repair`。
 - `tests/align-cache-obs-trace.test.ts`、`tests/services/trace/traceStore.append-repair.test.ts`。
 - `adapterConfig.pricing`（`src/services/api/protocol/openai-adapter.ts#getPricing`、`registry.ts#narrowPricing`）→ `src/utils/modelCost.ts#pricingToModelCosts` → `cost-tracker` 成本与币种符号；测试 `tests/services/api/protocol/registry-pricing.test.ts`、`tests/utils/modelCost.pricing.test.ts`。
+- 价目快照（接口取价）：`scripts/gateway-pricing.ts`（`bun run pricing:sync`）→ `~/.claude/pricing-cache/<provider>.json` → `src/services/api/protocol/pricing-snapshot.ts#snapshotAdapterPricing` → `getModelCosts` 优先取；表达式解析在 `src/services/api/protocol/billing-expr.ts#parseBillingExpr`，分时倍率求值在 `src/services/api/protocol/pricing-tiers.ts#resolvePricingMultiplier`。
 - 本文档是缓存观测、实验结果和后续待办的唯一维护位置；不再维护独立的 P0 缓存实验文档。
 
 `/cache` UI、provider 错误 fixture、压缩实现、配置项和成本决策均不属于本阶段交付物。
@@ -889,6 +907,10 @@ export async function withFeatures<T>(names: readonly string[], fn: () => T | Pr
 | trace 残行保护 / 修复 | `src/services/trace/traceStore.ts#needsLeadingNewline`、`src/services/trace/traceStore.ts#repairTraceFile`、`src/services/trace/traceStore.ts#salvageTraceRecords` |
 | `trace repair` CLI | `src/services/trace/traceCommands.ts#traceRepairCmd` |
 | provider 价格表类型 | `src/services/api/protocol/types.ts#AdapterPricing` |
+| 价目快照（接口取价） | `src/services/api/protocol/pricing-snapshot.ts#snapshotAdapterPricing`、`src/services/api/protocol/pricing-snapshot.ts#parseSnapshot` |
+| 分档表达式解析 | `src/services/api/protocol/billing-expr.ts#parseBillingExpr` |
+| 价目快照生成 | `scripts/gateway-pricing.ts#buildModel`、`scripts/gateway-pricing.ts#learnUnits` |
+| 分时倍率求值 | `src/services/api/protocol/pricing-tiers.ts#resolvePricingMultiplier` |
 | provider 错误语义分类 | `src/services/api/protocol/error-classify.ts#classifyProviderError` |
 | 上游错误码读取 | `src/services/api/errors.ts#getProviderErrorCode` |
 | 网关逐请求账单（E3）| `scripts/gateway-billing.ts#summarizeBills`、`scripts/gateway-billing.ts#decodeBillRecord` |

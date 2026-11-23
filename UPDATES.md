@@ -1,5 +1,44 @@
 # UPDATES
 
+## 2026-11-23 — 价目改成「从接口取价，配置兜底」
+
+背景：成本显示的单价原先只能手写进 `settings.json` 的 `adapterConfig.pricing`，于是每次网关调价、换组、换档位都要人肉抄一遍，漏抄就静默按旧价显示。三个只读接口其实已经够用：`GET /api/pricing`（`billing_expr` 里峰/谷两分支系数）、`GET /api/ratio_config`（`group_ratio` 与经典倍率）、`GET /api/log/token`（逐请求 `quota`/`raw_cost`，用于标定）。
+
+新增 `bun run pricing:sync`：抓这三个接口 → `~/.claude/pricing-cache/<provider>.json`。运行时 `getModelCosts` 读快照（同步、内存缓存），**不在热路径发网络**；快照里没有该模型才回落到 `settings.pricing`；两处都没有保持 0（不猜）。
+
+| 设计点 | 取舍 |
+| --- | --- |
+| 计价公式 | `USD/百万 = 系数 × group_ratio × unit(billing_mode) × 2`（`2 = 1e6 / 500000`）|
+| `unit` 层 | **从账单学**：`(quota / raw_cost) ÷ group_ratio`，按 `billing_mode` 取中位（实测 `tiered_expr` 0.5、经典 1.0）。它是转售方叠加的折扣计价，官方 API 没有、接口也不给，所以不写死，快照里记 `unit` 与样本数 |
+| 峰谷 | 窗口与倍率来自 `billing_expr`（接口没有「当前是峰是谷」字段），时刻判定本地做（复用 `pricing-tiers.ts`）|
+| 分组映射 | `gpt-6.1-sol` 的 `enable_groups` 是 `["2","16"]`，映射不到 `group_ratio` 里的组名 → 跳过该模型，不猜 |
+| `gpt-6.1-sol` 的 `len` 分档 | 解析器返回 `unsupported`（现有档位只有时间维度），留给后续阶段 |
+| 坏数据 | 快照逐字段校验：非法 `HH:MM` / 非法时区 / 负价 / 缺字段 → 丢弃该条（或该模型），不静默按错价算 |
+| 缺样本 | 借用同 `billing_mode` 的 `unit` 并标 `derived: true` |
+
+实现：`src/services/api/protocol/pricing-snapshot.ts`（`snapshotAdapterPricing` / `parseSnapshot`，同步读 + memoize）、`src/services/api/protocol/billing-expr.ts`（`parseBillingExpr`：两分支系数 + 窗口 + 倍率）、`scripts/gateway-pricing.ts`（`buildModel` / `learnUnits`）、`modelCost.ts#getModelCosts` 接入顺序、`package.json` 增 `pricing:sync`（保留 `pricing:gateway` 别名）。
+
+实测（2026-11-23 11:34 +08，`bun run pricing:sync`，100 条账单样本）：
+
+```
+分组 deepseek / group_ratio 0.25 / unit[tiered_expr] 0.500002
+deepseek-v4.1-flash  miss $0.250001  hit $0.005   out $1.000003  （分时 09-12 / 14-18 ×2）
+glm-5.3-flash        miss $0.2       hit $0.0575  out $0.7       （经典倍率，unit=1）
+→ ~/.claude/pricing-cache/keketoken.json
+```
+
+实测中抓到并修掉三个问题（都不是测试能凭空想到的）：
+
+| 问题 | 后果 | 修法 |
+|---|---|---|
+| `glm` 借用了 `tiered_expr` 的 `unit=0.5` | 价格**差 2 倍**（$0.1/M vs 账单 $0.20/M）| `unit` 按 mode 取实测默认（ratio 1.0），不跨 mode 借 |
+| 运行时用 `adapter.providerName` 查快照 | 该值是常量 `'OpenAI Compatible'`，与文件名 `keketoken.json` 永远不匹配 → 快照**静默失效** | 改用 `resolveActiveProviderName()`（session > activeProvider），只在 null 时兜底到 adapter 常量 |
+| 快照校验未拒 `from === to` | 空窗口进入档位表，与 `registry#narrowPricing` 口径不一致 | 与 registry 对齐，空窗口丢弃 |
+
+验证：`bun run typecheck` 0 错误；`pricing-snapshot` 12 例 + `billing-expr` 10 例 + `pricing-tiers` 14 例 + `modelCost.pricing` 13 例（新增 2 例：快照优先、回落 settings）+ 文档锚点 2 例，共 51 例通过。
+
+**尚未验证**（下一阶段）：`pricing:verify` 账单回放（把预测 tier / quota 与真实账单逐条对照，`unit` 漂移时要报警）；节假日日历层；快照新鲜度（`fetchedAt` 已写但运行时不判断）；`len` 分档（`gpt-6.1-sol`）。
+
 ## 2026-11-23 — 价格表支持分时（峰谷）档位
 
 背景：网关 `GET /api/pricing` 的 `billing_expr` 显示 `deepseek-v4.1-flash` 按北京时间分档：`09:00–12:00` 与 `14:00–18:00` 为 peak（单价 ×2），其余 offpeak。上一轮为了不让成本显示为 0，只能按 offpeak 写一组固定数——结果白天显示值低估一半。
