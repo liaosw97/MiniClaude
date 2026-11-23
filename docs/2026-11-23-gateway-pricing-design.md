@@ -47,6 +47,7 @@ USD/百万 token = 系数 × group_ratio × unit(billing_mode) × 2      // 2 = 
 | `gpt-6.1-sol` 的 `enable_groups` 是 `["2","16"]`，映射不到 `group_ratio` 里的组名（`gpt_pro` / `gpt_稳定`） | 分组倍率无从确定，价格可能差 1.4 倍 | 跳过生成，等一条真实账单记录；`settings.pricing` 兜底 |
 | `gpt-6.1-sol` 的 expr 按 `len` 分档（272k 两段） | 需要按请求 prompt 总长选档，现有 `AdapterPricing` 只有时间维度 | 解析器显式 `unsupported`，不猜 |
 | `/api/log/token` 固定最近 100 条、忽略翻页 | 久未使用的模型可能学不到 `unit` | 借用同 `billing_mode` 的 `unit`，快照里标 `derived: true` |
+| 本机 `~/.claude/settings.json` 里的 `adapterConfig.pricing` 仍是 **provider 级**（0.25/0.005/1）| 该组价只对 `deepseek-v4.1-flash` 正确；对 `glm-5.3-flash` 真值是 0.2/0.0575/0.7。快照在时无影响（快照优先），**快照丢失则会静默错价（miss 高 25%、hit 低 8.7 倍）** | 待确认：删掉（快照成为单一来源，丢失则显示 0 + 「无价格来源」提示）或改为 `models.<id>.pricing` |
 | 接口没有「当前档位」字段 | 峰谷判定必须本地做 | 窗口与倍率来自 expr，时刻判定本地（`pricing-tiers.ts`） |
 
 ## 3.1 决策记录
@@ -61,6 +62,7 @@ USD/百万 token = 系数 × group_ratio × unit(billing_mode) × 2      // 2 = 
 | 2026-11-23 | 缺分组/缺样本时拒绝推导 | 宁可显示 0 并提示「未标定」，也不写一个可能差 2 倍的价 |
 | 2026-11-23 | 回放核对 = 真实账单 fixture 离线回归 + CLI 兜底 | fixture 让「价格链、档位窗口」的错在 CI 就红；CLI 负责发现网关侧实际变化 |
 | 2026-11-23 | 价目来源做成**开关 + 遮蔽告警**，不只做「静默快照优先」 | 「改了 settings 不生效也没提示」是最难排的坑；告警文案直接给出逃生口 `pricingSource: "config"` |
+| 2026-11-23 | 遮蔽判定用**相对容差 1e-3**，不用精确相等；并同时比较币种/档位/时区 | 实测同一组价：配置 `0.25/0.005/1.0` vs 快照 `0.249998/0.005/0.999993`（相对差 8e-6）。来源是 `unit` 学自 `quota/raw_cost` **中位数**而 `quota` 是**取整值**，加 6 位存储舍入；fp64 精度 2.2e-16 与之相差 10 个数量级，**不是浮点误差**。1e-3 比噪声高 ~120 倍、又远低于任何需在意的改价 |
 | 2026-11-23 | 快照过期只提示、不失效 | 过期价仍比 0 成本有用；静默降为 0 会让「成本显示为 0」那个原始 bug 复现 |
 
 ## 4. 运行时数据流
@@ -77,7 +79,7 @@ getModelCosts(model, usage) ──▶ 读快照（同步、内存缓存） ─�
 不允许逐请求访问网络：`getModelCosts` 是同步热路径。
 
 **P4 开关**：`adapterConfig.pricingSource` 默认 `"snapshot"`（上图行为）；设 `"config"` 则**跳过第一层**，只用 `settings.pricing`。
-快照存在时会**遮蔽** `settings.pricing`：改配置不生效且无任何提示，所以遮蔽时告警一次并直接给出 `pricingSource = "config"` 的写法。
+快照存在时会**遮蔽** `settings.pricing`：改配置不生效且无任何提示，所以价格**真的不同**（超出 1e-3 相对容差，见 §3.1）时告警一次，并给出 `pricingSource = "config"` 的写法；两边在标定噪声内一致则静默——那本来就不是「你的改动没生效」值得报警的情形。
 
 ## 5. 快照格式
 
@@ -107,7 +109,7 @@ getModelCosts(model, usage) ──▶ 读快照（同步、内存缓存） ─�
 | 情况 | 行为 |
 |---|---|
 | 快照缺失 / 模型不在快照里 | 回落 settings 静态价 |
-| `settings.pricing` 被快照遮蔽 | 快照优先，**告警一次**（带 `pricingSource = "config"` 写法，不让人白白改配置） |
+| `settings.pricing` 被快照遮蔽（价真的不同） | 快照优先，**告警一次**并给出两边数字（配置 → 快照）与逃生口写法；**价在 1e-3 内一致时不提示** |
 | 快照超过 7 天未刷新（`SNAPSHOT_STALE_DAYS`） | 告警一次并给出刷新命令；**不失效**——过期价仍比 0 成本有用，静默变 0 会让「成本显示为 0」那个原始 bug 复现 |
 | `adapterConfig.pricingSource` 写错（如 `"configure"`） | 告警并回默认 `"snapshot"`，不静默接受 |
 | 两处都没有 | 成本 0，**并提示一次**（给出 `pricing:sync` 与 `adapterConfig.pricing` 两条下一步）——不留一个孤零零的 0 让人猜 |
@@ -125,6 +127,7 @@ getModelCosts(model, usage) ──▶ 读快照（同步、内存缓存） ─�
 | `scripts/gateway-pricing.ts#buildModel` | 单模型取价：expr 双分支 / 经典倍率；`#learnUnits` 从账单学 `unit` |
 | `src/utils/modelCost.ts#getModelCosts` | 价目顺序：快照 → `settings.pricing` → 0；快照按 **settings 的 provider 名**查（`resolveActiveProviderName()`，不用 `adapter.providerName`）|
 | `src/services/api/protocol/openai-adapter.ts#getPricingSource` | **P4** 来源开关：`adapterConfig.pricingSource` → `'snapshot' \| 'config'`；registry 收窄，非法值告警回默认 |
+| `src/utils/modelCost.ts#isSamePricing` | 遮蔽判定：费率（hit 缺省 = miss、write 缺省 0）/币种/档位/时区全比，相对容差 `SHADOW_TOLERANCE = 1e-3`；实测 8 例覆盖边界 |
 | `bun run pricing:sync` | 抓三个只读接口 → `~/.claude/pricing-cache/<provider>.json`（`--print` 只打印）；**写盘前**自动回放自检 |
 | `tests/services/api/protocol/pricing-snapshot.test.ts` | 12 例：坏模型/坏档位逐项丢弃、`[1m]` 后缀、无快照不抛 |
 | `scripts/gateway-api.ts#readProviderTarget` | 三个脚本共用的只读接口工具：取 `/api/*` 根、Bearer GET、拉账单 |
