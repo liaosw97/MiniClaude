@@ -248,6 +248,20 @@ function warnStaleSnapshot(providerKey: string, now = Date.now()): void {
   )
 }
 
+/**
+ * 两处都没有价 → 提示一次。
+ *
+ * 这是「成本显示为 0」最容易被误当成 bug 的形态：没有报错、没有标记，只有一条 0。
+ * 文案必须同时给出两条可执行的下一步，否则用户只能去翻代码。
+ */
+function warnUnpriced(providerKey: string, model: string): void {
+  warnPricingOnce(
+    `unpriced:${providerKey}:${model}`,
+    `[cost] provider "${providerKey}" 的 ${model} 没有价格来源（网关快照与 settings.pricing 都没有），` +
+      `成本显示为 0；跑 bun run pricing:sync，或在 adapterConfig.pricing 里配置价目。`,
+  )
+}
+
 export function getModelCosts(model: string, usage: Usage): ModelCosts {
   // 非 Anthropic 路径的价目来源顺序（设计见 docs/2026-11-23-gateway-pricing-design.md）：
   //   1. 网关价格快照（`bun run pricing:sync` 生成，价目来自 /api/pricing + /api/ratio_config）
@@ -273,6 +287,8 @@ export function getModelCosts(model: string, usage: Usage): ModelCosts {
       return pricingToModelCosts(pricing, resolvePricingMultiplier(pricing))
     }
     if (adapter.protocolType !== 'anthropic') {
+      // 非 anthropic 且两处都没价：0 成本 + 提示（不让「显示 0」静默成一个谜）
+      warnUnpriced(providerKey, model)
       return ZERO_MODEL_COSTS
     }
   } catch {}

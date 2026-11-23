@@ -110,7 +110,7 @@ getModelCosts(model, usage) ──▶ 读快照（同步、内存缓存） ─�
 | `settings.pricing` 被快照遮蔽 | 快照优先，**告警一次**（带 `pricingSource = "config"` 写法，不让人白白改配置） |
 | 快照超过 7 天未刷新（`SNAPSHOT_STALE_DAYS`） | 告警一次并给出刷新命令；**不失效**——过期价仍比 0 成本有用，静默变 0 会让「成本显示为 0」那个原始 bug 复现 |
 | `adapterConfig.pricingSource` 写错（如 `"configure"`） | 告警并回默认 `"snapshot"`，不静默接受 |
-| 两处都没有 | 成本 0，并标记「未标定」（不猜） |
+| 两处都没有 | 成本 0，**并提示一次**（给出 `pricing:sync` 与 `adapterConfig.pricing` 两条下一步）——不留一个孤零零的 0 让人猜 |
 | 该模型无账单样本（学不到 `unit`） | **按 `billing_mode` 取实测默认**（`ratio` 1.0），标 `derived: true`；**绝不跨 mode 借用**（会稳定差 2 倍）|
 | 分组映射不到（如 `gpt-6.1-sol` 的 `["2","16"]`） | 拒绝推导，提示「发一次该模型请求即可标定」 |
 | 接口不可用 | 沿用旧快照（快照里带 `fetchedAt`，过期由 `pricing:sync` 负责刷新） |
@@ -179,4 +179,4 @@ provider=keketoken　快照 2026-11-23T03:34:48.606Z　账单 100 条
 - [x] P2 `pricing:verify` 账单回放（实测 99 ok / 0 mismatch；真实 fixture 固化为离线用例）
 - [ ] P3 日历层（节假日/调休）＋验证 — **阻塞在证据**：需要第一个休息日/法定节假日的 `matched_tier` 账单（接口无日历字段，本机无法反证）。在那之前不加日历层
 - [x] P4 `settings` 侧收敛为「兜底 + 开关」：`adapterConfig.pricingSource`（默认 `snapshot`）、遮蔽告警一次、过期提示一次（`SNAPSHOT_STALE_DAYS = 7`，不失效）
-- [ ] P5（可选）`settings` 侧旧字段清理：快照落地后，静态价表只作为「未 sync 的环境」兜底，文档与示例改为默认不写
+- [x] P5 推荐流程写进用户可见的地方：README「成本显示」小节 + `settings.example.json` 注释；两处都没价时提示（同一套「不让 0 成本成为谜」的策略）。**未删任何已有配置**：静态价继续作为未 sync 环境的兜底

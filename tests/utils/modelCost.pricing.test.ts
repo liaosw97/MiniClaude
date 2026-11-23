@@ -205,7 +205,8 @@ describe('getModelCosts / calculateUSDCost', () => {
     expect(mockSnapshotAdapterPricing).toHaveBeenCalledWith('keketoken', 'deepseek-v4.1-flash')
   })
 
-  it('快照里没有该模型 → 回落 settings；两处都没有 → 0（不猜）', () => {
+  it('快照里没有该模型 → 回落 settings；两处都没有 → 0（不猜），并提示一次', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     mockResolveActiveProviderName.mockReturnValue('keketoken')
     mockSnapshotAdapterPricing.mockReturnValue(undefined)
     mockGetCurrentAdapter.mockReturnValue({
@@ -218,6 +219,15 @@ describe('getModelCosts / calculateUSDCost', () => {
 
     expect(calculateUSDCost('glm-5.3-flash', usageOf({ miss: 1_000_000 }) as never)).toBeCloseTo(0.2, 10)
     expect(calculateUSDCost('unknown-model', usageOf({ miss: 1_000_000 }) as never)).toBe(0)
+    expect(calculateUSDCost('unknown-model', usageOf({ miss: 1_000_000 }) as never)).toBe(0)
+
+    // 有价的那次不提示；无价的模型提示恰好一次，且给出两条下一步
+    expect(warnSpy).toHaveBeenCalledTimes(1)
+    const message = String(warnSpy.mock.calls[0]![0])
+    expect(message).toMatch(/没有价格来源/)
+    expect(message).toMatch(/pricing:sync/)
+    expect(message).toMatch(/adapterConfig\.pricing/)
+    warnSpy.mockRestore()
   })
 })
 

@@ -30,6 +30,7 @@
 
   "// ━━━━━━━━━━━ 多 Provider 热切换 ━━━━━━━━━━━": "",
   "// providers env 说明": "切换时先清理上次注入的 key 再补缺注入新的 → provider 级 env 真正生效。注意：这些 key 不要出现在顶层 env。",
+  "// 成本估算（仅 OpenAI 兼容 provider 需要）": "价格优先来自网关接口快照：先跑 bun run pricing:sync（再用 bun run pricing:verify 回放核对）。settings 里的 adapterConfig.pricing 只是没有快照时的兜底，被快照遮蔽时会提示；要强制用静态价就设 adapterConfig.pricingSource = config。两处都没有价时成本显示 0 并提示。Anthropic 协议 provider 走内置价目表，不需要配。",
   "providers": {
     "deepseek": {
       "env": {

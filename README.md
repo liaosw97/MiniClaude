@@ -219,6 +219,20 @@ Windows 用户也可双击 `start.bat` 直接启动开发模式。
 
 Provider 配置也写在 `settings.json` 的 `providers` 块中，切换无需重启。
 
+### 成本显示（OpenAI 兼容 Provider）
+
+成本单价优先**取网关接口**，不要在配置里手写死：
+
+```bash
+bun run pricing:sync     # 只读接口 + 账单标定 → ~/.claude/pricing-cache/<provider>.json
+bun run pricing:verify   # 用最近 100 条真实账单回放核对（只读、零成本，不一致退出码 1）
+```
+
+- 有快照时，`adapterConfig.pricing` 只是**兜底**；被快照遮蔽时会提示一次。要强制用静态价：`"pricingSource": "config"`。
+- 快照超过 7 天未刷新会提示（**不失效**：宁可显示旧价，也不静默变成 0）。
+- 两处都没有价 → 成本显示 0 **并提示**，不会只留一个 0 让你猜。
+- Anthropic 协议 Provider 走内置价目表，不需要配 `pricing`。
+
 ---
 
 ## 核心功能
