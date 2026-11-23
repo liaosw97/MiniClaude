@@ -38,6 +38,7 @@ import {
   getCostCurrencyCode,
   getCostCurrencySymbol,
   getModelCosts,
+  isSamePricing,
   pricingToModelCosts,
   resetPricingWarningsForTests,
 } from '../../src/utils/modelCost'
@@ -291,6 +292,54 @@ describe('价目来源开关与可见性（P4）', () => {
     expect(message).toMatch(/pricingSource = "config"/)
   })
 
+  it('快照与配置价**一致**（仅在标定噪声内）→ 不提示，不算遮蔽', () => {
+    // 这就是本机真实情况：settings 写 0.25/0.005/1.0，快照标定出 0.249998/0.005/0.999993
+    // （unit 学的是 quota/raw_cost 中位数，quota 是取整值 → 8e-6 噪声，**不是浮点误差**）
+    mockResolveActiveProviderName.mockReturnValue('keketoken')
+    mockSnapshotAdapterPricing.mockReturnValue({
+      currency: 'USD',
+      inputMissPerMillion: 0.249998,
+      inputHitPerMillion: 0.005,
+      outputPerMillion: 0.999993,
+      timezone: 'Asia/Shanghai',
+      tiers: [
+        { from: '09:00', to: '12:00', multiplier: 2 },
+        { from: '14:00', to: '18:00', multiplier: 2 },
+      ],
+    })
+    mockGetCurrentAdapter.mockReturnValue(
+      adapterWith({
+        getPricing: () => ({
+          currency: 'USD',
+          inputMissPerMillion: 0.25,
+          inputHitPerMillion: 0.005,
+          outputPerMillion: 1.0,
+          timezone: 'Asia/Shanghai',
+          tiers: [
+            { from: '09:00', to: '12:00', multiplier: 2 },
+            { from: '14:00', to: '18:00', multiplier: 2 },
+          ],
+        }),
+      }),
+    )
+
+    calculateUSDCost('deepseek-v4.1-flash', usageOf({ miss: 1_000_000 }) as never)
+    expect(warnSpy).not.toHaveBeenCalled()
+  })
+
+  it('快照与配置价**真的不同**→ 提示里给出两边数字', () => {
+    mockResolveActiveProviderName.mockReturnValue('keketoken')
+    mockSnapshotAdapterPricing.mockReturnValue({ inputMissPerMillion: 0.2, outputPerMillion: 0.7 })
+    mockGetCurrentAdapter.mockReturnValue(
+      adapterWith({ getPricing: () => ({ inputMissPerMillion: 0.25, outputPerMillion: 1 }) }),
+    )
+
+    calculateUSDCost('glm-5.3-flash', usageOf({ miss: 1_000_000 }) as never)
+    const message = String(warnSpy.mock.calls[0]![0])
+    expect(message).toMatch(/配置 miss \$0\.25 \/ hit \$0\.25 \/ out \$1/)
+    expect(message).toMatch(/快照 miss \$0\.2 \/ hit \$0\.2 \/ out \$0\.7/)
+  })
+
   it('只有快照、没配置价 → 不算「被遮蔽」，不提示', () => {
     mockResolveActiveProviderName.mockReturnValue('keketoken')
     mockSnapshotAdapterPricing.mockReturnValue({ inputMissPerMillion: 0.25, outputPerMillion: 1 })
@@ -362,5 +411,61 @@ describe('getCostCurrencySymbol', () => {
       throw new Error('no settings')
     })
     expect(getCostCurrencySymbol()).toBe('$')
+  })
+})
+
+// 遮蔽判定的容差到底该多宽：这不是「差不多就行」的随意取整，两侧都有实测依据。
+describe('isSamePricing（遮蔽判定容差）', () => {
+  const base = {
+    currency: 'USD',
+    inputMissPerMillion: 0.25,
+    inputHitPerMillion: 0.005,
+    outputPerMillion: 1,
+  }
+
+  it('真实标定噪声（0.25 → 0.249998，8e-6）视为相同', () => {
+    // unit 来自 quota/raw_cost 中位数，quota 是取整值；fp64 精度是 2e-16，与此无关
+    expect(isSamePricing(base, { ...base, inputMissPerMillion: 0.249998 })).toBe(true)
+    expect(isSamePricing(base, { ...base, outputPerMillion: 0.999993 })).toBe(true)
+  })
+
+  it('0.1% 以内视为相同，超出则不同（边界在 1e-3）', () => {
+    expect(isSamePricing(base, { ...base, inputMissPerMillion: 0.25 * 1.0009 })).toBe(true)
+    expect(isSamePricing(base, { ...base, inputMissPerMillion: 0.25 * 1.002 })).toBe(false)
+  })
+
+  it('hit 缺省 = miss（与计价口径一致），不算差异', () => {
+    const { inputHitPerMillion: _omit, ...withoutHit } = base
+    expect(isSamePricing(base, withoutHit)).toBe(false)
+    expect(
+      isSamePricing(withoutHit, { ...withoutHit, inputHitPerMillion: withoutHit.inputMissPerMillion }),
+    ).toBe(true)
+  })
+
+  it('档位不同就是不同（错档位一样会算错价）', () => {
+    const withTiers = { ...base, tiers: [{ from: '09:00', to: '12:00', multiplier: 2 }] }
+    expect(isSamePricing(withTiers, base)).toBe(false)
+    expect(isSamePricing(withTiers, { ...base, tiers: [{ from: '09:00', to: '12:00', multiplier: 3 }] })).toBe(
+      false,
+    )
+    // 顺序无关
+    const two = (a: string, b: string) => ({ ...base, tiers: [{ from: a, to: b, multiplier: 2 }] })
+    expect(
+      isSamePricing(
+        { ...base, tiers: [{ from: '09:00', to: '12:00', multiplier: 2 }, { from: '14:00', to: '18:00', multiplier: 2 }] },
+        { ...base, tiers: [{ from: '14:00', to: '18:00', multiplier: 2 }, { from: '09:00', to: '12:00', multiplier: 2 }] },
+      ),
+    ).toBe(true)
+    expect(isSamePricing(two('09:00', '12:00'), base)).toBe(false)
+  })
+
+  it('时区不同就是不同（同样的 09:00 在不同时区不是同一个窗口）', () => {
+    expect(isSamePricing({ ...base, timezone: 'Asia/Shanghai' }, base)).toBe(false)
+  })
+
+  it('币种不同就是不同（数字口径不同）', () => {
+    expect(isSamePricing(base, { ...base, currency: 'CNY' })).toBe(false)
+    // 缺省 USD
+    expect(isSamePricing(base, { ...base, currency: undefined })).toBe(true)
   })
 })

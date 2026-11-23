@@ -225,12 +225,64 @@ export function resetPricingWarningsForTests(): void {
 }
 
 /** 配置价被快照遮蔽 → 提示一次，并给出逃生口 */
-function warnShadowedConfig(providerKey: string, model: string): void {
+function warnShadowedConfig(
+  providerKey: string,
+  model: string,
+  configured: AdapterPricing,
+  fromSnapshot: AdapterPricing,
+): void {
   warnPricingOnce(
     `shadowed:${providerKey}:${model}`,
-    `[cost] provider "${providerKey}" 的 ${model} 价格被网关快照覆盖（快照优先）；` +
+    `[cost] provider "${providerKey}" 的 ${model} 价格被网关快照覆盖：` +
+      `配置 ${formatRates(configured)} → 快照 ${formatRates(fromSnapshot)}；` +
       `要强制用 settings 里的价：adapterConfig.pricingSource = "config"。`,
   )
+}
+
+function formatRates(pricing: AdapterPricing): string {
+  const hit = pricing.inputHitPerMillion ?? pricing.inputMissPerMillion
+  return `miss $${pricing.inputMissPerMillion} / hit $${hit} / out $${pricing.outputPerMillion}`
+}
+
+/**
+ * 「遮蔽了配置价」只在**价确实不同**时才值得提示。
+ *
+ * 容差 0.1%（1e-3），两侧都有实测依据：
+ * - 下限：标定噪声。`unit` 学的是 `quota/raw_cost` 的中位数，而 quota 是**取整值**，
+ *   实测偏差 8e-6（0.25 → 0.249998）；快照又按 6 位小数存盘（≤ 5e-7）。
+ * - 上限：任何需要在意的改价都远大于 0.1%。
+ * fp64 的机器精度是 2.2e-16，比这个容差小 12 个数量级——与这里的差异无关。
+ */
+export const SHADOW_TOLERANCE = 1e-3
+
+function rateEqual(a: number, b: number): boolean {
+  const scale = Math.max(Math.abs(a), Math.abs(b))
+  if (scale === 0) return true
+  return Math.abs(a - b) / scale <= SHADOW_TOLERANCE
+}
+
+function tierKey(tier: NonNullable<AdapterPricing['tiers']>[number]): string {
+  return `${tier.from}-${tier.to}×${tier.multiplier}@${tier.timezone ?? ''}`
+}
+
+/**
+ * 两份价目是否等价（容差内）。计价口径必须与 `pricingToModelCosts` 一致：
+ * hit 缺省 = miss、cacheWrite 缺省 = 0；币种/档位/时区也算在内（档位错一样是错价）。
+ */
+export function isSamePricing(a: AdapterPricing, b: AdapterPricing): boolean {
+  if ((a.currency ?? 'USD').toUpperCase() !== (b.currency ?? 'USD').toUpperCase()) return false
+  const pairs: Array<[number, number]> = [
+    [a.inputMissPerMillion, b.inputMissPerMillion],
+    [a.inputHitPerMillion ?? a.inputMissPerMillion, b.inputHitPerMillion ?? b.inputMissPerMillion],
+    [a.outputPerMillion, b.outputPerMillion],
+    [a.cacheWritePerMillion ?? 0, b.cacheWritePerMillion ?? 0],
+  ]
+  if (!pairs.every(([x, y]) => rateEqual(x, y))) return false
+
+  if ((a.timezone ?? '') !== (b.timezone ?? '')) return false
+  const ta = (a.tiers ?? []).map(tierKey).sort()
+  const tb = (b.tiers ?? []).map(tierKey).sort()
+  return ta.length === tb.length && ta.every((key, index) => key === tb[index])
 }
 
 /** 快照过期 → 提示一次（不失效：宁可显示旧价，也不因为过期就静默变成 0 成本） */
@@ -278,7 +330,10 @@ export function getModelCosts(model: string, usage: Usage): ModelCosts {
     const fromSnapshot =
       source === 'snapshot' ? snapshotAdapterPricing(providerKey, model) : undefined
     if (fromSnapshot) {
-      if (configured) warnShadowedConfig(providerKey, model)
+      // 价一样（在标定噪声内）就不算「遮蔽」：用户改的东西本来就没生效可言
+      if (configured && !isSamePricing(fromSnapshot, configured)) {
+        warnShadowedConfig(providerKey, model, configured, fromSnapshot)
+      }
       warnStaleSnapshot(providerKey)
     }
     const pricing = fromSnapshot ?? configured
