@@ -44,8 +44,10 @@ USD/百万 token = 系数 × group_ratio × unit(billing_mode) × 2      // 2 = 
 
 | 缺口 | 影响 | 当前处理 |
 |---|---|---|
-| `gpt-6.1-sol` 的 `enable_groups` 是 `["2","16"]`，映射不到 `group_ratio` 里的组名（`gpt_pro` / `gpt_稳定`） | 分组倍率无从确定，价格可能差 1.4 倍 | 跳过生成，等一条真实账单记录；`settings.pricing` 兜底 |
-| `gpt-6.1-sol` 的 expr 按 `len` 分档（272k 两段） | 需要按请求 prompt 总长选档，现有 `AdapterPricing` 只有时间维度 | 解析器显式 `unsupported`，不猜 |
+| `gpt-6.1-sol` 的 `enable_groups` 是 `["2","16"]`，映射不到 `group_ratio` 里的组名（`gpt_pro` / `gpt_稳定`） | 分组倍率差 1.4 倍 | **已定**（2026-11-28）：用户确认该 token 用 `gpt_pro` = 0.25；接口侧读不到 token 自己的分组（`/api/token`、`/api/user/self`、`/api/log/self` 用 API 令牌一律 `401 未登录`），所以这条只能由用户提供 |
+| `gpt-6.1-sol` 的 expr 按 `len` 分档（272k 两段） | 需要按请求 prompt 总长选档，现有 `AdapterPricing` 只有时间维度 | 解析器仍 `unsupported`；配置里只写 `len ≤ 272000` 那档（`p*2 + c*10 + cr*0.1 + cc*2.5`）→ **超过 272k 的请求低估一倍**，已知并接受 |
+| 两个无账单 provider 的价目（`gpt-6.1-sol` / `claude-sonnet-5-5`） | 没有账单可标定，只能按接口系数算推导价 | **已按配置落实**（2026-11-28）：写进 `providers.<name>.models.<id>.pricing`（含不带 `[1m]` 的别名键）；`claude-sonnet-5-5` 根本不在 `/api/pricing`，只用 `ratio_config`（`1 / 5 / 0.05`），`create_cache_ratio` 为空 → 缓存写按网关自己的 `cc = 1.25 × p` 惯例补 **0.875**。放配置而非代码的理由：换中转站后这组常量整体作废 |
+| `providers.claude` 是 `type: "anthropic"` | anthropic 路径共用同一个 `AnthropicAdapter`，它不实现 `getPricing`，成本走内置 `MODEL_COSTS`（`claude-sonnet-5-5` 不在表里）| **配置惰性**：`models.claude-sonnet-5-5[1m].pricing` 已写入但读不到；要生效需改 `type` 为 `openai-compatible`，或手写 `pricing-cache/claude.json` 快照（待用户定） |
 | `/api/log/token` 固定最近 100 条、忽略翻页 | 久未使用的模型可能学不到 `unit` | 借用同 `billing_mode` 的 `unit`，快照里标 `derived: true` |
 | 价目来源重复（`settings.pricing` provider 级） | 该组价只对 `deepseek-v4.1-flash` 正确；对 `glm-5.3-flash` 真值不同。快照在时被遮蔽，快照丢失则静默错价 | **已消失**：2026-11-27 本机 settings 里已无任何 `pricing`，快照成为单一来源；丢失则显示 0 + 「无价格来源」提示（P5） |
 | **provider 改名 → 快照键失配**（实测 `keketoken` → `deepseek`） | 运行时按 settings 的 provider 名查快照，旧 `keketoken.json` 无人引用、`deepseek` 一无所有 → **成本静默显示 0**（价格链断了，不是错价）；`pricing:verify` 直接报「settings 里没有 provider `keketoken`」 | **已处理**：`--provider deepseek` 重新标定（100 条账单回放 ok 100 / mismatch 0）；脚本默认 provider 改为 `--provider` > `settings.activeProvider` > 第一个 provider，不再写死名字；旧 `keketoken.json` 已删除 |
@@ -57,6 +59,7 @@ USD/百万 token = 系数 × group_ratio × unit(billing_mode) × 2      // 2 = 
 |---|---|---|
 | 2026-11-23 | `unit` 缺样本时**按 mode 取实测默认，绝不跨 mode 借用** | 实测 `ratio` = 1.0、`tiered_expr` = 0.5；跨 mode 借会稳定差 2 倍（实测到了：glm 被算成 $0.1/M 而非 $0.20/M）|
 | 2026-11-28 | 脚本默认 provider **不写死**：`--provider` > `settings.activeProvider` > 第一个 provider | provider 改名（`keketoken` → `deepseek`）后写死的默认值让 `pricing:verify` 直接失败（`settings 里没有 provider`），`pricing:sync` 也会把快照写到没人读的文件名上；运行时按名字查快照 → 成本静默归零 |
+| 2026-11-28 | 无账单 provider 的价目写成 **配置**（`providers.<name>.models.<id>.pricing`），不写进代码、不进快照 | 这些数字全部依存于当前中转站的 `billing_expr` / `group_ratio` / `unit`；换站即整体作废，放仓库里会变成过期的「事实」。快照只收录 `pricing:verify` 能回放核对的价，推导价不进快照 |
 | 2026-11-23 | 快照按 **settings 的 provider 名**查 | `adapter.providerName` 是常量 `'OpenAI Compatible'`，拿它查文件名永远 miss（快照会静默失效）|
 | 2026-11-23 | `unit` 从账单学，不向网关求证 | 用户确认：`tiered_expr` 那层 0.5 是**转售方的折扣计价**，官方 API 没有，接口也不给 |
 | 2026-11-23 | 快照优先、`settings.pricing` 兜底 | 用户要求「接口拿不到才走配置」 |
@@ -188,3 +191,4 @@ provider=keketoken　快照 2026-11-23T03:34:48.606Z　账单 100 条
 - [x] P5 推荐流程写进用户可见的地方：README「成本显示」小节 + `settings.example.json` 注释；两处都没价时提示（同一套「不让 0 成本成为谜」的策略）。**未删任何已有配置**：静态价继续作为未 sync 环境的兜底
 - [x] P6 provider 改名后不写死默认名（本机 `keketoken` → `deepseek`）：重新标定快照（sync 回放 100 ok / 0 mismatch，verify 100 ok）、删掉失配的 `keketoken.json`、默认 provider 按 `settings.activeProvider` 解析。实测真实请求 `total_cost_usd` 与快照价回算逐位相同（0.00938949878）
 - [x] P7 确认 `.gitignore` 的 `docs/*` **继续忽略**（2026-11-28 用户决定）：`docs/openai-provider-guide.md`、`docs/openai-provider-template.md` 的改动只保留在本机，**不 `git add -f`**，也不给这两个文件开例外；需要让它们进版本库时由用户显式要求。本文档与 `docs/2026-11-01-cache-prefix-optimization-plan.md` 是 tracked 的白名单文件，改动正常提交
+- [x] P8 两个无账单 provider 写配置价目（2026-11-28）：`gpt-6.1-sol[1m]` = 0.50 / 0.025 / 2.50 / 0.625（`gpt_pro` 0.25、unit 0.49996、`len ≤ 272000` 档），`claude-sonnet-5-5[1m]` = 0.70 / 0.035 / 3.50 / 0.875（`claude` 0.35、unit 1.0）。离线验证：`openai` 侧 `getPricing` 读到、`claude` 侧读不到（anthropic 路径），详见 §2.1。未发任何模型请求、未改代码

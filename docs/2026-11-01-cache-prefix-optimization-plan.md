@@ -406,6 +406,12 @@ trace 文件在 turn 38/39 附近存在 request/response 配对缺口，并有 2
 - **`glm-5.3-flash`（同 provider 的 haiku 档）走经典倍率路径，无峰谷**：实测一条 `24 prompt + 4 completion` 的真实记录，`quota = round(24×0.4×0.25 + 4×0.4×3.5×0.25) = round(3.8) = 4` 完全对上（`group_ratio` 同为 0.25）。有效价：miss **$0.20/M**、hit **$0.0575/M**（`cache_ratio` 0.2875）、out **$0.70/M**。
 - **未配价格的两个 provider**：`gpt-6.1-sol`、`claude-sonnet-5-5` 当前上游持续 `502/503`，拿不到任何真实账单记录，分组倍率无法确定（它们的 `enable_groups` 与 deepseek 不同，不能套用 0.125）。因此**不写推导值**，两个 provider 的成本显示仍为 0；`/api/pricing` 里它们的系数已记录（gpt: `p×2 + c×10 + cr×0.1 + cc×2.5`，claude: `model_ratio 1 / completion 5 / cache 0.05`），待有成功请求后一条账单即可标定。
   - **2026-11-23 补充**：分组倍率现在可从 `GET /api/ratio_config` 的 `group_ratio` 直接读（`claude` 0.35、`gpt_pro` 0.25、`gpt_稳定` 0.35），所以 `claude-sonnet-5-5` 的价格不必等账单；`gpt-6.1-sol` 仍卡住——它的 `enable_groups` 是 `["2","16"]`，映射不到组名，且表达式按 `len` 分档（272k 两段），现有档位只有时间维度。两者均不进快照，继续走 `settings.pricing` 兜底。
+  - **2026-11-28 已按配置落实（仍无账单标定）**：用户确认这两个 token 用 `gpt_pro`(0.25) / `claude`(0.35) 分组，于是按接口系数直接算出四条价，写进 `providers.<name>.models.<id>.pricing`——**放配置而不是代码**：换中转站时这批常量整体作废，不该固化进仓库。
+    - `gpt-6.1-sol[1m]`（`tiered_expr`，unit 0.49996，`len ≤ 272000` 档）：miss **$0.50/M**、hit **$0.025/M**、out **$2.50/M**、cache write **$0.625/M**
+    - `claude-sonnet-5-5[1m]`（`ratio`，unit 1.0；该模型**不在 `/api/pricing`**，只在 `ratio_config`）：miss **$0.70/M**、hit **$0.035/M**、out **$3.50/M**、cache write **$0.875/M**（`create_cache_ratio` 为空，按网关自己在 tiered 路径上的 `cc = 1.25 × p` 惯例补）
+    - 两个 provider 还补了不带 `[1m]` 的别名键，防止成本计算那侧去后缀后查不到；离线验证（本机装配适配器，不联网）确认 `openai` 侧 `getPricing` 能读到，`claude` 侧读不到（见下条）
+    - 已知限制：`len > 272000` 档是 `p*4 + c*15 + cr*0.2 + cc*5`（价翻倍），`AdapterPricing` 只有时间分档 → 超长请求会**低估一倍**；token 自己的分组读不到（`/api/token`、`/api/user/self`、`/api/log/self` 用 API 令牌一律 `401 未登录`），只能由用户提供
+    - `providers.claude` 仍是 `type: "anthropic"` → 走共享 `AnthropicAdapter`（无 `getPricing`），这段价目**当前惰性**；要生效需改 `type` 为 `openai-compatible`，或手写 `pricing-cache/claude.json` 快照（尚未做，等用户定）
 
 **结论与边界**：现有多轮数据支持“目标网关曾报告与请求前缀变化相关的缓存 usage 模式”，但末段修改结果并非跨轮稳定；不能据此确定网关内部缓存 key、路由、TTL 或因果规则。`credit` 与 hit/miss 的相关性不等于金额定义或账单对账；费率复算也不等于真实成本确认。要确认计费收益，必须逐请求核对网关费用明细；要解释单轮差异，需对应 Request ID 的网关路由/缓存日志。当前不再重复发送长请求；没有账单或服务端日志时，不继续推测。P1/P2/P3 仍保持未启动。
 
