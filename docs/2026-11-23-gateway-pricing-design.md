@@ -187,3 +187,4 @@ provider=keketoken　快照 2026-11-23T03:34:48.606Z　账单 100 条
 - [x] P4 `settings` 侧收敛为「兜底 + 开关」：`adapterConfig.pricingSource`（默认 `snapshot`）、遮蔽告警一次、过期提示一次（`SNAPSHOT_STALE_DAYS = 7`，不失效）
 - [x] P5 推荐流程写进用户可见的地方：README「成本显示」小节 + `settings.example.json` 注释；两处都没价时提示（同一套「不让 0 成本成为谜」的策略）。**未删任何已有配置**：静态价继续作为未 sync 环境的兜底
 - [x] P6 provider 改名后不写死默认名（本机 `keketoken` → `deepseek`）：重新标定快照（sync 回放 100 ok / 0 mismatch，verify 100 ok）、删掉失配的 `keketoken.json`、默认 provider 按 `settings.activeProvider` 解析。实测真实请求 `total_cost_usd` 与快照价回算逐位相同（0.00938949878）
+- [x] P7 确认 `.gitignore` 的 `docs/*` **继续忽略**（2026-11-28 用户决定）：`docs/openai-provider-guide.md`、`docs/openai-provider-template.md` 的改动只保留在本机，**不 `git add -f`**，也不给这两个文件开例外；需要让它们进版本库时由用户显式要求。本文档与 `docs/2026-11-01-cache-prefix-optimization-plan.md` 是 tracked 的白名单文件，改动正常提交
