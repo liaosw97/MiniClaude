@@ -118,7 +118,7 @@ getModelCosts(model, usage) ──▶ 读快照（同步、内存缓存） ─�
 | 该模型无账单样本（学不到 `unit`） | **按 `billing_mode` 取实测默认**（`ratio` 1.0），标 `derived: true`；**绝不跨 mode 借用**（会稳定差 2 倍）|
 | 分组映射不到（如 `gpt-6.1-sol` 的 `["2","16"]`） | 拒绝推导，提示「发一次该模型请求即可标定」 |
 | 接口不可用 | 沿用旧快照（快照里带 `fetchedAt`，过期由 `pricing:sync` 负责刷新） |
-| 节假日是否谷价 | **未实现**：`billing_expr` 没有日历条件，本机也没有休息日样本可反证。等第一个休息日/法定节假日拿到 `matched_tier` 账单再决定是否加日历层；在那之前节假日按 expr 的时段价显示（如果网关真给全天谷价，会**高估** ≈1 倍）|
+| 节假日是否谷价 | **已评估，决定不做**（2026-11-28）：接口里根本没有日历信息（`/api/pricing` 的全部键实测过，`billing_expr` 只有 `hour()`；`/api/ratio_config` 同样无日历），**唯一**带档位信息的是账单的 `matched_tier`/`content`，而那是请求完成后才有的记录，无法用于事前显示。运行时也不能改成「每次算成本调一次接口」：`getModelCosts` 是同步热路径。代价：法定节假日落在 `09:00–12:00` / `14:00–18:00` 时显示会**高估 1 倍**，其余时间全对。若将来要改，最小路径是配置日期数组（不内置表、不识别调休）|
 
 ## 7. 实现清单（P1）
 
@@ -183,7 +183,7 @@ provider=keketoken　快照 2026-11-23T03:34:48.606Z　账单 100 条
 - [x] P1 `pricing:sync` + 快照 + `getModelCosts` 接入（已提交）
 - [x] P1.5 真实跑一次 `pricing:sync`，两个模型价格与账单对齐；补快照解析/降级顺序用例（`pricing-snapshot.test.ts` 12 例、`modelCost.pricing.test.ts` 增 2 例）
 - [x] P2 `pricing:verify` 账单回放（实测 99 ok / 0 mismatch；真实 fixture 固化为离线用例）
-- [ ] P3 日历层（节假日/调休）＋验证 — **阻塞在证据**：需要第一个休息日/法定节假日的 `matched_tier` 账单（接口无日历字段，本机无法反证）。在那之前不加日历层
+- [x] P3 日历层（节假日/调休）— **已评估，决定不做**（2026-11-28 用户决定）：无证据基础，且接口侧无数据源（见 §6 同条）。判定依据：`/api/pricing` 9434 字节所有键里没有 holiday/calendar/weekend 字段，`billing_expr` 只有 `hour("Asia/Shanghai")`；账单的 `matched_tier` 只在事后存在；运行时逐次调接口会污染同步热路径。接受偏差：法定节假日峰时窗口显示高估一倍。若日后要接，路径是配置 `offpeakDates` 日期数组并抄进快照（供 `pricing:verify` 同时用作检验器），不内置日期表、不识别调休上班日
 - [x] P4 `settings` 侧收敛为「兜底 + 开关」：`adapterConfig.pricingSource`（默认 `snapshot`）、遮蔽告警一次、过期提示一次（`SNAPSHOT_STALE_DAYS = 7`，不失效）
 - [x] P5 推荐流程写进用户可见的地方：README「成本显示」小节 + `settings.example.json` 注释；两处都没价时提示（同一套「不让 0 成本成为谜」的策略）。**未删任何已有配置**：静态价继续作为未 sync 环境的兜底
 - [x] P6 provider 改名后不写死默认名（本机 `keketoken` → `deepseek`）：重新标定快照（sync 回放 100 ok / 0 mismatch，verify 100 ok）、删掉失配的 `keketoken.json`、默认 provider 按 `settings.activeProvider` 解析。实测真实请求 `total_cost_usd` 与快照价回算逐位相同（0.00938949878）
