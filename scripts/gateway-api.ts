@@ -45,22 +45,47 @@ export async function fetchBills(
 
 export type ProviderConfig = Record<string, unknown>
 
+export type GatewaySettings = {
+  activeProvider?: unknown
+  providers?: Record<string, ProviderConfig>
+}
+
+/**
+ * 解析要用的 provider 名：`--provider` 优先；否则跟随 `settings.activeProvider`，
+ * 再退到 settings 里第一个 provider。
+ *
+ * 为什么不写死默认名：provider 改名后写死的默认值会让 `pricing:sync` / `pricing:verify`
+ * 对着一个不存在的名字报错，也会让快照存成与新名字不匹配的文件、运行时永远 miss。
+ * 本仓库踩过一次（`keketoken` → `deepseek`）。
+ */
+export function resolveProviderName(settings: GatewaySettings, requested?: string): string {
+  const providers = settings.providers ?? {}
+  if (requested) {
+    if (!providers[requested]) throw new Error(`settings 里没有 provider "${requested}"`)
+    return requested
+  }
+  const active = typeof settings.activeProvider === 'string' ? settings.activeProvider : undefined
+  if (active && providers[active]) return active
+  const first = Object.keys(providers)[0]
+  if (first) return first
+  throw new Error('settings 里没有可用 provider（providers 为空且未设 activeProvider）')
+}
+
 /** 从 settings.json 取 provider 的 baseUrl / token（沿用现有 provider 配置，不新增字段） */
 export async function readProviderTarget(
   settingsPath: string,
-  providerName: string,
+  providerName?: string,
 ): Promise<GatewayTarget> {
-  const settings = JSON.parse(await readFile(settingsPath, 'utf8')) as {
-    providers?: Record<string, ProviderConfig>
-  }
-  const provider = settings.providers?.[providerName]
-  if (!provider) throw new Error(`settings 里没有 provider "${providerName}"`)
+  const settings = JSON.parse(await readFile(settingsPath, 'utf8')) as GatewaySettings
+  const resolved = resolveProviderName(settings, providerName)
+  const provider = settings.providers?.[resolved]
+  if (!provider) throw new Error(`settings 里没有 provider "${resolved}"`)
   const env = (provider.env ?? {}) as Record<string, unknown>
   const baseUrl = typeof env.ANTHROPIC_BASE_URL === 'string' ? env.ANTHROPIC_BASE_URL : undefined
   const token =
     typeof env.ANTHROPIC_AUTH_TOKEN === 'string' ? env.ANTHROPIC_AUTH_TOKEN : undefined
-  if (!baseUrl) throw new Error(`provider "${providerName}" 缺 env.ANTHROPIC_BASE_URL`)
-  if (!token) throw new Error(`provider "${providerName}" 缺 env.ANTHROPIC_AUTH_TOKEN`)
+  if (!baseUrl) throw new Error(`provider "${resolved}" 缺 env.ANTHROPIC_BASE_URL`)
+  if (!token) throw new Error(`provider "${resolved}" 缺 env.ANTHROPIC_AUTH_TOKEN`)
   const root = apiRoot(baseUrl)
-  return { providerName, root, token, host: new URL(root).host }
+  return { providerName: resolved, root, token, host: new URL(root).host }
 }

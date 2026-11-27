@@ -47,7 +47,8 @@ USD/百万 token = 系数 × group_ratio × unit(billing_mode) × 2      // 2 = 
 | `gpt-6.1-sol` 的 `enable_groups` 是 `["2","16"]`，映射不到 `group_ratio` 里的组名（`gpt_pro` / `gpt_稳定`） | 分组倍率无从确定，价格可能差 1.4 倍 | 跳过生成，等一条真实账单记录；`settings.pricing` 兜底 |
 | `gpt-6.1-sol` 的 expr 按 `len` 分档（272k 两段） | 需要按请求 prompt 总长选档，现有 `AdapterPricing` 只有时间维度 | 解析器显式 `unsupported`，不猜 |
 | `/api/log/token` 固定最近 100 条、忽略翻页 | 久未使用的模型可能学不到 `unit` | 借用同 `billing_mode` 的 `unit`，快照里标 `derived: true` |
-| 本机 `~/.claude/settings.json` 里的 `adapterConfig.pricing` 仍是 **provider 级**（0.25/0.005/1）| 该组价只对 `deepseek-v4.1-flash` 正确；对 `glm-5.3-flash` 真值是 0.2/0.0575/0.7。快照在时无影响（快照优先），**快照丢失则会静默错价（miss 高 25%、hit 低 8.7 倍）** | 待确认：删掉（快照成为单一来源，丢失则显示 0 + 「无价格来源」提示）或改为 `models.<id>.pricing` |
+| 价目来源重复（`settings.pricing` provider 级） | 该组价只对 `deepseek-v4.1-flash` 正确；对 `glm-5.3-flash` 真值不同。快照在时被遮蔽，快照丢失则静默错价 | **已消失**：2026-11-27 本机 settings 里已无任何 `pricing`，快照成为单一来源；丢失则显示 0 + 「无价格来源」提示（P5） |
+| **provider 改名 → 快照键失配**（实测 `keketoken` → `deepseek`） | 运行时按 settings 的 provider 名查快照，旧 `keketoken.json` 无人引用、`deepseek` 一无所有 → **成本静默显示 0**（价格链断了，不是错价）；`pricing:verify` 直接报「settings 里没有 provider `keketoken`」 | **已处理**：`--provider deepseek` 重新标定（100 条账单回放 ok 100 / mismatch 0）；脚本默认 provider 改为 `--provider` > `settings.activeProvider` > 第一个 provider，不再写死名字；旧 `keketoken.json` 已删除 |
 | 接口没有「当前档位」字段 | 峰谷判定必须本地做 | 窗口与倍率来自 expr，时刻判定本地（`pricing-tiers.ts`） |
 
 ## 3.1 决策记录
@@ -55,6 +56,7 @@ USD/百万 token = 系数 × group_ratio × unit(billing_mode) × 2      // 2 = 
 | 日期 | 决策 | 依据 |
 |---|---|---|
 | 2026-11-23 | `unit` 缺样本时**按 mode 取实测默认，绝不跨 mode 借用** | 实测 `ratio` = 1.0、`tiered_expr` = 0.5；跨 mode 借会稳定差 2 倍（实测到了：glm 被算成 $0.1/M 而非 $0.20/M）|
+| 2026-11-28 | 脚本默认 provider **不写死**：`--provider` > `settings.activeProvider` > 第一个 provider | provider 改名（`keketoken` → `deepseek`）后写死的默认值让 `pricing:verify` 直接失败（`settings 里没有 provider`），`pricing:sync` 也会把快照写到没人读的文件名上；运行时按名字查快照 → 成本静默归零 |
 | 2026-11-23 | 快照按 **settings 的 provider 名**查 | `adapter.providerName` 是常量 `'OpenAI Compatible'`，拿它查文件名永远 miss（快照会静默失效）|
 | 2026-11-23 | `unit` 从账单学，不向网关求证 | 用户确认：`tiered_expr` 那层 0.5 是**转售方的折扣计价**，官方 API 没有，接口也不给 |
 | 2026-11-23 | 快照优先、`settings.pricing` 兜底 | 用户要求「接口拿不到才走配置」 |
@@ -131,10 +133,11 @@ getModelCosts(model, usage) ──▶ 读快照（同步、内存缓存） ─�
 | `bun run pricing:sync` | 抓三个只读接口 → `~/.claude/pricing-cache/<provider>.json`（`--print` 只打印）；**写盘前**自动回放自检 |
 | `tests/services/api/protocol/pricing-snapshot.test.ts` | 12 例：坏模型/坏档位逐项丢弃、`[1m]` 后缀、无快照不抛 |
 | `scripts/gateway-api.ts#readProviderTarget` | 三个脚本共用的只读接口工具：取 `/api/*` 根、Bearer GET、拉账单 |
+| `scripts/gateway-api.ts#resolveProviderName` | 默认 provider 解析：`--provider` > `settings.activeProvider` > 第一个 provider；显式名字不存在时报错（不静默挑别的）|
 | `scripts/gateway-pricing-verify.ts#verifyBills` | **P2** 账单回放（纯函数）：逐分量单价 + 端到端 quota 双向核对 |
 | `bun run pricing:verify` | 只发 `GET /api/log/token`，不一致退出码 1（`--strict` 时 `unpriced` 也算失败）|
 | `tests/scripts/gateway-pricing-verify.test.ts` | 21 例：真实 fixture 回放、峰谷按记录时间判、四种异常态、退出码 |
-| `tests/scripts/gateway-api.test.ts` | 9 例：`/v1` 去尾、Bearer 头、账单过滤、settings 缺字段报错 |
+| `tests/scripts/gateway-api.test.ts` | 15 例：`/v1` 去尾、Bearer 头、账单过滤、settings 缺字段报错、默认 provider 解析（改名不失效）|
 | `tests/scripts/gateway-pricing.test.ts` | 12 例：真实接口快照 + 真实账单跑完整取价链 → 0 mismatch；unit 学错模式会立刻 mismatch |
 
 **「标定即回放」（2026-11-23）**：`pricing:sync` 写盘前拿**同一次拉到的账单**回放刚生成的快照，
@@ -183,3 +186,4 @@ provider=keketoken　快照 2026-11-23T03:34:48.606Z　账单 100 条
 - [ ] P3 日历层（节假日/调休）＋验证 — **阻塞在证据**：需要第一个休息日/法定节假日的 `matched_tier` 账单（接口无日历字段，本机无法反证）。在那之前不加日历层
 - [x] P4 `settings` 侧收敛为「兜底 + 开关」：`adapterConfig.pricingSource`（默认 `snapshot`）、遮蔽告警一次、过期提示一次（`SNAPSHOT_STALE_DAYS = 7`，不失效）
 - [x] P5 推荐流程写进用户可见的地方：README「成本显示」小节 + `settings.example.json` 注释；两处都没价时提示（同一套「不让 0 成本成为谜」的策略）。**未删任何已有配置**：静态价继续作为未 sync 环境的兜底
+- [x] P6 provider 改名后不写死默认名（本机 `keketoken` → `deepseek`）：重新标定快照（sync 回放 100 ok / 0 mismatch，verify 100 ok）、删掉失配的 `keketoken.json`、默认 provider 按 `settings.activeProvider` 解析。实测真实请求 `total_cost_usd` 与快照价回算逐位相同（0.00938949878）

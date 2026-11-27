@@ -317,7 +317,8 @@ export function formatVerifyReport(
 }
 
 type Args = {
-  provider: string
+  /** 未给时由 settings.activeProvider 决定（不写死名字，见 resolveProviderName） */
+  provider: string | undefined
   settingsPath: string
   json: boolean
   strict: boolean
@@ -333,7 +334,7 @@ export function parseVerifyArgs(argv: string[]): Args {
   }
   const tolerance = Number(value('--tolerance') ?? '0.5')
   return {
-    provider: value('--provider') ?? 'keketoken',
+    provider: value('--provider'),
     settingsPath: value('--settings') ?? join(homedir(), '.claude', 'settings.json'),
     json: argv.includes('--json'),
     strict: argv.includes('--strict'),
@@ -352,21 +353,23 @@ async function main(): Promise<void> {
   const args = parseVerifyArgs(process.argv.slice(2))
   if (!existsSync(args.settingsPath)) throw new Error(`找不到 ${args.settingsPath}`)
 
-  const snapshot = loadSnapshot(args.provider)
+  // provider 名先解析：`--provider` > settings.activeProvider > 第一个 provider。
+  // 写死默认名会在 provider 改名后失效（快照存在旧名下、verify 报「没有 provider」）。
+  const target = await readProviderTarget(args.settingsPath, args.provider)
+  const provider = target.providerName
+
+  const snapshot = loadSnapshot(provider)
   if (!snapshot) {
-    throw new Error(
-      `没有快照（${args.provider}）。先跑一次：bun run pricing:sync --provider ${args.provider}`,
-    )
+    throw new Error(`没有快照（${provider}）。先跑一次：bun run pricing:sync --provider ${provider}`)
   }
 
-  const target = await readProviderTarget(args.settingsPath, args.provider)
   const records = await fetchBills(target)
   const result = verifyBills(records, snapshot, { tolerancePct: args.tolerancePct })
 
   if (args.json) {
     console.log(
       JSON.stringify(
-        { provider: args.provider, fetchedAt: snapshot.fetchedAt, bills: records.length, ...result },
+        { provider, fetchedAt: snapshot.fetchedAt, bills: records.length, ...result },
         null,
         2,
       ),
@@ -374,7 +377,7 @@ async function main(): Promise<void> {
   } else {
     console.log(
       formatVerifyReport(result, {
-        provider: args.provider,
+        provider,
         ...(snapshot.fetchedAt ? { fetchedAt: snapshot.fetchedAt } : {}),
         bills: records.length,
       }),

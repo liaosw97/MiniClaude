@@ -191,9 +191,9 @@ describe('recordTime', () => {
 })
 
 describe('parseVerifyArgs', () => {
-  it('默认 provider=keketoken、容差 0.5%、非 json 非 strict', () => {
+  it('未给 --provider 时留空（交给 settings.activeProvider 解析，不写死名字）', () => {
     expect(parseVerifyArgs([])).toMatchObject({
-      provider: 'keketoken',
+      provider: undefined,
       json: false,
       strict: false,
       tolerancePct: 0.5,

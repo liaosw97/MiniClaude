@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { apiRoot, fetchBills, getJson, readProviderTarget } from '../../scripts/gateway-api'
+import { apiRoot, fetchBills, getJson, readProviderTarget, resolveProviderName } from '../../scripts/gateway-api'
 
 const dirs: string[] = []
 
@@ -95,13 +95,44 @@ describe('fetchBills', () => {
   })
 })
 
+describe('resolveProviderName', () => {
+  const settings = { activeProvider: 'deepseek', providers: { deepseek: {}, openai: {} } }
+
+  it('未给 --provider 时跟随 settings.activeProvider', () => {
+    expect(resolveProviderName(settings)).toBe('deepseek')
+  })
+
+  it('--provider 优先于 activeProvider', () => {
+    expect(resolveProviderName(settings, 'openai')).toBe('openai')
+  })
+
+  it('activeProvider 指向不存在的 provider 时退到第一个（不抛）', () => {
+    expect(resolveProviderName({ activeProvider: 'gone', providers: { a: {} } })).toBe('a')
+  })
+
+  it('显式名字不存在时报错并指出名字（不静默挑别的）', () => {
+    expect(() => resolveProviderName(settings, 'keketoken')).toThrow(/keketoken/)
+  })
+
+  it('providers 为空时报错（不猜一个名字）', () => {
+    expect(() => resolveProviderName({})).toThrow(/没有可用 provider/)
+  })
+})
+
 describe('readProviderTarget', () => {
   const settings = {
+    activeProvider: 'keketoken',
     providers: {
       keketoken: {
         env: {
           ANTHROPIC_BASE_URL: 'https://api.keketoken.com/v1',
           ANTHROPIC_AUTH_TOKEN: 'sk-secret',
+        },
+      },
+      other: {
+        env: {
+          ANTHROPIC_BASE_URL: 'https://api.other.com/v1',
+          ANTHROPIC_AUTH_TOKEN: 'sk-other',
         },
       },
     },
@@ -115,6 +146,12 @@ describe('readProviderTarget', () => {
       token: 'sk-secret',
       host: 'api.keketoken.com',
     })
+  })
+
+  it('不给名字时按 settings.activeProvider 取（provider 改名后规范名不会失效）', async () => {
+    const target = await readProviderTarget(tempSettings(settings))
+    expect(target.providerName).toBe('keketoken')
+    expect(target.root).toBe('https://api.keketoken.com')
   })
 
   it('provider 不存在时报错并指出名字', async () => {

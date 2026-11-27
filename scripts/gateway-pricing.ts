@@ -42,7 +42,7 @@ import {
   type BillingCoefs,
 } from '../src/services/api/protocol/billing-expr'
 import { normalizeModelName, selectProviderTarget } from './probe-provider-errors.js'
-import { apiRoot, fetchBills, getJson } from './gateway-api.js'
+import { apiRoot, fetchBills, getJson, resolveProviderName } from './gateway-api.js'
 import { formatVerifyReport, verifyBills } from './gateway-pricing-verify.js'
 
 const QUOTA_PER_USD = 500_000
@@ -67,7 +67,8 @@ type RatioConfig = {
 }
 
 type Args = {
-  provider: string
+  /** 未给时由 settings.activeProvider 决定（不写死名字，见 resolveProviderName） */
+  provider: string | undefined
   settingsPath: string
   print: boolean
   /** 写文件前用账单回放自检（默认开） */
@@ -81,7 +82,7 @@ export function parseArgs(argv: string[]): Args {
     return index >= 0 ? argv[index + 1] : undefined
   }
   return {
-    provider: value('--provider') ?? 'keketoken',
+    provider: value('--provider'),
     settingsPath: value('--settings') ?? join(homedir(), '.claude', 'settings.json'),
     print: argv.includes('--print'),
     verify: !argv.includes('--no-verify'),
@@ -313,9 +314,9 @@ async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2))
   if (!existsSync(args.settingsPath)) throw new Error(`找不到 ${args.settingsPath}`)
   const settings = JSON.parse(await readFile(args.settingsPath, 'utf8'))
-  const provider = (settings.providers ?? {})[args.provider] as Record<string, unknown> | undefined
-  if (!provider) throw new Error(`settings 里没有 provider "${args.provider}"`)
-  const target = selectProviderTarget(settings, args.provider)
+  const providerName = resolveProviderName(settings, args.provider)
+  const provider = (settings.providers ?? {})[providerName] as Record<string, unknown> | undefined
+  const target = selectProviderTarget(settings, providerName)
   const root = apiRoot(target.baseUrl)
 
   const pricingPayload = (await getJson(`${root}/api/pricing`, target.token)) as {
@@ -330,13 +331,13 @@ async function main(): Promise<void> {
     data?: RatioConfig
   }).data ?? {}
 
-  const records = await fetchBills({ providerName: args.provider, root, token: target.token, host: new URL(root).host })
+  const records = await fetchBills({ providerName, root, token: target.token, host: new URL(root).host })
   const group = readGroup(records)
   const units = learnUnits(records, ratioConfig, group.ratio)
 
   const models = modelsInUse(provider)
   const built: SnapshotModel[] = []
-  console.log(`provider=${args.provider}  host=${new URL(target.baseUrl).host}`)
+  console.log(`provider=${providerName}  host=${new URL(target.baseUrl).host}`)
   console.log(
     `分组：${group.name ?? '(未知)'} ratio=${group.ratio ?? '(未知)'}　账单样本 ${records.length} 条`,
   )
@@ -347,7 +348,7 @@ async function main(): Promise<void> {
 
   const snapshot: PricingSnapshot = {
     schemaVersion: 1,
-    provider: args.provider,
+    provider: providerName,
     host: new URL(target.baseUrl).host,
     fetchedAt: new Date().toISOString(),
     quotaPerUsd: QUOTA_PER_USD,
@@ -388,7 +389,7 @@ async function main(): Promise<void> {
     const result = verifyBills(records, snapshot)
     console.log(
       formatVerifyReport(result, {
-        provider: args.provider,
+        provider: providerName,
         ...(snapshot.fetchedAt ? { fetchedAt: snapshot.fetchedAt } : {}),
         bills: records.length,
       }),
@@ -407,7 +408,7 @@ async function main(): Promise<void> {
     return
   }
 
-  const path = args.out ?? snapshotPath(args.provider)
+  const path = args.out ?? snapshotPath(providerName)
   await mkdir(join(path, '..'), { recursive: true })
   await writeFile(path, JSON.stringify(snapshot, null, 2) + '\n', 'utf8')
   console.log(`\n已写入 ${path}`)
