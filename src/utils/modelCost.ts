@@ -3,6 +3,7 @@ import type { AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS } from 
 import { logEvent } from 'src/services/analytics/index.js'
 import { setHasUnknownModelCost } from '../bootstrap/state.js'
 import { isFastModeEnabled } from './fastMode.js'
+import { normalizeUsageBuckets } from './usageBuckets.js'
 import {
   CLAUDE_3_5_HAIKU_CONFIG,
   CLAUDE_3_5_V2_SONNET_CONFIG,
@@ -382,7 +383,8 @@ function trackUnknownModelCost(model: string, shortName: ModelShortName): void {
 // If the model's costs are not found, use the default model's costs.
 export function calculateUSDCost(resolvedModel: string, usage: Usage): number {
   const modelCosts = getModelCosts(resolvedModel, usage)
-  return tokensToUSDCost(modelCosts, usage)
+  // 去重后再计价：网关双写 prompt 时，cache_creation 会按 cacheWrite 单价多收一档
+  return tokensToUSDCost(modelCosts, normalizeUsageBuckets(usage))
 }
 
 /**

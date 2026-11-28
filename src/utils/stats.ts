@@ -11,6 +11,7 @@ import { SYNTHETIC_MODEL } from './messages.js'
 import { getProjectsDir, isTranscriptMessage } from './sessionStorage.js'
 import { SHELL_TOOL_NAMES } from './shell/shellToolUtils.js'
 import { jsonParse } from './slowOperations.js'
+import { normalizeUsageBuckets } from './usageBuckets.js'
 import {
   getTodayDateString,
   getYesterdayDateString,
@@ -307,7 +308,8 @@ async function processSessionFiles(
 
           // Track model usage if available (skip synthetic messages)
           if (message.message?.usage) {
-            const usage = message.message.usage
+            // 去重：网关双写 prompt 时 cache_creation 与 input 重复（见 usageBuckets.ts）
+            const usage = normalizeUsageBuckets(message.message.usage)
             const model = message.message.model || 'unknown'
 
             // Skip synthetic messages - they are internal and shouldn't appear in stats

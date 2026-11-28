@@ -8,6 +8,7 @@ import { microcompactMessages } from 'src/services/compact/microCompact.js'
 import { getSdkBetas } from '../bootstrap/state.js'
 import { getCommandName } from '../commands.js'
 import { getSystemContext } from '../context.js'
+import { promptTokensOf } from './usageBuckets.js'
 import {
   AUTOCOMPACT_BUFFER_TOKENS,
   getEffectiveContextWindowSize,
@@ -1159,11 +1160,9 @@ export async function analyzeContextUsage(
 
   // When API usage is available, use it for total to match status line calculation
   // Status line uses: input_tokens + cache_creation_input_tokens + cache_read_input_tokens
-  const totalFromAPI = apiUsage
-    ? apiUsage.input_tokens +
-      apiUsage.cache_creation_input_tokens +
-      apiUsage.cache_read_input_tokens
-    : null
+  // 去重求和：网关双写 prompt 时 cache_creation 会与 input 重复
+  // （见 utils/usageBuckets.ts），直接相加会让占用率翻倍。
+  const totalFromAPI = apiUsage ? promptTokensOf(apiUsage) : null
 
   // Use API total if available, otherwise fall back to estimated total
   const finalTotalTokens = totalFromAPI ?? totalIncludingReserved

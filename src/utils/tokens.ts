@@ -1,4 +1,5 @@
 import type { BetaUsage as Usage } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
+import { normalizeUsageBuckets, totalTokensOf } from './usageBuckets.js'
 import { roughTokenCountEstimationForMessages } from '../services/tokenEstimation.js'
 import type { AssistantMessage, Message } from '../types/message.js'
 import { SYNTHETIC_MESSAGES, SYNTHETIC_MODEL } from './messages.js'
@@ -42,14 +43,12 @@ function getAssistantMessageId(message: Message): string | undefined {
  *
  * This represents the full context size at the time of that API call.
  * Use tokenCountWithEstimation() when you need context size from messages.
+ *
+ * 去重：部分 OpenAI 兼容网关会把 prompt 同时写进 input 与 cache_creation，
+ * 直接相加会让上下文总量翻倍（见 utils/usageBuckets.ts）。
  */
 export function getTokenCountFromUsage(usage: Usage): number {
-  return (
-    usage.input_tokens +
-    (usage.cache_creation_input_tokens ?? 0) +
-    (usage.cache_read_input_tokens ?? 0) +
-    usage.output_tokens
-  )
+  return totalTokensOf(usage)
 }
 
 export function tokenCountFromLastAPIResponse(messages: Message[]): number {
@@ -145,11 +144,14 @@ export function getCurrentUsage(messages: Message[]): {
     const message = messages[i]
     const usage = message ? getTokenUsage(message) : undefined
     if (usage) {
+      // 返回归一化后的分桶：双算场景下 cache_creation 归零，
+      // 让所有读取 getCurrentUsage() 的 UI/统计拿到可相加的数字。
+      const buckets = normalizeUsageBuckets(usage)
       return {
-        input_tokens: usage.input_tokens,
-        output_tokens: usage.output_tokens,
-        cache_creation_input_tokens: usage.cache_creation_input_tokens ?? 0,
-        cache_read_input_tokens: usage.cache_read_input_tokens ?? 0,
+        input_tokens: buckets.input_tokens,
+        output_tokens: buckets.output_tokens,
+        cache_creation_input_tokens: buckets.cache_creation_input_tokens ?? 0,
+        cache_read_input_tokens: buckets.cache_read_input_tokens ?? 0,
       }
     }
   }
