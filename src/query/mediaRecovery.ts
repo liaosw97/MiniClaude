@@ -2,12 +2,10 @@
  * Media-size overflow recovery: strip oversized image/document blocks and
  * retry the turn once.
  *
- * Why this lives outside `services/compact/reactiveCompact.ts`: that module is
- * an Anthropic ant-only feature that was dead-code-eliminated out of external
- * builds (`feature('REACTIVE_COMPACT') ? ... : null`). Media recovery does not
- * depend on any cache or summary semantics — an image/PDF that the model
- * refuses is fixable by not sending it — so it is implemented as a standalone
- * path in the query loop instead of behind that gate.
+ * Why this is its own path in the query loop: media recovery does not depend on
+ * any cache or summary semantics — an image/PDF the model refuses is fixable by
+ * not sending it — so it must not ride on the summarization machinery. Nothing
+ * is summarized here, so the turn keeps its text.
  *
  * Anti-spiral rule: recovery is possible only while the turn still contains
  * strippable media. `countMedia` before/after the strip decides both whether to

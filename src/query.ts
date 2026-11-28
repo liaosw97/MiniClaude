@@ -18,9 +18,6 @@ import {
   stripImagesFromMessages,
 } from './services/compact/compact.js'
 /* eslint-disable @typescript-eslint/no-require-imports */
-const reactiveCompact = feature('REACTIVE_COMPACT')
-  ? (null as unknown as typeof import('./services/compact/reactiveCompact.js'))
-  : null
 const contextCollapse = feature('CONTEXT_COLLAPSE')
   ? (null as unknown as typeof import('./services/contextCollapse/index.js'))
   : null
@@ -182,7 +179,8 @@ const MAX_OUTPUT_TOKENS_RECOVERY_LIMIT = 3
  * cowork/desktop) that terminate the session on any `error` field — the
  * recovery loop keeps running but nobody is listening.
  *
- * Mirrors reactiveCompact.isWithheldPromptTooLong.
+ * Parallel to the prompt-too-long withhold below: same "hide the error until
+ * recovery is decided" rule, different error kind.
  */
 function isWithheldMaxOutputTokens(
   msg: Message | StreamEvent | undefined,
@@ -218,7 +216,7 @@ type State = {
   toolUseContext: ToolUseContext
   autoCompactTracking: AutoCompactTrackingState | undefined
   maxOutputTokensRecoveryCount: number
-  hasAttemptedReactiveCompact: boolean
+  hasAttemptedOverflowCompact: boolean
   maxOutputTokensOverride: number | undefined
   pendingToolUseSummary: Promise<ToolUseSummaryMessage | null> | undefined
   stopHookActive: boolean | undefined
@@ -284,7 +282,7 @@ async function* queryLoop(
     autoCompactTracking: undefined,
     stopHookActive: undefined,
     maxOutputTokensRecoveryCount: 0,
-    hasAttemptedReactiveCompact: false,
+    hasAttemptedOverflowCompact: false,
     turnCount: 1,
     pendingToolUseSummary: undefined,
     transition: undefined,
@@ -327,7 +325,7 @@ async function* queryLoop(
       messages,
       autoCompactTracking,
       maxOutputTokensRecoveryCount,
-      hasAttemptedReactiveCompact,
+      hasAttemptedOverflowCompact,
       maxOutputTokensOverride,
       pendingToolUseSummary,
       stopHookActive,
@@ -627,17 +625,12 @@ async function* queryLoop(
     // Also skip for compact/session_memory queries — these are forked agents that
     // inherit the full conversation and would deadlock if blocked here (the compact
     // agent needs to run to REDUCE the token count).
-    // Also skip when reactive compact is enabled and automatic compaction is
-    // allowed — the preempt's synthetic error returns before the API call,
-    // so reactive compact would never see a prompt-too-long to react to.
-    // Widened to walrus so RC can act as fallback when proactive fails.
-    //
-    // Same skip for context-collapse: its recoverFromOverflow drains
-    // staged collapses on a REAL API 413, then falls through to
-    // reactiveCompact. A synthetic preempt here would return before the
-    // API call and starve both recovery paths. The isAutoCompactEnabled()
-    // conjunct preserves the user's explicit "no automatic anything"
-    // config — if they set DISABLE_AUTO_COMPACT, they get the preempt.
+    // Skip for context-collapse: its recoverFromOverflow drains
+    // staged collapses on a REAL API 413, then falls through to overflow
+    // compaction. A synthetic preempt here would return before the API call
+    // and starve the recovery path. The isAutoCompactEnabled() conjunct
+    // preserves the user's explicit "no automatic anything" config — if they
+    // set DISABLE_AUTO_COMPACT, they get the preempt.
     let collapseOwnsIt = false
     if (feature('CONTEXT_COLLAPSE')) {
       collapseOwnsIt =
@@ -646,22 +639,18 @@ async function* queryLoop(
     }
     // Hoist media-recovery gate once per turn. Withholding (inside the
     // stream loop) and recovery (after) must agree; withhold-without-recover
-    // would eat the message. PTL doesn't hoist because its withholding is
-    // ungated — it predates the experiment and is already the control-arm
-    // baseline.
+    // would eat the message. PTL doesn't need a hoisted gate — its withhold is
+    // computed from the error alone (`isPromptTooLongMessage`).
     //
-    // The gate is "this turn still has strippable media" rather than the
-    // ant-only REACTIVE_COMPACT module: after a successful strip the turn has
-    // no media left, so the retried request is not withheld and a repeat
-    // rejection surfaces instead of spiraling. See `query/mediaRecovery.ts`.
+    // The gate is "this turn still has strippable media": after a successful
+    // strip the turn has no media left, so the retried request is not withheld
+    // and a repeat rejection surfaces instead of spiraling. See
+    // `query/mediaRecovery.ts`.
     const mediaRecoveryEnabled = countMediaBlocks(messagesForQuery) > 0
     if (
       !compactionResult &&
       querySource !== 'compact' &&
       querySource !== 'session_memory' &&
-      !(
-        reactiveCompact?.isReactiveCompactEnabled() && isAutoCompactEnabled()
-      ) &&
       !collapseOwnsIt
     ) {
       const { isAtBlockingLimit } = calculateTokenWarningState(
@@ -820,13 +809,13 @@ async function* queryLoop(
                 }
               }
             }
-            // Withhold recoverable errors (prompt-too-long, max-output-tokens)
-            // until we know whether recovery (collapse drain / reactive
-            // compact / truncation retry) can succeed. Still pushed to
-            // assistantMessages so the recovery checks below find them.
-            // Either subsystem's withhold is sufficient — they're
-            // independent so turning one off doesn't break the other's
-            // recovery path.
+            // Withhold recoverable errors (prompt-too-long, media-size,
+            // max-output-tokens) until we know whether recovery (collapse
+            // drain / overflow compaction / media strip-retry) can succeed.
+            // Still pushed to `assistantMessages` so the recovery checks below
+            // find them. Each withhold is independent; a recoverable error
+            // yielded early makes callers (SDK/UI) treat the turn as failed
+            // while the loop keeps running.
             //
             // feature() only works in if/ternary conditions (bun:bundle
             // tree-shaking constraint), so the collapse check is nested
@@ -847,9 +836,6 @@ async function* queryLoop(
                 querySource,
               )
             ) {
-              withheld = true
-            }
-            if (reactiveCompact?.isWithheldPromptTooLong(message)) {
               withheld = true
             }
             if (
@@ -1113,14 +1099,13 @@ async function* queryLoop(
         lastMessage?.type === 'assistant' &&
         lastMessage.isApiErrorMessage &&
         isPromptTooLongMessage(lastMessage)
-      // Media-size rejections (image/PDF/many-image) are recoverable via
-      // reactive compact's strip-retry. Unlike PTL, media errors skip the
-      // collapse drain — collapse doesn't strip images. mediaRecoveryEnabled
-      // is the hoisted gate from before the stream loop (same value as the
-      // withholding check — these two must agree or a withheld message is
-      // lost). If the oversized media is in the preserved tail, the
-      // post-compact turn will media-error again; hasAttemptedReactiveCompact
-      // prevents a spiral and the error surfaces.
+      // Media-size rejections (image/PDF/many-image) are recoverable by
+      // stripping the offending blocks and retrying once. Unlike PTL, media
+      // errors skip the collapse drain — collapse doesn't strip images.
+      // mediaRecoveryEnabled is the hoisted gate from before the stream loop
+      // (same value as the withholding check — these two must agree or a
+      // withheld message is lost). After a strip the turn holds no media, so a
+      // repeat rejection is surfaced rather than retried again.
       const isWithheldMedia =
         mediaRecoveryEnabled &&
         lastMessage?.type === 'assistant' &&
@@ -1128,7 +1113,7 @@ async function* queryLoop(
       if (isWithheld413) {
         // First: drain all staged context-collapses. Gated on the PREVIOUS
         // transition not being collapse_drain_retry — if we already drained
-        // and the retry still 413'd, fall through to reactive compact.
+        // and the retry still 413'd, fall through to overflow compaction.
         if (
           feature('CONTEXT_COLLAPSE') &&
           contextCollapse &&
@@ -1144,7 +1129,7 @@ async function* queryLoop(
               toolUseContext,
               autoCompactTracking: tracking,
               maxOutputTokensRecoveryCount,
-              hasAttemptedReactiveCompact,
+              hasAttemptedOverflowCompact,
               maxOutputTokensOverride: undefined,
               pendingToolUseSummary: undefined,
               stopHookActive: undefined,
@@ -1160,26 +1145,14 @@ async function* queryLoop(
         }
       }
       if (isWithheld413 || isWithheldMedia) {
-        let compacted = reactiveCompact
-          ? await reactiveCompact.tryReactiveCompact({
-              hasAttempted: hasAttemptedReactiveCompact,
-              querySource,
-              aborted: toolUseContext.abortController.signal.aborted,
-              messages: messagesForQuery,
-              cacheSafeParams: {
-                systemPrompt,
-                userContext,
-                systemContext,
-                toolUseContext,
-                forkContextMessages: messagesForQuery,
-              },
-            })
-          : undefined
-
-        // The optional reactive compact plugin is absent from external builds.
-        // Use the existing session compactor for a single prompt-overflow
-        // recovery, but only continue if the resulting request is smaller.
-        if (compacted === undefined && isWithheld413 && !hasAttemptedReactiveCompact) {
+        // One session-compaction attempt for prompt-too-long. Continue only
+        // when the replacement request is measurably smaller
+        // (`tryCompactForOverflow` enforces that). There is no second
+        // "reactive compact" stage: upstream's ant-only version was
+        // dead-code-eliminated out of external builds, so this call is the
+        // whole PTL recovery path (docs §6.1).
+        let compacted: CompactionResult | undefined
+        if (isWithheld413 && !hasAttemptedOverflowCompact) {
           let overflowResult: CompactionResult | undefined
           const overflowCompacted = await tryCompactForOverflow({
             messages: messagesForQuery,
@@ -1230,20 +1203,21 @@ async function* queryLoop(
             toolUseContext,
             autoCompactTracking: undefined,
             maxOutputTokensRecoveryCount,
-            hasAttemptedReactiveCompact: true,
+            hasAttemptedOverflowCompact: true,
             maxOutputTokensOverride: undefined,
             pendingToolUseSummary: undefined,
             stopHookActive: undefined,
             turnCount,
-            transition: { reason: 'reactive_compact_retry' },
+            transition: { reason: 'overflow_compact_retry' },
           }
           continue
         }
 
         // Media strip-retry: strip the oversized image/document blocks and
-        // retry once. Independent of the (absent) ant-only reactive compact.
-        // `hasAttempted` is derived from the previous transition so a turn can
-        // strip at most once even if an attachment re-adds media.
+        // retry once. Independent of any summarization path — nothing is
+        // summarized, so the turn keeps its text. `hasAttempted` is derived
+        // from the previous transition so a turn can strip at most once even if
+        // an attachment re-adds media.
         if (isWithheldMedia) {
           const stripped = tryStripMediaForOverflow<Message>({
             messages: messagesForQuery,
@@ -1262,7 +1236,7 @@ async function* queryLoop(
               toolUseContext,
               autoCompactTracking: tracking,
               maxOutputTokensRecoveryCount,
-              hasAttemptedReactiveCompact,
+              hasAttemptedOverflowCompact,
               maxOutputTokensOverride: undefined,
               pendingToolUseSummary: undefined,
               stopHookActive: undefined,
@@ -1310,7 +1284,7 @@ async function* queryLoop(
             toolUseContext,
             autoCompactTracking: tracking,
             maxOutputTokensRecoveryCount,
-            hasAttemptedReactiveCompact,
+            hasAttemptedOverflowCompact,
             maxOutputTokensOverride: ESCALATED_MAX_TOKENS,
             pendingToolUseSummary: undefined,
             stopHookActive: undefined,
@@ -1338,7 +1312,7 @@ async function* queryLoop(
             toolUseContext,
             autoCompactTracking: tracking,
             maxOutputTokensRecoveryCount: maxOutputTokensRecoveryCount + 1,
-            hasAttemptedReactiveCompact,
+            hasAttemptedOverflowCompact,
             maxOutputTokensOverride: undefined,
             pendingToolUseSummary: undefined,
             stopHookActive: undefined,
@@ -1401,7 +1375,7 @@ async function* queryLoop(
           // blocking error will produce the same result. Resetting to false
           // here caused an infinite loop: compact → still too long → error →
           // stop hook blocking → compact → … burning thousands of API calls.
-          hasAttemptedReactiveCompact,
+          hasAttemptedOverflowCompact,
           maxOutputTokensOverride: undefined,
           pendingToolUseSummary: undefined,
           stopHookActive: true,
@@ -1437,7 +1411,7 @@ async function* queryLoop(
             toolUseContext,
             autoCompactTracking: tracking,
             maxOutputTokensRecoveryCount: 0,
-            hasAttemptedReactiveCompact: false,
+            hasAttemptedOverflowCompact: false,
             maxOutputTokensOverride: undefined,
             pendingToolUseSummary: undefined,
             stopHookActive: undefined,
@@ -1832,7 +1806,7 @@ async function* queryLoop(
       autoCompactTracking: tracking,
       turnCount: nextTurnCount,
       maxOutputTokensRecoveryCount: 0,
-      hasAttemptedReactiveCompact: false,
+      hasAttemptedOverflowCompact: false,
       pendingToolUseSummary: nextPendingToolUseSummary,
       maxOutputTokensOverride: undefined,
       stopHookActive,

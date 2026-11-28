@@ -13,7 +13,7 @@ describe('query/transitions（本次补充 Continue/Terminal 类型）', () => {
 
   it('Continue 联合类型覆盖全部状态机转移', () => {
     const transitions: Continue[] = [
-      { reason: 'reactive_compact_retry' },
+      { reason: 'overflow_compact_retry' },
       { reason: 'max_output_tokens_escalate' },
       { reason: 'collapse_drain_retry', committed: true },
       { reason: 'max_output_tokens_recovery', attempt: 2 },

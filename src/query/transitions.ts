@@ -3,7 +3,7 @@ export function transitionQueryState<T>(value: T): T {
 }
 
 export type Continue =
-  | { reason: 'reactive_compact_retry' }
+  | { reason: 'overflow_compact_retry' }
   | { reason: 'max_output_tokens_escalate' }
   | { reason: 'collapse_drain_retry'; committed: number }
   | { reason: 'media_strip_retry'; mediaStripped: number }
