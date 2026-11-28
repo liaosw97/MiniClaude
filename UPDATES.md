@@ -1,5 +1,54 @@
 # UPDATES
 
+## 2026-11-28 — 删除 `reactiveCompact` 假门控 + 查询循环端到端用例
+
+背景：计划文档 §6.1 缺口 2「PTL 判定仍挂 stub」。核实后结论与文档描述不同：PTL 的**扣留**根本不依赖 stub（`query.ts` 里是独立的 `isPromptTooLongMessage` + `isAutoCompactEnabled()` 判断），**恢复**也只走 `tryCompactForOverflow`。真正的问题是 `feature('REACTIVE_COMPACT')` 从不在 `scripts/build.ts#fullExperimentalFeatures` 里，因此 `reactiveCompact` 在所有构建里恒为 `null`，`query.ts` / `commands/compact/compact.ts` 里那些 `reactiveCompact?.x` 是**恒 false 的假门控**：看起来在守某条路径，实际什么都没有。
+
+关键决定：**删掉假门控，不补 reactive compact**。补一条真的反应式压缩等于把 PTL/auto-compact 的门控一起打开，而它的增量价值（保留尾部上下文）在拿到网关侧缓存证据前无法量化；媒体恢复已独立实现且收益确定。
+
+| 位置 | 改动 |
+| --- | --- |
+| `src/query.ts` | 删 `reactiveCompact` 常量；删 blocking-limit 预判里的 `isReactiveCompactEnabled()` 合取；删第三处扣留；恢复路径改为 `let compacted: CompactionResult \| undefined` + `if (isWithheld413 && !hasAttemptedOverflowCompact)`；注释全面改写（不再有“reactive compact”叙述） |
+| `src/commands/compact/compact.ts` | 删 `isReactiveOnlyMode()` 分支与整个 `compactViaReactive`（含 4 个只它用的 import） |
+| `src/services/compact/autoCompact.ts`、`src/utils/analyzeContext.ts`、`src/components/TokenWarning.tsx` | 删 reactive-only 抑制/显示分支（同样恒 false） |
+| `src/services/compact/reactiveCompact.ts` | **删除模块**及 `reactiveCompact.test.ts`、`reactiveCompact.contract.test.ts` |
+| 命名 | `hasAttemptedReactiveCompact` → `hasAttemptedOverflowCompact`；`transition.reason: 'reactive_compact_retry'` → `'overflow_compact_retry'`（`src/query/transitions.ts`） |
+
+新增全覆盖端到端用例（计划文档 §6.4 的遗留缺口：媒体恢复只有单元级）：
+
+- `tests/helpers/queryLoop.ts`：最小 `ToolUseContext` + 消息夹具 + `scriptedCallModel` + `collectQuery`。两个坑：`getDefaultAppState()` 在 vitest 下会 `require('../utils/teammate.js')` 失败（`.js` 说明符不解析），故手写最小 `AppState`；`tokenCountWithEstimation` 忽略 `SYNTHETIC_MODEL` 的消息，夹具必须把 `message.model` 设成真实模型名。
+- `tests/query/queryLoop.recovery.test.ts`（12 例）：PTL 扣留→压缩有进展→重试成功 / 压缩无 token 进展 → 露出 `prompt_too_long` / 压缩抛错 / 压缩后又 413（单轮只救一次）/ auto-compact 关闭（锁现状）/ 超 blocking limit 预判；媒体：图片剥离→重试成功、PDF 与 `tool_result` 内嵌媒体同样剥离、剥离后再次被拒 → `image_error`、本轮无媒体时不扣留也不剥离、恢复前取消 → `aborted_streaming`；普通 400 不扣留（锁 terminal 现状）。
+- 测试口径：`errors.ts` 判定、`stripImagesFromMessages`、`mediaRecovery`、`overflowRecovery` **全部用真件**，只注入 `deps` 与压缩/stop-hook/附件/遥测这些真正的边界——否则测试只证明 fake 与 fake 一致。
+
+一个必须先静态 import `query.js` 的坑：`tests/utils/hooks.ts` 的 mock 工厂里 `importOriginal()` 会先拉起真实 `hooks.ts` → `hooks/execAgentHook.ts` → `query.ts`，让 `query.ts` 绑到**真实** `executeStopFailureHooks`，后续再 import 已拿不到 mock。改成在测试文件顶部静态 `import { query }`（mock 注册先于此执行）即可。
+
+验证：`npx tsc --noEmit` 0 错误；全量 `bun run vitest run` 231 文件 / 2287+12 用例通过（3 skipped）；文档锚点用例同步更新。
+
+**保留的已知口径不一致**（已写进文档 §6.1，用测试锁住）：扣留条件是 `isAutoCompactEnabled()`，恢复条件不看它——`DISABLE_AUTO_COMPACT` 下 413 会先被 yield 给调用方（SDK/UI 视为失败），随后仍会尝试一次溢出压缩。是否统一属产品决策，本次不改语义。
+
+### 同批：非流式路径实测（A2 闭环）
+
+背景：§10 A2 只验过流式样本（164 条 `stream=true`），非流式路径的观测与 trace 从未在本网关跑过。
+
+关键点：`scripts/probe-provider-errors.ts` 用裸 fetch，**绕过 adapter 与观测层**，拿不到 E0/E1，所以另写 `scripts/probe-nonstreaming.ts`：真实 `OpenAICompatibleAdapter.sendNonStreaming` + 真实 `createTraceFetch`，只把上游留给 `fetchFn` 注入点。
+
+实测（2026-11-28，`deepseek-v4.1-flash`，一条 51-token 请求）：
+
+| 断言 | 结果 |
+| --- | --- |
+| 非流式也产 E0 | `cacheObservation.usages[0].source === 'non-stream'` |
+| trace 也录 wire | 1 request + 1 response，请求体 `stream:false` |
+| E0 ≡ E1 | `requestHash` 与 `wireHash` **64 位全等** |
+| 不泄漏 | trace headers 已脱敏（`Bearer sk-tE...***`）；fixture 无 prompt 正文/密钥 |
+
+**顺带发现（写进文档 §4.9.3）**：同一模型的 usage 字段形状随 `stream` 变——非流式只有 `prompt_tokens_details.cached_tokens`，**没有** `prompt_cache_hit/miss/write_tokens`。所以非流式下 read 侧靠 `cached_tokens` 能拿到，miss/creation 侧不可得，`inputTokens` 只能是 `prompt − hit − creation` 的推算值（正好印证 §3.1 的老限制，现在有真实样本）。
+
+不再补采：同结构重复请求只给另一组数值，不解释命中规则；图片梯度已经验证过“重复采样不出新信息”。
+
+实现：`scripts/probe-nonstreaming.ts`（`openaiBaseURL` / `runNonstreamingProbeOnce` / `writeNonstreamingFixture` / `buildNonstreamPlan` / `formatNonstreamRecord`，默认 dry-run，`--yes` 才发）、`package.json` 增 `probe:nonstreaming`、样本 `tests/fixtures/nonstreaming/`（含 README 说明“这条证明了什么/不证明什么”）。
+
+验证：`tests/scripts/probe-nonstreaming.test.ts` 8 例（接受响应 / 同血缘第二次请求参与前缀比较 / 上游 400 / 网络失败 / dry-run 计划 / 报告格式），全绿；`npx tsc --noEmit` 0 错误。
+
 ## 2026-11-23 — 价目改成「从接口取价，配置兜底」
 
 背景：成本显示的单价原先只能手写进 `settings.json` 的 `adapterConfig.pricing`，于是每次网关调价、换组、换档位都要人肉抄一遍，漏抄就静默按旧价显示。三个只读接口其实已经够用：`GET /api/pricing`（`billing_expr` 里峰/谷两分支系数）、`GET /api/ratio_config`（`group_ratio` 与经典倍率）、`GET /api/log/token`（逐请求 `quota`/`raw_cost`，用于标定）。
