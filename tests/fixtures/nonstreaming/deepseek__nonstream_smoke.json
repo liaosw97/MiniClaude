@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "capturedAt": "2026-11-28T11:36:07.767Z",
+  "provider": "deepseek",
+  "model": "deepseek-v4.1-flash",
+  "endpointHost": "api.keketoken.com",
+  "sessionId": "nsprobe-mx0c3yvq",
+  "status": "accepted",
+  "cacheObservation": {
+    "requestHash": "d354d6fc41eb346dc3565b8cfba0766dc4e4cb9138b62b06ac90e7223ff116fd",
+    "comparisonStatus": "unavailable",
+    "messagesAppendOnly": null,
+    "usages": [
+      {
+        "requestId": "58ca0b7a-290f-45a5-9bc7-81de01786343:1",
+        "turn": 1,
+        "source": "non-stream",
+        "reportedHitTokens": 0,
+        "reportedHitFields": [
+          "prompt_tokens_details.cached_tokens"
+        ],
+        "reportedMissTokens": null,
+        "reportedMissFields": [],
+        "reportedCreationTokens": null,
+        "reportedCreationFields": [],
+        "promptTokens": 37,
+        "completionTokens": 14
+      }
+    ]
+  },
+  "trace": {
+    "enabled": true,
+    "requestRecords": 1,
+    "responseRecords": 1,
+    "file": "C:\\Users\\Dell\\.claude\\traces\\2026-11-28\\nsprobe-mx0c3yvq.jsonl",
+    "wireHash": "d354d6fc41eb346dc3565b8cfba0766dc4e4cb9138b62b06ac90e7223ff116fd"
+  },
+  "alignment": {
+    "obsRequestHash": "d354d6fc41eb346dc3565b8cfba0766dc4e4cb9138b62b06ac90e7223ff116fd",
+    "wireHash": "d354d6fc41eb346dc3565b8cfba0766dc4e4cb9138b62b06ac90e7223ff116fd",
+    "prefix8Match": true
+  },
+  "stopReason": "end_turn",
+  "usage": {
+    "inputTokens": 37,
+    "outputTokens": 14
+  }
+}

@@ -37,6 +37,7 @@
     "pack:offline": "bun run ./scripts/pack-offline.ts",
     "pack:offline:all": "bun run ./scripts/pack-offline.ts --all",
     "probe:provider-errors": "bun run scripts/probe-provider-errors.ts",
+    "probe:nonstreaming": "bun run scripts/probe-nonstreaming.ts",
     "billing:gateway": "bun run scripts/gateway-billing.ts",
     "pricing:gateway": "bun run scripts/gateway-pricing.ts",
     "pricing:sync": "bun run scripts/gateway-pricing.ts",
