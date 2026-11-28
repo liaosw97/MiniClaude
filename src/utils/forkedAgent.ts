@@ -20,6 +20,7 @@ import {
 } from '../services/analytics/index.js'
 import { accumulateUsage, updateUsage } from '../services/api/claude.js'
 import { EMPTY_USAGE, type NonNullableUsage } from '../services/api/logging.js'
+import { promptTokensOf } from './usageBuckets.js'
 import type { ToolUseContext } from '../Tool.js'
 import type { AgentDefinition } from '../tools/AgentTool/loadAgentsDir.js'
 import type { AgentId } from '../types/ids.js'
@@ -643,11 +644,9 @@ function logForkAgentQueryEvent({
   totalUsage: NonNullableUsage
   queryTracking?: { chainId: string; depth: number }
 }): void {
-  // Calculate cache hit rate
-  const totalInputTokens =
-    totalUsage.input_tokens +
-    totalUsage.cache_creation_input_tokens +
-    totalUsage.cache_read_input_tokens
+  // Calculate cache hit rate（分母用归一化后的 prompt 总量：历史双写形状下
+  // creation 是 input 的镜像，直接相加会虚增分母、压低命中率）
+  const totalInputTokens = promptTokensOf(totalUsage)
   const cacheHitRate =
     totalInputTokens > 0
       ? totalUsage.cache_read_input_tokens / totalInputTokens

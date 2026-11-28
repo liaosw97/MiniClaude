@@ -2,7 +2,10 @@
  * usage audit: scan local transcripts for token-bucket anomalies.
  *
  * Covers:
- *  1) input_tokens == cache_creation_input_tokens  (gateway writes prompt twice -> context + cost doubled)
+ *  1) input_tokens == cache_creation_input_tokens AND nested cache_creation.ephemeral_*
+ *     both zero  (legacy adapter mirrored the prompt into creation -> context + cost
+ *     doubled). 判定复用 `utils/usageBuckets.ts#isCacheCreationOverlapped`，不在这里
+ *     另写一份。
  *  2) usage all-zero / missing                     (OpenAI-compatible stream without usage)
  *  3) one API response split into several assistant messages (needs requestId grouping)
  */

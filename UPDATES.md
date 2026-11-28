@@ -1,5 +1,33 @@
 # UPDATES
 
+## 2026-11-28 — 历史双写 usage 的读路径归一化（上下文/成本不再翻倍）
+
+现象：续接旧会话时上下文占用翻倍（1M 窗口下 501k 显示 100%，提前触发 auto-compact），成本还按 cacheWrite 单价多算一档。
+
+**取证（`~/.claude/projects` 全量）**：4419 条 `cache_creation_input_tokens > 0` 的记录**全部**满足 `creation === input`，且嵌套 `cache_creation.ephemeral_1h/5m` **都 0**；而 2026-11-25 之后的 1542 条记录里**一条都没有**。当前 adapter 的 `inputTokens = prompt − read − creation`、creation 默认不探测，构造不出该形状 → 这是旧版把 prompt 镜像进 creation 留下的**历史残影**，修的是**续接/回放的读路径**，不是活请求。
+
+判据（两条都满足，见 `src/utils/usageBuckets.ts#isCacheCreationOverlapped`）：
+
+1. `creation` 与 `input` 精确相等且 > 0（Anthropic 合法的 `input=1k / creation=30k` 不受影响）；
+2. 嵌套 `cache_creation.ephemeral_1h/5m` 都为 0 —— 真实缓存写入一定会落在其中一项，全 0 才是镜像残影。
+
+为什么需要第 2 条：Anthropic 允许「未命中数恰好等于写入数」，只靠相等会把真实写入抹掉（少算钱、少算上下文）。收紧后用真实数据复核：**2844/2844** 条历史样本仍被正确判为残影，真实写入不再误伤（反向用例已进测试）。
+
+覆盖与补齐：
+
+| 消费点 | 状态 |
+| --- | --- |
+| `getTokenCountFromUsage` → `tokenCountWithEstimation` → auto-compact 阈值 | ✅（主要症状）|
+| `getCurrentUsage` → 状态栏 / `utils/context.ts#calculateContextPercentages` | ✅ |
+| `calculateUSDCost`（唯一计价入口，`vcr.ts` 同路） | ✅ |
+| `stats.ts` 聚合 | ✅ 抽出 `accumulateModelUsage` 以便直接断言 |
+| `forkedAgent.ts` 缓存命中率分母 | ✅ 本次补齐（原直接相加会虚增分母、压低命中率）|
+| `services/tokenEstimation.ts` API 计 token | ✅ 本次补齐 |
+
+新增测试 27 例（19 单测 + 8 集成），含**反向**用例（真实写入不被抹掉、`nested` 缺失仍按残影处理）与 stats 聚合断言。`usageAudit` 复用同一判定，不另写一套。
+
+未做：映射边界夹取（`creation = min(creation, prompt − read − input)`）。将来若显式开启 `usageCacheFields.creation`（如 `prompt_cache_write_tokens`），OpenAI 路径不会填嵌套桶，届时需重新评估这条判据。
+
 ## 2026-11-28 — 删除 `reactiveCompact` 假门控 + 查询循环端到端用例
 
 背景：计划文档 §6.1 缺口 2「PTL 判定仍挂 stub」。核实后结论与文档描述不同：PTL 的**扣留**根本不依赖 stub（`query.ts` 里是独立的 `isPromptTooLongMessage` + `isAutoCompactEnabled()` 判断），**恢复**也只走 `tryCompactForOverflow`。真正的问题是 `feature('REACTIVE_COMPACT')` 从不在 `scripts/build.ts#fullExperimentalFeatures` 里，因此 `reactiveCompact` 在所有构建里恒为 `null`，`query.ts` / `commands/compact/compact.ts` 里那些 `reactiveCompact?.x` 是**恒 false 的假门控**：看起来在守某条路径，实际什么都没有。

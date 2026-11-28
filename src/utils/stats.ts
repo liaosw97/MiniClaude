@@ -11,7 +11,7 @@ import { SYNTHETIC_MODEL } from './messages.js'
 import { getProjectsDir, isTranscriptMessage } from './sessionStorage.js'
 import { SHELL_TOOL_NAMES } from './shell/shellToolUtils.js'
 import { jsonParse } from './slowOperations.js'
-import { normalizeUsageBuckets } from './usageBuckets.js'
+import { normalizeUsageBuckets, type UsageBucketsLike } from './usageBuckets.js'
 import {
   getTodayDateString,
   getYesterdayDateString,
@@ -109,6 +109,24 @@ type ProcessOptions = {
   fromDate?: string
   // Only include data from dates <= this date (YYYY-MM-DD format)
   toDate?: string
+}
+
+/**
+ * 把一条消息的 usage 并入某个模型的聚合（内部已按 usageBuckets 归一化）。
+ *
+ * 导出是为了让测试能直接断言「历史双写形状不会把 creation 计进统计」——
+ * 这条读路径（/stats 面板）无法用公开 API 单独构造，抽成纯函数比造一整套
+ * 临时 sessions 目录更可靠。
+ */
+export function accumulateModelUsage(
+  target: ModelUsage,
+  usage: UsageBucketsLike,
+): void {
+  const normalized = normalizeUsageBuckets(usage)
+  target.inputTokens += normalized.input_tokens ?? 0
+  target.outputTokens += normalized.output_tokens ?? 0
+  target.cacheReadInputTokens += normalized.cache_read_input_tokens ?? 0
+  target.cacheCreationInputTokens += normalized.cache_creation_input_tokens ?? 0
 }
 
 /**
@@ -330,12 +348,7 @@ async function processSessionFiles(
               }
             }
 
-            modelUsageAgg[model]!.inputTokens += usage.input_tokens || 0
-            modelUsageAgg[model]!.outputTokens += usage.output_tokens || 0
-            modelUsageAgg[model]!.cacheReadInputTokens +=
-              usage.cache_read_input_tokens || 0
-            modelUsageAgg[model]!.cacheCreationInputTokens +=
-              usage.cache_creation_input_tokens || 0
+            accumulateModelUsage(modelUsageAgg[model]!, usage)
 
             // Track daily tokens per model
             const totalTokens =

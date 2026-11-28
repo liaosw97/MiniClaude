@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
+    hasExplicitCacheWrite,
     isCacheCreationOverlapped,
     normalizeUsageBuckets,
     promptTokensOf,
@@ -48,6 +49,61 @@ describe('isCacheCreationOverlapped', () => {
 
     it('字段缺失 → false', () => {
         expect(isCacheCreationOverlapped({})).toBe(false)
+    })
+
+    // —— 反向：真实缓存写入不得被抹掉 ——
+    // Anthropic 允许「未命中数恰好等于写入数」（例 input=1000 / creation=1000 /
+    // read=0）。这种合法分桶不会填镜像残影，而是落在嵌套 ephemeral 桶里。
+    it('input === creation 但嵌套 ephemeral 非 0 → false（真实写入，不误伤）', () => {
+        expect(
+            isCacheCreationOverlapped({
+                input_tokens: 1_000,
+                cache_creation_input_tokens: 1_000,
+                cache_read_input_tokens: 0,
+                cache_creation: { ephemeral_1h_input_tokens: 1_000, ephemeral_5m_input_tokens: 0 },
+            }),
+        ).toBe(false)
+    })
+
+    it('input === creation 且嵌套 ephemeral 全 0 → true（镜像残影）', () => {
+        expect(
+            isCacheCreationOverlapped({
+                input_tokens: 1_000,
+                cache_creation_input_tokens: 1_000,
+                cache_read_input_tokens: 0,
+                cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 0 },
+            }),
+        ).toBe(true)
+    })
+
+    it('嵌套 cache_creation 缺失但相等 → true（保留对历史样本的修复）', () => {
+        expect(
+            isCacheCreationOverlapped({
+                input_tokens: 1_000,
+                cache_creation_input_tokens: 1_000,
+            }),
+        ).toBe(true)
+    })
+})
+
+describe('hasExplicitCacheWrite', () => {
+    it('任一项非 0 → true', () => {
+        expect(
+            hasExplicitCacheWrite({
+                cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 5 },
+            }),
+        ).toBe(true)
+    })
+
+    it('两桶全 0 / 缺失 / null → false', () => {
+        expect(hasExplicitCacheWrite({ cache_creation: {} })).toBe(false)
+        expect(hasExplicitCacheWrite({})).toBe(false)
+        expect(hasExplicitCacheWrite({ cache_creation: null })).toBe(false)
+        expect(
+            hasExplicitCacheWrite({
+                cache_creation: { ephemeral_1h_input_tokens: null, ephemeral_5m_input_tokens: null },
+            }),
+        ).toBe(false)
     })
 })
 

@@ -10,6 +10,7 @@ import {
   normalizeModelStringForAPI,
 } from '../utils/model/model.js'
 import { jsonStringify } from '../utils/slowOperations.js'
+import { promptTokensOf } from '../utils/usageBuckets.js'
 import { isToolReferenceBlock } from '../utils/toolSearch.js'
 import { getAPIMetadata, getExtraBodyParams } from './api/claude.js'
 import { getAnthropicClient } from './api/client.js'
@@ -313,12 +314,9 @@ export async function countTokensViaHaikuFallback(
     }),
   })
 
-  const usage = response.usage
-  const inputTokens = usage.input_tokens
-  const cacheCreationTokens = usage.cache_creation_input_tokens || 0
-  const cacheReadTokens = usage.cache_read_input_tokens || 0
-
-  return inputTokens + cacheCreationTokens + cacheReadTokens
+  // 归一化后求和：历史双写形状下 creation 是 input 的镜像，直接相加会翻倍
+  // （见 utils/usageBuckets.ts）
+  return promptTokensOf(response.usage)
 }
 
 export function roughTokenCountEstimationForMessages(
