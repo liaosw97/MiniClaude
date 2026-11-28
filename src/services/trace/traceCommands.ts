@@ -7,6 +7,7 @@ import { fileURLToPath } from 'url'
 import { startTraceServer, openBrowser } from './traceServer.js'
 import { listSessions, getSessionTrace, getTraceFilePath, readIndex, writeIndex, repairTraceFile } from './traceStore.js'
 import { traceLogger } from './traceLogger.js'
+import { usageAuditCommand } from './usageAudit.js'
 import { existsSync, readFileSync, writeFileSync } from 'fs'
 
 // ESM 兼容：获取当前模块的 __dirname 等效值
@@ -55,6 +56,9 @@ export async function traceCommand(args: string[]): Promise<void> {
     case 'stats':
       await traceStatsCmd(args[1])
       break
+    case 'usage-audit':
+      await usageAuditCommand(args.slice(1))
+      break
     case 'reindex':
       await traceReindexCmd()
       break
@@ -62,7 +66,7 @@ export async function traceCommand(args: string[]): Promise<void> {
       await traceRepairCmd(args)
       break
     default:
-      console.log('Usage: trace <dashboard|view|export|clean|list|stats|reindex|repair>')
+      console.log('Usage: trace <dashboard|view|export|clean|list|stats|usage-audit|reindex|repair>')
       console.log('')
       console.log('Commands:')
       console.log('  dashboard        Open trace dashboard in browser')
@@ -71,6 +75,7 @@ export async function traceCommand(args: string[]): Promise<void> {
       console.log('  clean [--days N]  Clean old traces (default: 30 days)')
       console.log('  list             List all trace sessions')
       console.log('  stats [sessionId]  Show trace statistics')
+      console.log('  usage-audit [--limit N] [--project X] [--file path] [--json]  Audit token buckets in transcripts')
       console.log('  reindex          Rebuild index.json from trace files')
       console.log('  repair <sessionId> | --file <path> [--all]  Drop corrupt lines and salvage embedded records')
       process.exit(1)
