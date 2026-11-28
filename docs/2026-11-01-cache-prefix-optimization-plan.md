@@ -8,6 +8,7 @@
 
 | 日期 | 变更 |
 |---|---|
+| 2026-11-28 | **待办章节重整**：新增「后续待办与优先级」作为唯一待办清单（状态速览 / 需要拍板 D1-D2 / 建议顺序 P-A `len` 分档 · P-B 压缩 A/B · P-C stub 落点清理 / 可选 / 明确不做）。同时把 §11 的「不做」行修正为只列 pruner（reactive compact 已删、provider 错误分类已实现）|
 | 2026-11-28 | **非流式路径实测闭环（A2）**：新增 `bun run probe:nonstreaming`，走真实 adapter + trace 发一条极短非流式请求，E0 `requestHash` 与 E1 `wireHash` **64 位全等**；同时测到非流式 usage 只有 `prompt_tokens_details.cached_tokens`（无 `prompt_cache_miss/write_tokens`）→ 流式/非流式字段形状不同（§4.9.3）。样本 `tests/fixtures/nonstreaming/`，离线回归 `tests/scripts/probe-nonstreaming.test.ts`（8 例）|
 | 2026-11-28 | **`reactiveCompact` 整条删除**：`REACTIVE_COMPACT` 从不在 `fullExperimentalFeatures` 里，`query.ts`/`compact.ts` 的 `reactiveCompact?.x` 是恒 false 的假门控。删除后 PTL 只剩“无门控扣留 + 一次 `tryCompactForOverflow`”，状态机 reason 改名 `overflow_compact_retry`（§6.1）。同时新增 queryLoop 端到端用例（PTL 与媒体恢复逐分支，`tests/query/queryLoop.recovery.test.ts`），填掉 §6.4 的遗留缺口 |
 | 2026-11-23 | 价格表支持分时（峰谷）档位：`pricing.tiers[]` + `pricing.timezone`（IANA），窗口 `[from,to)` 支持跨天，命中则三项单价乘 multiplier；非法档位/时区告警并丢弃。§4.10 的 peak 翻倍不再只能手改 |
@@ -42,6 +43,7 @@
 12. [当前交付物与维护范围](#12-当前交付物与维护范围)
 13. [附录 A：原生缺陷修复三步法](#附录-a原生缺陷修复三步法)
 14. [附录 B：关键代码位置索引](#附录-b关键代码位置索引)
+15. [后续待办与优先级](#后续待办与优先级2026-11-28-起)
 
 ---
 
@@ -787,7 +789,7 @@ P0 是闸门。若判出网关问题，按以下分支处理：
 |---|---|
 | `src/services/api/cacheObservation.ts` | 请求对象哈希 + 按会话/agent 血缘的逐条前缀比较 + usage 字段记录；debug 开启时写脱敏摘要；不保存原始正文。**不做**跨进程/跨实例比较（无可信基线）|
 | `/cache` 命令、statusLine 和 settings 配置 | 不做；实验后按需单独评审 |
-| Reactive compact、provider 错误分类、pruner | 不做；见 §6，另行设计评审（注：413 已有 `tryCompactForOverflow` 兜底，见 §6.1）|
+| pruner | 不做；见 §6.3，另行设计评审（reactive compact 已于 2026-11-28 整条删除、provider 错误分类已实现，见 §6.1/§6.2；413 有 `tryCompactForOverflow` 兜底）|
 | `cached microcompact`、`context collapse`、`snip` | 不在本阶段范围 |
 | 成本自动决策 | 不做；先确认 usage 口径并基于完整账单评估（§7.2）|
 | provider 定价配置 | **已做**：`adapterConfig.pricing` / `models.<id>.pricing`（§7.1）；成本为客户端估算，不等于账单 |
@@ -964,12 +966,57 @@ export async function withFeatures<T>(names: readonly string[], fn: () => T | Pr
 
 ---
 
-当前未完成事项（E1 对齐已完成，见 §4.9.2）：
+## 后续待办与优先级（2026-11-28 起）
 
-1. **~~E3 证据~~（已完成 2026-11-23）**：逐请求账单已从 `GET /api/log/token` 取得并复核，A1 闭环。仍缺的是**网关侧缓存/路由日志**（命中判定发生在哪一层、TTL、跨实例共享），那属于缓存因果而非计费。
-2. **~~媒体恢复的端到端用例~~（已完成 2026-11-28）**：`tests/query/queryLoop.recovery.test.ts` 驱动真实 queryLoop（注入 `deps`，判定函数全用真件），覆盖扣留→剥离→重试成功、剥离后再次被拒、本轮无媒体、恢复前取消；PTL 同文件覆盖压缩有/无进展、抛错、二次 413、auto-compact 关闭、blocking-limit 预判。
-3. **provider 错误样本采集**：已采集 7 个真实样本（`tests/fixtures/provider-errors/`）并据此实现 `error-classify.ts` 与超长措辞归一化（403 模型权限、图片能力拒绝、真实超长三条边界）；均已 fixture 驱动回归。
-4. **跨进程/跨会话比较**：当前血缘键只在进程内，重启后无基线；如需历史回放，用 trace 的会话目录重建序列。
-5. **~~非流式路径实测~~（已完成 2026-11-28）**：新增 `bun run probe:nonstreaming`（`scripts/probe-nonstreaming.ts`），走真实 adapter + trace 发一条极短非流式请求：E0 `requestHash` 与 E1 `wireHash` 64 位全等、`source=non-stream`、trace 1 request + 1 response。样本在 `tests/fixtures/nonstreaming/`，离线回归 `tests/scripts/probe-nonstreaming.test.ts`（8 例）。顺带测到非流式 usage 字段形状与流式不同：只有 `prompt_tokens_details.cached_tokens`，**没有** `prompt_cache_*` → 非流式下 miss 不可得（`inputTokens` 是推算值），见 §3.1。
+> 本节是本文档唯一维护的待办清单。缓存因果类（前缀优化、命中规则验证）按已定范围**暂停**，其余项按下面顺序推进。
 
-缺少 E3 时，不追加真实长请求，也不启动前缀改写、压缩或成本自动决策。
+### 状态速览
+
+| 阶段 | 状态 |
+|---|---|
+| A0 会话级前缀比较 | ✅ 2026-11-21 |
+| A1 计费口径（E3 逐请求账单）| ✅ 2026-11-23 |
+| A2 流式/非流式观测 + E0↔E1 对齐 | ✅ 2026-11-28（流式 164/164；非流式 1/1，**64 位全等**）|
+| A3 原始请求正文不落盘 | ✅ |
+| A4 文档锚点不漂移 | ✅ |
+| A5 价格表 / 账单对账 | ✅ 2026-11-23 |
+| A6 PTL 与媒体恢复的 queryLoop 端到端 | ✅ 2026-11-28 |
+| 缓存因果（命中判定层 / TTL / 跨实例）| ⏸ 暂停（需网关侧缓存与路由日志）|
+
+### 需要拍板（阻塞后续实现）
+
+| # | 决策 | 选项 | 倾向 |
+|---|---|---|---|
+| **D1** | PTL 口径统一 | A 保持现状（扣留看 `isAutoCompactEnabled()`、恢复不看）／B 恢复也上门（严格尊重 `DISABLE_AUTO_COMPACT`）／C 扣留去门（413 一律静默自救）| **B**：用户显式关闭自动压缩，不该被 413 路径绕过 |
+| **D2** | stub 落点处理方式 | 先出一张「落点 + 分类 + 建议动作」清单再批量删/实现；或逐个确认 | 先出清单，避免 40+ 次来回 |
+
+D1 的现状由 `tests/query/queryLoop.recovery.test.ts` 的「auto-compact 关闭时 413 不扣留但仍压缩」锁定；改口径必须同时改测试与 §6.1。
+
+### 建议顺序
+
+| 优先级 | 事项 | 为什么现在做 | 做法 / 落点 | 验收 | 量级 |
+|---|---|---|---|---|---|
+| **P-A** | `len` 长度分档 | 唯一会**静默算错钱**的缺口：`gpt-6.1-sol` 超 272k 档实际价翻倍（`p*4 + c*15 + cr*0.2 + cc*5`），现在按半价算，低估一倍 | `src/services/api/protocol/types.ts#AdapterPricing` 加长度档（缺省行为不变，向后兼容）；`src/services/api/protocol/billing-expr.ts#parseBillingExpr` 解析 `len` 分支；求值时用 miss+hit 当 prompt 长度 | 离线 fixture 覆盖两档 + 边界 272000 / 272001 + 与时间档正交 | ~半天 |
+| **P-B** | 压缩策略离线 A/B | 不预设任何缓存语义，只比端到端账单，**不被「缓存先不做」挡住**；回答「保留尾部到底省不省」——正是当初不敢做前缀优化的同一问题的另一面 | 同一段会话跑「整段摘要」vs「保留尾部摘要」，比 `total_cost_usd` 与网关 `quota` | 两种策略各 ≥3 段样本；记录 quota 差与客户端估算差（容差 0.5%，下限 1 quota）| 1–2 天 |
+| **P-C** | stub 落点清理 | `src/` 下 40+ 处 `null as unknown as` 是「能编译但静默 no-op」；纯 UI/提示类可删入口 | 先出分级清单：删入口 / 必须实现 / 单独立项（`HISTORY_SNIP` + `SnipTool` 400–700 行）| 每个落点要么有实现、要么入口消失；typecheck + 全量测试绿 | 分批，按清单 |
+
+### 可选（低风险，随时可插入）
+
+- 锁现状单测：smoosh 幂等、多 thinking 块聚合顺序、wire 快照（§4.8 #4/#7）
+- 文档债：`docs/TODO-trace-fixes.md` 结尾的「全仓库 tsc 存在 91 个预存错误」已过期（现在 0 错误）
+- 非流式 usage 形状已有 unit 级断言（`tests/services/api/openai-a234.test.ts` 的 `cached_tokens` 用例），**不需要**再补
+
+### 明确不做
+
+- 缓存前缀类全部：网关侧缓存/路由日志、跨进程/跨会话血缘、前缀改写、命中规则因果实验（是暂停，不是否定）
+- `CONTEXT_COLLAPSE`、`CACHED_MICROCOMPACT`（§3.3 已判定）
+- 节假日/日历计价层（接口无日历字段，§7.1 已决定）
+
+### 已完成条目（保留可追溯）
+
+1. **E3 证据（2026-11-23）**：逐请求账单从 `GET /api/log/token` 取得并复核，A1 闭环。仍缺的只是**网关侧缓存/路由日志**（命中判定发生在哪一层、TTL、跨实例共享），已归入「明确不做」。
+2. **媒体恢复端到端（2026-11-28）**：`tests/query/queryLoop.recovery.test.ts` 驱动真实 queryLoop（注入 `deps`，判定函数全用真件），覆盖扣留→剥离→重试成功、剥离后再次被拒、本轮无媒体、恢复前取消；PTL 同文件覆盖压缩有/无进展、抛错、二次 413、auto-compact 关闭、blocking-limit 预判。
+3. **provider 错误样本（2026-11-23）**：7 个真实样本（`tests/fixtures/provider-errors/`）驱动 `error-classify.ts` 与超长措辞归一化（403 模型权限、图片能力拒绝、真实超长三条边界）。
+4. **非流式实测（2026-11-28）**：`bun run probe:nonstreaming`，E0 `requestHash` 与 E1 `wireHash` 64 位全等、`source=non-stream`；样本 `tests/fixtures/nonstreaming/`，回归 `tests/scripts/probe-nonstreaming.test.ts`（8 例）。
+
+没有网关侧缓存/路由日志时，不追加真实长请求，也不启动前缀改写或成本自动决策。
