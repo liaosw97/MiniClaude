@@ -29,6 +29,7 @@ import { getRuntimeMainLoopModel, type ModelName, renderModelName } from '../uti
 import { getCurrentSessionTitle } from '../utils/sessionStorage.js';
 import { doesMostRecentAssistantMessageExceed200k, getCurrentUsage } from '../utils/tokens.js';
 import { getCurrentWorktreeSession } from '../utils/worktree.js';
+import { useTerminalSize } from '../hooks/useTerminalSize.js';
 import { isVimModeEnabled } from './PromptInput/utils.js';
 export function statusLineShouldDisplay(settings: ReadonlySettings): boolean {
   // Assistant mode: statusline fields (model, permission mode, cwd) reflect the
@@ -156,7 +157,16 @@ function StatusLineInner({
   // would leak into this session's statusline (anthropics/claude-code#37596).
   const mainLoopModel = useMainLoopModel();
 
+  // Live terminal width. The statusline command reads COLUMNS to wrap to the
+  // terminal; the process-level COLUMNS is frozen at startup (cli.tsx) and was
+  // never refreshed on resize, so resizing the window left the HUD rendering
+  // for the old width. useTerminalSize tracks resize, so we rewrite COLUMNS
+  // before each run and re-run when the width changes.
+  const { columns: terminalColumns } = useTerminalSize();
+
   // Keep latest values in refs for stable callback access
+  const columnsRef = useRef(terminalColumns);
+  columnsRef.current = terminalColumns;
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const vimModeRef = useRef(vimMode);
@@ -208,6 +218,11 @@ function StatusLineInner({
         previousStateRef.current.messageId = currentMessageId;
         previousStateRef.current.exceeds200kTokens = exceeds200kTokens;
       }
+      // Keep COLUMNS in sync with the live width so the statusline command wraps
+      // for the terminal the user actually sees, not the startup width.
+      if (columnsRef.current > 0) {
+        process.env.COLUMNS = String(columnsRef.current);
+      }
       const statusInput = buildStatusLineCommandInput(permissionModeRef.current, exceeds200kTokens, settingsRef.current, msgs, Array.from(addedDirsRef.current.keys()), mainLoopModelRef.current, vimModeRef.current);
       const text = await executeStatusLineCommand(statusInput, controller.signal, undefined, logResult);
       if (!controller.signal.aborted) {
@@ -235,17 +250,24 @@ function StatusLineInner({
     }, 300, debounceTimerRef, doUpdate);
   }, [doUpdate]);
 
-  // Only trigger update when assistant message, permission mode, vim mode, or model actually changes
+  // Track the width the statusline was last rendered for. A resize changes it,
+  // which must re-run the command so the HUD wraps to the new terminal width.
+  const previousColumnsRef = useRef(terminalColumns);
+
+  // Only trigger update when assistant message, permission mode, vim mode, model,
+  // or terminal width actually changes
   useEffect(() => {
-    if (lastAssistantMessageId !== previousStateRef.current.messageId || permissionMode !== previousStateRef.current.permissionMode || vimMode !== previousStateRef.current.vimMode || mainLoopModel !== previousStateRef.current.mainLoopModel) {
+    const columnsChanged = terminalColumns !== previousColumnsRef.current;
+    if (lastAssistantMessageId !== previousStateRef.current.messageId || permissionMode !== previousStateRef.current.permissionMode || vimMode !== previousStateRef.current.vimMode || mainLoopModel !== previousStateRef.current.mainLoopModel || columnsChanged) {
       // Don't update messageId here — let doUpdate handle it so
       // exceeds200kTokens is recalculated with the latest messages
       previousStateRef.current.permissionMode = permissionMode;
       previousStateRef.current.vimMode = vimMode;
       previousStateRef.current.mainLoopModel = mainLoopModel;
+      previousColumnsRef.current = terminalColumns;
       scheduleUpdate();
     }
-  }, [lastAssistantMessageId, permissionMode, vimMode, mainLoopModel, scheduleUpdate]);
+  }, [lastAssistantMessageId, permissionMode, vimMode, mainLoopModel, terminalColumns, scheduleUpdate]);
 
   // When the statusLine command changes (hot reload), log the next result
   const statusLineCommand = settings?.statusLine?.command;
