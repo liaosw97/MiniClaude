@@ -67,6 +67,18 @@ export default function wrapText(
       position = 'start'
     }
 
+    // Truncate each embedded line independently. Truncating the whole string
+    // (newlines and all) measured every line's width together, so one
+    // over-wide line collapsed the entire block down to its first line. That
+    // is how a multi-line statusline command (claude-hud) showed only its
+    // first line in a <Text wrap="truncate">.
+    if (text.includes('\n')) {
+      return text
+        .split('\n')
+        .map(line => truncate(line, maxWidth, position))
+        .join('\n')
+    }
+
     return truncate(text, maxWidth, position)
   }
 
