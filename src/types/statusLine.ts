@@ -62,8 +62,10 @@ export type StatusLineCommandInput = {
     /**
      * claude-hud 的 prompt-cache 显示所需字段。
      * 形状与 claude-hud src/render/lines.ts 一致；HUD 只认 stdin 里的这个字段。
-     * caching_observed=true 时 expires_at 必为有限整数（或 0=无锚点），warm 只在
-     * expires_at 晚于当前时刻时为 true —— 二者同生同死，避免 HUD 永久显示 expired。
+     * HUD 的失效行只 gate 在 caching_observed 上：所以 caching_observed=true 时
+     * expires_at 必为有限正整数、warm 只在 expires_at 晚于当前时刻时为 true。
+     * 无法锚定失效时间（无带 usage 的消息）时 caching_observed 置 false，避免
+     * expires_at=0 被 HUD 渲染成永久 expired；命中率行不受影响。
      */
     prompt_cache?: {
         warm: boolean;

@@ -44,12 +44,16 @@ export function statusLineShouldDisplay(settings: ReadonlySettings): boolean {
 }
 /**
  * 计算 statusline 载荷里的 prompt_cache TTL（秒）。
+ * - 显式全局配置 statusLine.promptCacheTtlSeconds 永远优先（含 Anthropic 协议
+ *   中转站：getAPIProvider() 把 type:"anthropic" 归一到 firstParty，latch 恒
+ *   为 300/3600，此时只能靠这个覆盖）。
  * - firstParty：读 getCacheControl() latch 的真实 TTL（300/3600），缺省 300。
  * - 网关（openai-compatible/gemini/bedrock）：per-provider adapterConfig > 全局 statusLine > 1800。
  */
 function resolvePromptCacheTtlSeconds(settings: ReadonlySettings): number {
+  const globalOverride = (settings?.statusLine as { promptCacheTtlSeconds?: number } | undefined)?.promptCacheTtlSeconds;
   if (getAPIProvider() === 'firstParty') {
-    return getLastPromptCacheTtlSeconds() || 300;
+    return pickProviderTtlSeconds(globalOverride, getLastPromptCacheTtlSeconds(), 300);
   }
   let perProvider: unknown;
   try {
@@ -60,8 +64,7 @@ function resolvePromptCacheTtlSeconds(settings: ReadonlySettings): number {
   } catch {
     // settings 读取失败时退回全局/默认
   }
-  const globalFallback = (settings?.statusLine as { promptCacheTtlSeconds?: number } | undefined)?.promptCacheTtlSeconds;
-  return pickProviderTtlSeconds(perProvider, globalFallback);
+  return pickProviderTtlSeconds(perProvider, globalOverride);
 }
 
 function buildStatusLineCommandInput(permissionMode: PermissionMode, exceeds200kTokens: boolean, settings: ReadonlySettings, messages: Message[], addedDirs: string[], mainLoopModel: ModelName, vimMode?: VimMode): StatusLineCommandInput {

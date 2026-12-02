@@ -146,15 +146,16 @@ describe('buildPromptCache', () => {
     expect(out!.expires_at).toBe(NOW_SEC - 120 + 1800)
   })
 
-  it('没有可用消息但有命中率 → expires_at 为 NaN 时不输出 expiring 信息', () => {
-    // 只有命中率、没有可锚定的 assistant 消息
+  it('无锚点时不得宣称 caching_observed（否则 HUD 永久 expired）', () => {
+    // 计数器已恢复但 messages 还没灌进来：只有命中率、没有可锚定的 assistant 消息
     const out = buildPromptCache(
       input({ messages: [], totalInputTokens: 1000, totalCacheReadTokens: 3000 }),
     )
-    // 无锚点：只能给命中率，不能给失效时间 — 见实现约定
     expect(out).not.toBeNull()
     expect(out!.hit_ratio).toBeCloseTo(0.75, 6)
-    // 无锚点时 expires_at 缺省为 0 且 warm=false（载荷自洽：不会假装 warm）
+    // 无锚点 → expires_at 为 0，此时必须 caching_observed=false，
+    // 否则 HUD 的失效行会把它渲染成永久 "expired"。
+    expect(out!.caching_observed).toBe(false)
     expect(out!.expires_at).toBe(0)
     expect(out!.warm).toBe(false)
   })
@@ -166,16 +167,22 @@ describe('buildPromptCache', () => {
     expect(ttlSecondsToLabel(90)).toBe('2m') // Math.round(90/60)=2
   })
 
-  it('载荷自洽护栏：caching_observed:true 时 expires_at 为有限整数且 warm===(expires_at>now)', () => {
+  it('载荷自洽护栏：宣称 observed 必有有限整数 expires_at，warm 与时间一致', () => {
     const cases = [
       buildPromptCache(input({ messages: [assistantAt(60)], totalCacheReadTokens: 900 })),
       buildPromptCache(input({ messages: [assistantAt(3600)], totalCacheReadTokens: 900 })),
+      // 无锚点分支也必须进护栏（正是 B1 最危险的分支）
+      buildPromptCache(input({ messages: [], totalInputTokens: 1000, totalCacheReadTokens: 3000 })),
     ]
     for (const out of cases) {
       expect(out).not.toBeNull()
       expect(Number.isFinite(out!.expires_at)).toBe(true)
       expect(Number.isInteger(out!.expires_at)).toBe(true)
-      if (out!.caching_observed && out!.expires_at > 0) {
+      // 关键不变式：HUD 只 gate caching_observed，所以宣称 observed 就不能给 0 失效时间
+      if (out!.caching_observed) {
+        expect(out!.expires_at).toBeGreaterThan(0)
+      }
+      if (out!.expires_at > 0) {
         expect(out!.warm).toBe(out!.expires_at > NOW_SEC)
       }
     }

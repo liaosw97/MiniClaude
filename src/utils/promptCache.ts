@@ -105,7 +105,12 @@ export function buildPromptCache(input: PromptCacheInput): PromptCache | null {
 
   return {
     warm,
-    caching_observed: cachingObserved,
+    // HUD gates its expiry line solely on `caching_observed`. If we can't anchor
+    // an expiry time (no usage-bearing message yet), expires_at would be 0 and HUD
+    // renders a permanent "expired" — far worse than showing nothing. So claim
+    // "observed" only when we can also give a real expiry. The hit-rate line is
+    // unaffected (it reads hit_ratio, not caching_observed).
+    caching_observed: cachingObserved && anchor !== null,
     ttl: ttlSecondsToLabel(ttlSeconds),
     expires_at: expiresAt,
     hit_ratio: Math.min(1, Math.max(0, hitRatio)),
