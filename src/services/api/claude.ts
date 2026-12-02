@@ -91,6 +91,7 @@ import {
     setCacheEditingHeaderLatched,
     setFastModeHeaderLatched,
     setLastMainRequestId,
+    setLastPromptCacheTtlSeconds,
     setPromptCache1hAllowlist,
     setPromptCache1hEligible,
     setThinkingClearLatched,
@@ -275,9 +276,16 @@ export function getCacheControl({
   ttl?: '1h'
   scope?: CacheScope
 } {
+  const use1h = should1hCacheTTL(querySource)
+  // Latch the TTL actually used on main-thread requests so the status line can
+  // report the true value without re-deriving the three-layer should1hCacheTTL
+  // logic. Subagent / compact / other sources must not pollute the main TTL.
+  if (querySource?.startsWith('repl_main_thread')) {
+    setLastPromptCacheTtlSeconds(use1h ? 3600 : 300)
+  }
   return {
     type: 'ephemeral',
-    ...(should1hCacheTTL(querySource) && { ttl: '1h' }),
+    ...(use1h && { ttl: '1h' }),
     ...(scope === 'global' && { scope }),
   }
 }

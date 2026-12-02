@@ -59,6 +59,19 @@ export type StatusLineCommandInput = {
             resets_at: string;
         };
     };
+    /**
+     * claude-hud 的 prompt-cache 显示所需字段。
+     * 形状与 claude-hud src/render/lines.ts 一致；HUD 只认 stdin 里的这个字段。
+     * caching_observed=true 时 expires_at 必为有限整数（或 0=无锚点），warm 只在
+     * expires_at 晚于当前时刻时为 true —— 二者同生同死，避免 HUD 永久显示 expired。
+     */
+    prompt_cache?: {
+        warm: boolean;
+        caching_observed: boolean;
+        ttl: string;
+        expires_at: number;
+        hit_ratio: number;
+    } | null;
     vim?: {
         mode: string;
     };

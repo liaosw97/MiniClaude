@@ -74,6 +74,13 @@ How to use the statusLine command:
          "resets_at": number          // Unix epoch seconds when this window resets
        }
      },
+     "prompt_cache": {           // Optional: prompt-cache stats, present once caching is observed
+       "warm": boolean,           // Whether the cache TTL has not yet expired
+       "caching_observed": boolean, // Whether this session has read/written the prompt cache
+       "ttl": "string",           // TTL label, e.g. "5m", "1h", "30m"
+       "expires_at": number,      // Unix epoch seconds when the cache expires (0 if no anchor yet)
+       "hit_ratio": number        // Session cumulative cache hit rate (0-1)
+     },
      "vim": {                     // Optional, only present when vim mode is enabled
        "mode": "INSERT" | "NORMAL"  // Current vim editor mode
      },

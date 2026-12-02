@@ -223,6 +223,11 @@ type State = {
   // evaluation so mid-session overage flips don't change the cache_control
   // TTL, which would bust the server-side prompt cache.
   promptCache1hEligible: boolean | null
+  // TTL (seconds) actually used on the most recent main-thread request's
+  // cache_control (300 = 5m, 3600 = 1h). Latched in getCacheControl() so the
+  // status line reports the true TTL instead of re-deriving the three-layer
+  // should1hCacheTTL logic (env var / eligibility latch / allowlist).
+  lastPromptCacheTtlSeconds: number
   // Sticky-on latch for AFK_MODE_BETA_HEADER. Once auto mode is first
   // activated, keep sending the header for the rest of the session so
   // Shift+Tab toggles don't bust the ~50-70K token prompt cache.
@@ -410,6 +415,8 @@ function getInitialState(): State {
     promptCache1hAllowlist: null,
     // Prompt cache 1h eligibility (null = not yet evaluated)
     promptCache1hEligible: null,
+    // TTL used on the last main-thread request (default 5m until first latch)
+    lastPromptCacheTtlSeconds: 300,
     // Beta header latches (null = not yet triggered)
     afkModeHeaderLatched: null,
     fastModeHeaderLatched: null,
@@ -1704,6 +1711,14 @@ export function getPromptCache1hEligible(): boolean | null {
 
 export function setPromptCache1hEligible(eligible: boolean | null): void {
   STATE.promptCache1hEligible = eligible
+}
+
+export function getLastPromptCacheTtlSeconds(): number {
+  return STATE.lastPromptCacheTtlSeconds
+}
+
+export function setLastPromptCacheTtlSeconds(seconds: number): void {
+  STATE.lastPromptCacheTtlSeconds = seconds
 }
 
 export function getAfkModeHeaderLatched(): boolean | null {

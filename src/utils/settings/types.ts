@@ -553,6 +553,15 @@ export const SettingsSchema = lazySchema(() =>
           type: z.literal('command'),
           command: z.string(),
           padding: z.number().optional(),
+          promptCacheTtlSeconds: z
+            .number()
+            .int()
+            .min(60)
+            .max(86400)
+            .optional()
+            .describe(
+              'global fallback prompt cache TTL in seconds for non-firstParty providers (per-provider adapterConfig.promptCacheTtlSeconds wins; default 1800; hide the expiry line by turning off display.showPromptCache)',
+            ),
         })
         .optional()
         .describe('Custom status line display configuration'),

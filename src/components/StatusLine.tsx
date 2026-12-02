@@ -9,7 +9,7 @@ import { permissionModeShortTitle, type PermissionMode } from 'src/utils/permiss
 import { getIsRemoteMode, getKairosActive, getMainThreadAgentType, getOriginalCwd, getSdkBetas, getSessionId } from '../bootstrap/state.js';
 import { DEFAULT_OUTPUT_STYLE_NAME } from '../constants/outputStyles.js';
 import { useNotifications } from '../context/notifications.js';
-import { getTotalAPIDuration, getTotalCost, getTotalDuration, getTotalInputTokens, getTotalLinesAdded, getTotalLinesRemoved, getTotalOutputTokens } from '../cost-tracker.js';
+import { getTotalAPIDuration, getTotalCacheCreationInputTokens, getTotalCacheReadInputTokens, getTotalCost, getTotalDuration, getTotalInputTokens, getTotalLinesAdded, getTotalLinesRemoved, getTotalOutputTokens } from '../cost-tracker.js';
 import { getCostCurrencyCode } from 'src/utils/modelCost.js';
 import { useMainLoopModel } from '../hooks/useMainLoopModel.js';
 import { type ReadonlySettings, useSettings } from '../hooks/useSettings.js';
@@ -25,6 +25,11 @@ import { logForDebugging } from '../utils/debug.js';
 import { isFullscreenEnvEnabled } from '../utils/fullscreen.js';
 import { createBaseHookInput, executeStatusLineCommand } from '../utils/hooks.js';
 import { getLastAssistantMessage } from '../utils/messages.js';
+import { getAPIProvider } from '../utils/model/providers.js';
+import { getLastPromptCacheTtlSeconds } from '../bootstrap/state.js';
+import { resolveActiveProviderName } from '../services/api/protocol/registry.js';
+import { getInitialSettings } from '../utils/settings/settings.js';
+import { buildPromptCache, pickProviderTtlSeconds } from '../utils/promptCache.js';
 import { getRuntimeMainLoopModel, type ModelName, renderModelName } from '../utils/model/model.js';
 import { getCurrentSessionTitle } from '../utils/sessionStorage.js';
 import { doesMostRecentAssistantMessageExceed200k, getCurrentUsage } from '../utils/tokens.js';
@@ -37,6 +42,28 @@ export function statusLineShouldDisplay(settings: ReadonlySettings): boolean {
   if (feature('KAIROS') && getKairosActive()) return false;
   return true;
 }
+/**
+ * 计算 statusline 载荷里的 prompt_cache TTL（秒）。
+ * - firstParty：读 getCacheControl() latch 的真实 TTL（300/3600），缺省 300。
+ * - 网关（openai-compatible/gemini/bedrock）：per-provider adapterConfig > 全局 statusLine > 1800。
+ */
+function resolvePromptCacheTtlSeconds(settings: ReadonlySettings): number {
+  if (getAPIProvider() === 'firstParty') {
+    return getLastPromptCacheTtlSeconds() || 300;
+  }
+  let perProvider: unknown;
+  try {
+    const initial = getInitialSettings() as Record<string, unknown>;
+    const providers = initial.providers as Record<string, { adapterConfig?: Record<string, unknown> }> | undefined;
+    const active = resolveActiveProviderName();
+    if (providers && active) perProvider = providers[active]?.adapterConfig?.promptCacheTtlSeconds;
+  } catch {
+    // settings 读取失败时退回全局/默认
+  }
+  const globalFallback = (settings?.statusLine as { promptCacheTtlSeconds?: number } | undefined)?.promptCacheTtlSeconds;
+  return pickProviderTtlSeconds(perProvider, globalFallback);
+}
+
 function buildStatusLineCommandInput(permissionMode: PermissionMode, exceeds200kTokens: boolean, settings: ReadonlySettings, messages: Message[], addedDirs: string[], mainLoopModel: ModelName, vimMode?: VimMode): StatusLineCommandInput {
   const agentType = getMainThreadAgentType();
   const worktreeSession = getCurrentWorktreeSession();
@@ -66,6 +93,14 @@ function buildStatusLineCommandInput(permissionMode: PermissionMode, exceeds200k
       }
     })
   };
+  const promptCache = buildPromptCache({
+    messages,
+    totalInputTokens: getTotalInputTokens(),
+    totalCacheReadTokens: getTotalCacheReadInputTokens(),
+    totalCacheCreationTokens: getTotalCacheCreationInputTokens(),
+    ttlSeconds: resolvePromptCacheTtlSeconds(settings),
+    nowMs: Date.now()
+  });
   return {
     ...createBaseHookInput(),
     ...(sessionName && {
@@ -102,6 +137,9 @@ function buildStatusLineCommandInput(permissionMode: PermissionMode, exceeds200k
     },
     exceeds_200k_tokens: exceeds200kTokens,
     rate_limits: rateLimits,
+    ...(promptCache && {
+      prompt_cache: promptCache
+    }),
     ...(isVimModeEnabled() && {
       vim: {
         mode: vimMode ?? 'INSERT'
@@ -196,13 +234,21 @@ function StatusLineInner({
   // Debounce timer ref
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
+  // Fires one repaint when the prompt cache expires, so `Cache ⏱ expired`
+  // can show up. Without it the status line would freeze at `until HH:MM`.
+  const expiryTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
   // True when the next invocation should log its result (first run or after settings reload)
   const logNextResultRef = useRef(true);
 
   // Stable update function — reads latest values from refs
   const doUpdate = useCallback(async () => {
-    // Cancel any in-flight requests
+    // Cancel any in-flight requests and any pending expiry repaint
     abortControllerRef.current?.abort();
+    if (expiryTimerRef.current !== undefined) {
+      clearTimeout(expiryTimerRef.current);
+      expiryTimerRef.current = undefined;
+    }
     const controller = new AbortController();
     abortControllerRef.current = controller;
     const msgs = messagesRef.current;
@@ -226,6 +272,17 @@ function StatusLineInner({
       const statusInput = buildStatusLineCommandInput(permissionModeRef.current, exceeds200kTokens, settingsRef.current, msgs, Array.from(addedDirsRef.current.keys()), mainLoopModelRef.current, vimModeRef.current);
       const text = await executeStatusLineCommand(statusInput, controller.signal, undefined, logResult);
       if (!controller.signal.aborted) {
+        // Schedule one repaint when the cache goes cold so `expired` can render.
+        const cache = statusInput.prompt_cache;
+        if (cache?.warm && cache.expires_at > 0) {
+          const delay = cache.expires_at * 1000 - Date.now();
+          if (delay > 0) {
+            expiryTimerRef.current = setTimeout(() => {
+              expiryTimerRef.current = undefined;
+              void doUpdate();
+            }, delay + 1000);
+          }
+        }
         setAppState(prev => {
           if (prev.statusLineText === text) return prev;
           return {
@@ -321,6 +378,9 @@ function StatusLineInner({
       abortControllerRef.current?.abort();
       if (debounceTimerRef.current !== undefined) {
         clearTimeout(debounceTimerRef.current);
+      }
+      if (expiryTimerRef.current !== undefined) {
+        clearTimeout(expiryTimerRef.current);
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
