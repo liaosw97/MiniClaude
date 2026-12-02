@@ -224,6 +224,161 @@ describe('adapterConfig.pricing（A6）', () => {
   })
 })
 
+// P-A：`len` 长度档（`len <= 272000 ? 常规价 : 超长价`）。
+// 这个缺口的代价是「静默算错钱」——所以校验必须同样做到「要么生效、要么告警」。
+describe('pricing.lengthTiers（P-A）', () => {
+  let warnSpy: ReturnType<typeof vi.spyOn>
+
+  beforeEach(() => {
+    adapterRegistry.reset()
+    mockGetInitialSettings.mockReset()
+    warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    warnSpy.mockRestore()
+  })
+
+  const GPT_EXPR_PRICING = {
+    currency: 'USD',
+    inputMissPerMillion: 0.5,
+    inputHitPerMillion: 0.025,
+    outputPerMillion: 2.5,
+    cacheWritePerMillion: 0.625,
+    lengthTiers: [
+      {
+        aboveTokens: 272000,
+        inputMissPerMillion: 1,
+        inputHitPerMillion: 0.05,
+        outputPerMillion: 3.75,
+        cacheWritePerMillion: 1.25,
+      },
+    ],
+  }
+
+  it('合法 lengthTiers 进入适配器，且不打散基础价', () => {
+    mockGetInitialSettings.mockReturnValue(providerWith({ pricing: GPT_EXPR_PRICING }))
+
+    initAdapters()
+
+    expect(deepseekAdapter().getPricing()).toEqual(GPT_EXPR_PRICING)
+    expect(warnSpy).not.toHaveBeenCalled()
+  })
+
+  it('档位缺 aboveTokens / 非整数 / 负数 → 只丢该档，基础价仍生效', () => {
+    mockGetInitialSettings.mockReturnValue(
+      providerWith({
+        pricing: {
+          inputMissPerMillion: 0.5,
+          outputPerMillion: 2.5,
+          lengthTiers: [
+            { inputMissPerMillion: 1, outputPerMillion: 5 },
+            { aboveTokens: 272000.5, inputMissPerMillion: 1, outputPerMillion: 5 },
+            { aboveTokens: -1, inputMissPerMillion: 1, outputPerMillion: 5 },
+            { aboveTokens: 272000, outputPerMillion: 5 },
+            { aboveTokens: 1000, inputMissPerMillion: 1, outputPerMillion: 5, bogus: true },
+          ],
+        },
+      }),
+    )
+
+    initAdapters()
+
+    const pricing = deepseekAdapter().getPricing()!
+    // 只有最后一项通过（多写了个未知键但本身合法）
+    expect(pricing.lengthTiers).toEqual([
+      { aboveTokens: 1000, inputMissPerMillion: 1, outputPerMillion: 5 },
+    ])
+    expect(pricing.inputMissPerMillion).toBe(0.5)
+    const warnings = warnSpy.mock.calls.map(call => String(call[0])).join('\n')
+    expect(warnings).toContain('aboveTokens must be a non-negative integer')
+    expect(warnings).toContain('inputMissPerMillion is required')
+    expect(warnings).toContain('bogus')
+  })
+
+  it('阈值重复 → 保留第一个并告警（不按数组顺序猜覆盖关系）', () => {
+    mockGetInitialSettings.mockReturnValue(
+      providerWith({
+        pricing: {
+          inputMissPerMillion: 0.5,
+          outputPerMillion: 2.5,
+          lengthTiers: [
+            { aboveTokens: 1000, inputMissPerMillion: 1, outputPerMillion: 5 },
+            { aboveTokens: 1000, inputMissPerMillion: 9, outputPerMillion: 9 },
+          ],
+        },
+      }),
+    )
+
+    initAdapters()
+
+    expect(deepseekAdapter().getPricing()!.lengthTiers).toEqual([
+      { aboveTokens: 1000, inputMissPerMillion: 1, outputPerMillion: 5 },
+    ])
+    expect(warnSpy.mock.calls.some(call => String(call[0]).includes('duplicates an earlier tier'))).toBe(
+      true,
+    )
+  })
+
+  it('无序输入 → 输出按 aboveTokens 升序（与数组顺序无关）', () => {
+    mockGetInitialSettings.mockReturnValue(
+      providerWith({
+        pricing: {
+          inputMissPerMillion: 0.5,
+          outputPerMillion: 2.5,
+          lengthTiers: [
+            { aboveTokens: 1_000_000, inputMissPerMillion: 4, outputPerMillion: 8 },
+            { aboveTokens: 272000, inputMissPerMillion: 1, outputPerMillion: 3 },
+          ],
+        },
+      }),
+    )
+
+    initAdapters()
+
+    expect(deepseekAdapter().getPricing()!.lengthTiers!.map(t => t.aboveTokens)).toEqual([
+      272000, 1_000_000,
+    ])
+  })
+
+  it('lengthTiers 非数组 → 整块丢弃并告警（基础价仍生效）', () => {
+    mockGetInitialSettings.mockReturnValue(
+      providerWith({
+        pricing: { inputMissPerMillion: 0.5, outputPerMillion: 2.5, lengthTiers: '272k' },
+      }),
+    )
+
+    initAdapters()
+
+    expect(deepseekAdapter().getPricing()).toEqual({ inputMissPerMillion: 0.5, outputPerMillion: 2.5 })
+    expect(
+      warnSpy.mock.calls.some(call => String(call[0]).includes('lengthTiers must be an array')),
+    ).toBe(true)
+  })
+
+  it('与分时档位共存（两个维度同时出现在同一 pricing 里）', () => {
+    mockGetInitialSettings.mockReturnValue(
+      providerWith({
+        pricing: {
+          inputMissPerMillion: 0.25,
+          outputPerMillion: 1,
+          timezone: 'Asia/Shanghai',
+          tiers: [{ from: '09:00', to: '12:00', multiplier: 2 }],
+          lengthTiers: [{ aboveTokens: 272000, inputMissPerMillion: 0.5, outputPerMillion: 2 }],
+        },
+      }),
+    )
+
+    initAdapters()
+
+    expect(deepseekAdapter().getPricing()).toMatchObject({
+      timezone: 'Asia/Shanghai',
+      tiers: [{ from: '09:00', to: '12:00', multiplier: 2 }],
+      lengthTiers: [{ aboveTokens: 272000, inputMissPerMillion: 0.5, outputPerMillion: 2 }],
+    })
+  })
+})
+
 // P4：价目来源开关。快照一旦存在就会遮蔽 settings 价，改配置不生效且无提示——
 // 所以来源必须可显式切换，且写错值不能静默当成默认值。
 describe('adapterConfig.pricingSource（P4）', () => {

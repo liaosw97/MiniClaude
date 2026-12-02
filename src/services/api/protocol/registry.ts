@@ -5,7 +5,7 @@ import type { ProtocolFeature } from './adapter';
 import { AdapterNotFoundError } from './errors';
 import { AnthropicAdapter } from './anthropic-adapter';
 import { OpenAICompatibleAdapter, type OpenAIAdapterConfig } from './openai-adapter';
-import type { AdapterPricing, PricingSource, PricingTier } from './types';
+import type { AdapterPricing, PricingLengthTier, PricingSource, PricingTier } from './types';
 import { isValidTimezone, parseHhMm } from './pricing-tiers';
 import { getInitialSettings } from '../../../utils/settings/settings.js';
 import { resolveProtocolWithSource } from '../../../commands/provider/resolve.js';
@@ -514,6 +514,46 @@ function narrowUsageCacheFields(v: unknown): OpenAIAdapterConfig['usageCacheFiel
  */
 const TIER_KEYS = new Set(['from', 'to', 'multiplier', 'timezone'])
 
+/** `pricing.lengthTiers[]` 合法键 */
+const LENGTH_TIER_KEYS = new Set([
+    'aboveTokens',
+    'inputMissPerMillion',
+    'inputHitPerMillion',
+    'outputPerMillion',
+    'cacheWritePerMillion',
+])
+
+/**
+ * 读一个非负数值价格字段。`required` 时的告警必须说清“丢了什么”：
+ * provider 级必填缺失会整块丢弃 pricing，长度档里缺失只丢该档。
+ */
+function readPricingRate(
+    raw: Record<string, unknown>,
+    key: string,
+    required: boolean,
+    providerName: string,
+    scope: string,
+    dropTarget: 'pricing' | 'field' = 'pricing',
+): number | undefined {
+    const value = raw[key]
+    if (value === undefined) {
+        if (required) {
+            console.warn(
+                `[initAdapters] Provider "${providerName}": ${scope}.${key} is required; ${dropTarget} ignored.`,
+            )
+        }
+        return undefined
+    }
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+        console.warn(
+            `[initAdapters] Provider "${providerName}": ${scope}.${key} must be a non-negative number; ` +
+                `${required ? `${dropTarget} ignored.` : 'field ignored.'}`,
+        )
+        return undefined
+    }
+    return value
+}
+
 function narrowPricing(
     v: unknown,
     providerName: string,
@@ -533,6 +573,7 @@ function narrowPricing(
         'cacheWritePerMillion',
         'tiers',
         'timezone',
+        'lengthTiers',
     ])
     for (const key of Object.keys(raw)) {
         if (!KNOWN.has(key)) {
@@ -542,32 +583,12 @@ function narrowPricing(
         }
     }
 
-    const readRate = (key: string, required: boolean): number | undefined => {
-        const value = raw[key]
-        if (value === undefined) {
-            if (required) {
-                console.warn(
-                    `[initAdapters] Provider "${providerName}": ${scope}.${key} is required; pricing ignored.`,
-                )
-            }
-            return undefined
-        }
-        if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-            console.warn(
-                `[initAdapters] Provider "${providerName}": ${scope}.${key} must be a non-negative number; ` +
-                    `${required ? 'pricing ignored.' : 'field ignored.'}`,
-            )
-            return undefined
-        }
-        return value
-    }
-
-    const inputMissPerMillion = readRate('inputMissPerMillion', true)
-    const outputPerMillion = readRate('outputPerMillion', true)
+    const inputMissPerMillion = readPricingRate(raw, 'inputMissPerMillion', true, providerName, scope)
+    const outputPerMillion = readPricingRate(raw, 'outputPerMillion', true, providerName, scope)
     if (inputMissPerMillion === undefined || outputPerMillion === undefined) return undefined
 
-    const inputHitPerMillion = readRate('inputHitPerMillion', false)
-    const cacheWritePerMillion = readRate('cacheWritePerMillion', false)
+    const inputHitPerMillion = readPricingRate(raw, 'inputHitPerMillion', false, providerName, scope)
+    const cacheWritePerMillion = readPricingRate(raw, 'cacheWritePerMillion', false, providerName, scope)
 
     let currency: string | undefined
     if (raw.currency !== undefined) {
@@ -600,6 +621,13 @@ function narrowPricing(
         if (tiers !== undefined && tiers.length === 0) tiers = undefined
     }
 
+    // 长度档（`len <= N` 的另一分支，与分时档位正交）。同样是坏项即告警 + 丢弃。
+    let lengthTiers: PricingLengthTier[] | undefined
+    if (raw.lengthTiers !== undefined) {
+        lengthTiers = narrowPricingLengthTiers(raw.lengthTiers, providerName, scope)
+        if (lengthTiers !== undefined && lengthTiers.length === 0) lengthTiers = undefined
+    }
+
     return {
         ...(currency ? { currency } : {}),
         inputMissPerMillion,
@@ -608,7 +636,69 @@ function narrowPricing(
         ...(cacheWritePerMillion !== undefined ? { cacheWritePerMillion } : {}),
         ...(tiers ? { tiers } : {}),
         ...(timezone ? { timezone } : {}),
+        ...(lengthTiers ? { lengthTiers } : {}),
     }
+}
+
+/**
+ * `pricing.lengthTiers` 收窄：逐项校验，坏项丢弃并告警（保留好项）。
+ * 顺序无关：输出按 `aboveTokens` 升序；重复阈值只保留第一个并告警（覆盖关系不明确，
+ * 不能静默按数组顺序取一条）。
+ */
+function narrowPricingLengthTiers(
+    v: unknown,
+    providerName: string,
+    scope: string,
+): PricingLengthTier[] | undefined {
+    if (!Array.isArray(v)) {
+        console.warn(
+            `[initAdapters] Provider "${providerName}": ${scope}.lengthTiers must be an array; ignored.`,
+        )
+        return undefined
+    }
+    const out: PricingLengthTier[] = []
+    v.forEach((entry, index) => {
+        const where = `${scope}.lengthTiers[${index}]`
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+            console.warn(`[initAdapters] Provider "${providerName}": ${where} must be an object; ignored.`)
+            return
+        }
+        const raw = entry as Record<string, unknown>
+        for (const key of Object.keys(raw)) {
+            if (!LENGTH_TIER_KEYS.has(key)) {
+                console.warn(
+                    `[initAdapters] Provider "${providerName}": ${where}.${key} is not a known length-tier field; ignored.`,
+                )
+            }
+        }
+        const above = raw.aboveTokens
+        if (typeof above !== 'number' || !Number.isInteger(above) || above < 0) {
+            console.warn(
+                `[initAdapters] Provider "${providerName}": ${where}.aboveTokens must be a non-negative integer; ignored.`,
+            )
+            return
+        }
+        const miss = readPricingRate(raw, 'inputMissPerMillion', true, providerName, where, 'field')
+        const completion = readPricingRate(raw, 'outputPerMillion', true, providerName, where, 'field')
+        if (miss === undefined || completion === undefined) return
+        const hit = readPricingRate(raw, 'inputHitPerMillion', false, providerName, where)
+        const write = readPricingRate(raw, 'cacheWritePerMillion', false, providerName, where)
+        if (out.some(tier => tier.aboveTokens === above)) {
+            console.warn(
+                `[initAdapters] Provider "${providerName}": ${where}.aboveTokens=${above} duplicates an earlier tier; ignored.`,
+            )
+            return
+        }
+        out.push({
+            aboveTokens: above,
+            inputMissPerMillion: miss,
+            ...(hit !== undefined ? { inputHitPerMillion: hit } : {}),
+            outputPerMillion: completion,
+            ...(write !== undefined ? { cacheWritePerMillion: write } : {}),
+        })
+    })
+    if (out.length === 0) return undefined
+    return out.sort((a, b) => a.aboveTokens - b.aboveTokens)
 }
 
 /**

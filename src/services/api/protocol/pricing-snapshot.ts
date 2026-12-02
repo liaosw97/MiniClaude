@@ -11,7 +11,7 @@
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { AdapterPricing, PricingTier } from './types.js'
+import type { AdapterPricing, PricingLengthTier, PricingTier } from './types.js'
 import { isValidTimezone, parseHhMm } from './pricing-tiers.js'
 
 export type SnapshotPrice = {
@@ -29,6 +29,11 @@ export type SnapshotModel = {
   timezone?: string
   base: SnapshotPrice
   tiers?: PricingTier[]
+  /**
+   * 长度档（`len <= N` 的另一分支）：prompt 超过 `aboveTokens` 时改用该档四档单价。
+   * 与 `tiers`（分时）正交，可同时存在。
+   */
+  lengthTiers?: PricingLengthTier[]
   /** 标定来源，便于排查「价格从哪来」 */
   calibration?: {
     billingMode?: string
@@ -100,6 +105,33 @@ function narrowTiers(raw: unknown): PricingTier[] | undefined {
   return out.length > 0 ? out : undefined
 }
 
+/** 长度档校验：`aboveTokens` 为非负整数、miss/output 必填；坏项丢弃，好项按阈值升序。 */
+function narrowLengthTiers(raw: unknown): PricingLengthTier[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out: PricingLengthTier[] = []
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue
+    const e = entry as Record<string, unknown>
+    const above = positiveFinite(e.aboveTokens)
+    if (above === undefined || !Number.isInteger(above)) continue
+    const miss = positiveFinite(e.inputMissPerMillion)
+    const output = positiveFinite(e.outputPerMillion)
+    if (miss === undefined || output === undefined) continue
+    if (out.some(tier => tier.aboveTokens === above)) continue
+    const hit = positiveFinite(e.inputHitPerMillion)
+    const write = positiveFinite(e.cacheWritePerMillion)
+    out.push({
+      aboveTokens: above,
+      inputMissPerMillion: miss,
+      ...(hit !== undefined ? { inputHitPerMillion: hit } : {}),
+      outputPerMillion: output,
+      ...(write !== undefined ? { cacheWritePerMillion: write } : {}),
+    })
+  }
+  if (out.length === 0) return undefined
+  return out.sort((a, b) => a.aboveTokens - b.aboveTokens)
+}
+
 /** 逐字段校验：坏模型/坏档位直接丢弃，不让它变成「悄悄算错的价」。 */
 export function parseSnapshot(raw: unknown): PricingSnapshot | undefined {
   if (!raw || typeof raw !== 'object') return undefined
@@ -121,6 +153,7 @@ export function parseSnapshot(raw: unknown): PricingSnapshot | undefined {
     if (!source) continue
     const timezone = typeof m.timezone === 'string' && isValidTimezone(m.timezone) ? m.timezone : undefined
     const tiers = narrowTiers(m.tiers)
+    const lengthTiers = narrowLengthTiers(m.lengthTiers)
     const calibration =
       m.calibration && typeof m.calibration === 'object'
         ? (m.calibration as SnapshotModel['calibration'])
@@ -131,6 +164,7 @@ export function parseSnapshot(raw: unknown): PricingSnapshot | undefined {
       ...(timezone ? { timezone } : {}),
       base,
       ...(tiers ? { tiers } : {}),
+      ...(lengthTiers ? { lengthTiers } : {}),
       ...(calibration ? { calibration } : {}),
     }
   }
@@ -190,5 +224,6 @@ export function snapshotAdapterPricing(
     ...entry.base,
     ...(entry.timezone ? { timezone: entry.timezone } : {}),
     ...(entry.tiers ? { tiers: entry.tiers } : {}),
+    ...(entry.lengthTiers ? { lengthTiers: entry.lengthTiers } : {}),
   }
 }

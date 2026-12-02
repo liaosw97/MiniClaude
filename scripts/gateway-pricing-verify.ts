@@ -23,7 +23,7 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { AdapterPricing } from '../src/services/api/protocol/types'
-import { resolvePricingMultiplier } from '../src/services/api/protocol/pricing-tiers'
+import { resolvePricingMultiplier, resolvePricingRates, type ResolvedPricingRates } from '../src/services/api/protocol/pricing-tiers'
 import {
   loadSnapshot,
   snapshotAdapterPricing,
@@ -103,6 +103,7 @@ function toAdapterPricing(entry: SnapshotModel): AdapterPricing {
     ...entry.base,
     ...(entry.timezone ? { timezone: entry.timezone } : {}),
     ...(entry.tiers ? { tiers: entry.tiers } : {}),
+    ...(entry.lengthTiers ? { lengthTiers: entry.lengthTiers } : {}),
   }
 }
 
@@ -118,14 +119,14 @@ function usdPerMillionFromBillPrice(price: number, billMultiplier: number, quota
 
 function driftFor(
   bill: DecodedBill,
-  pricing: AdapterPricing,
+  rates: ResolvedPricingRates,
   multiplier: number,
   quotaPerUsd: number,
 ): ComponentDrift[] {
   const expected = {
-    miss: (pricing.inputMissPerMillion ?? 0) * multiplier,
-    hit: (pricing.inputHitPerMillion ?? pricing.inputMissPerMillion ?? 0) * multiplier,
-    out: pricing.outputPerMillion * multiplier,
+    miss: rates.inputMissPerMillion * multiplier,
+    hit: rates.inputHitPerMillion * multiplier,
+    out: rates.outputPerMillion * multiplier,
   }
   return [
     {
@@ -217,10 +218,12 @@ export function verifyBills(
 
     const pricing = toAdapterPricing(entry)
     const multiplier = resolvePricingMultiplier(pricing, at)
+    // 长度档用账单自己的 prompt 总长判（与客户端 `promptTokensOf` 同口径：miss + hit）
+    const rates = resolvePricingRates(pricing, bill.promptTokens)
     const usd =
-      bill.missTokens * (pricing.inputMissPerMillion ?? 0) +
-      bill.cacheTokens * (pricing.inputHitPerMillion ?? pricing.inputMissPerMillion ?? 0) +
-      bill.completionTokens * pricing.outputPerMillion
+      bill.missTokens * rates.inputMissPerMillion +
+      bill.cacheTokens * rates.inputHitPerMillion +
+      bill.completionTokens * rates.outputPerMillion
     const predictedQuota = (usd * multiplier * quotaPerUsd) / 1_000_000
     const deviation = predictedQuota - bill.quota
     const deviationPct = bill.quota > 0 ? (deviation / bill.quota) * 100 : 0
@@ -236,7 +239,7 @@ export function verifyBills(
       predictedQuota,
       deviationPct,
       status,
-      drift: driftFor(bill, pricing, multiplier, quotaPerUsd),
+      drift: driftFor(bill, rates, multiplier, quotaPerUsd),
       ...(status === 'mismatch'
         ? { note: `超容差（±${tolerance.toFixed(1)} quota）` }
         : {}),

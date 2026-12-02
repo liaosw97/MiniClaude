@@ -10,9 +10,14 @@
 //       ? tier("peak",  p * 2.0 + c * 8.0 + cr * 0.04)
 //       : tier("offpeak", p * 1.0 + c * 4.0 + cr * 0.02)
 //
-//   按长度（gpt-6.1-sol，当前 schema 不支持，显式报 unsupported 而不是猜）：
+//   按长度（gpt-6.1-sol，`dimension: 'len'`）：
 //     len <= 272000 ? tier("0_272k", p * 2 + c * 10 + cr * 0.1 + cc * 2.5)
 //                   : tier("272k_plus", p * 4 + c * 15 + cr * 0.2 + cc * 5)
+//
+//   两个维度的方向约定**不同**，因为它们的常规价在不同分支：
+//   - 分时：`base` = 条件不成立分支（窗口外 = 常规价），`peak` = 条件成立分支；
+//   - 按长度：`base` = **条件成立分支**（`len <= N` = 常规价），`above` = 超长分支。
+//   这样「只写基础价」的旧配置零改动、也不会因为缺档位而突然改价。
 //
 // 表达式里的系数是「原始成本单位」，不是美元/百万 token —— 换算要另乘账号侧的
 // 实测倍率（`quota / raw_cost`）与 quota↔美元汇率，见 `scripts/gateway-pricing.ts`。
@@ -36,19 +41,27 @@ export type BillingHourWindow = {
 export type ParsedBillingExpr =
   | {
       supported: true
-      /** 分档维度：hour（分时）或 none（单一价） */
-      dimension: 'hour' | 'none'
-      /** 条件里出现的时区（如 Asia/Shanghai） */
+      /** 分档维度：hour（分时）/ len（按 prompt 长度）/ none（单一价） */
+      dimension: 'hour' | 'len' | 'none'
+      /** 条件里出现的时区（如 Asia/Shanghai）；仅 dimension='hour' */
       timezone?: string
-      /** 基础价（条件不成立时的那个分支） */
+      /** 基础价：分时为「条件不成立分支」，按长度为「条件成立分支（len <= N）」 */
       base: BillingCoefs
       baseName?: string
-      /** 命中条件时的分支 */
+      /** dimension='hour'：条件成立分支 */
       peak?: BillingCoefs
       peakName?: string
-      /** 分时窗口（24 小时制 'HH:MM'） */
+      /**
+       * dimension='len'：`len <= aboveTokens ? base : above` 的超长分支。
+       * 四档系数**各自独立**（不是统一倍数），所以这里存系数而不是 multiplier。
+       */
+      above?: BillingCoefs
+      aboveName?: string
+      /** dimension='len'：`promptTokens > aboveTokens` 时改用 `above`（严格大于，与 `len <= N` 对偶） */
+      aboveTokens?: number
+      /** 分时窗口（24 小时制 'HH:MM'）；非 hour 维度为空数组 */
       windows: BillingHourWindow[]
-      /** 命中分支相对基础价的倍数（p/c/cr/cc 必须同倍，否则 unsupported） */
+      /** 命中分支相对基础价的倍数（p/c/cr/cc 必须同倍，否则 unsupported）；仅 dimension='hour' */
       multiplier?: number
     }
   | {
@@ -140,9 +153,6 @@ export function parseBillingExpr(expr: string | null | undefined): ParsedBilling
   }
   const questionMark = expr.indexOf('?')
   const condition = questionMark >= 0 ? expr.slice(0, questionMark).trim() : ''
-  if (/\blen\b/.test(condition)) {
-    return { supported: false, reason: 'tier depends on prompt length (len), which the client schema cannot express' }
-  }
 
   // 收集所有 tier(...) 调用
   const calls: Array<{ name?: string; coefs: BillingCoefs }> = []
@@ -173,16 +183,51 @@ export function parseBillingExpr(expr: string | null | undefined): ParsedBilling
   }
 
   const { timezone, windows } = parseHourWindows(condition)
-  if (windows.length === 0) {
-    return { supported: false, reason: 'two-branch expression without a recognised hour() window' }
-  }
 
-  // ternary 顺序：`cond ? tier(...) : tier(...)` → 第二个分支是 else（基础价）
-  const [peakBranch, baseBranch] = calls as [
+  // ternary 顺序：`cond ? tier(...) : tier(...)` → 第一个是条件成立分支，第二个是 else
+  const [condBranch, elseBranch] = calls as [
     { name?: string; coefs: BillingCoefs },
     { name?: string; coefs: BillingCoefs },
   ]
-  const multiplier = ratioOf(peakBranch.coefs, baseBranch.coefs)
+
+  // 按 prompt 长度分档（`len`）。只接受 `len <= N` / `len < N` 且条件里没有其它操作数：
+  // 反过来写（`len > N`）会让「常规价」落在偏贵的一侧，属另一套语义，宁可拒绝也不猜。
+  if (/\blen\b/.test(condition)) {
+    const match = /len\s*(<=|<)\s*(\d+)/.exec(condition)
+    if (!match) {
+      return {
+        supported: false,
+        reason: 'len condition must be `len <= N` or `len < N` (only the “常规价在前” direction is expressible)',
+      }
+    }
+    const rest = condition.replace(match[0], '').replace(/[()\s]/g, '')
+    if (rest !== '') {
+      return { supported: false, reason: `len condition mixes other operands: ${condition}` }
+    }
+    const threshold = Number(match[2])
+    // `len <= N` → 常规档覆盖 0..N，超长档 aboveTokens = N
+    // `len <  N` → 常规档覆盖 0..N-1，超长档 aboveTokens = N-1
+    const aboveTokens = match[1] === '<' ? threshold - 1 : threshold
+    if (!Number.isFinite(aboveTokens) || aboveTokens < 0) {
+      return { supported: false, reason: `len threshold out of range: ${match[0]}` }
+    }
+    return {
+      supported: true,
+      dimension: 'len',
+      base: condBranch.coefs,
+      ...(condBranch.name ? { baseName: condBranch.name } : {}),
+      above: elseBranch.coefs,
+      ...(elseBranch.name ? { aboveName: elseBranch.name } : {}),
+      aboveTokens,
+      windows: [],
+    }
+  }
+
+  if (windows.length === 0) {
+    return { supported: false, reason: 'two-branch expression without a recognised hour() or len() condition' }
+  }
+
+  const multiplier = ratioOf(condBranch.coefs, elseBranch.coefs)
   if (multiplier === undefined) {
     return { supported: false, reason: 'tier branches are not a uniform multiple of each other' }
   }
@@ -190,10 +235,10 @@ export function parseBillingExpr(expr: string | null | undefined): ParsedBilling
     supported: true,
     dimension: 'hour',
     ...(timezone ? { timezone } : {}),
-    base: baseBranch.coefs,
-    ...(baseBranch.name ? { baseName: baseBranch.name } : {}),
-    peak: peakBranch.coefs,
-    ...(peakBranch.name ? { peakName: peakBranch.name } : {}),
+    base: elseBranch.coefs,
+    ...(elseBranch.name ? { baseName: elseBranch.name } : {}),
+    peak: condBranch.coefs,
+    ...(condBranch.name ? { peakName: condBranch.name } : {}),
     windows,
     multiplier,
   }

@@ -113,6 +113,49 @@ describe('parseSnapshot', () => {
     expect(snapshot?.models.model?.tiers).toBeUndefined()
     expect(snapshot?.models.model?.base.outputPerMillion).toBe(2)
   })
+
+  it('长度档：合法项保留并按阈值升序，坏项逐条丢弃', () => {
+    const snapshot = parseSnapshot({
+      ...VALID,
+      models: {
+        model: {
+          source: 'expr',
+          base: { inputMissPerMillion: 0.5, inputHitPerMillion: 0.025, outputPerMillion: 2.5 },
+          lengthTiers: [
+            { aboveTokens: 1_000_000, inputMissPerMillion: 2, outputPerMillion: 5 },
+            {
+              aboveTokens: 272000,
+              inputMissPerMillion: 1,
+              inputHitPerMillion: 0.05,
+              outputPerMillion: 3.75,
+              cacheWritePerMillion: 1.25,
+            },
+            { aboveTokens: 1.5, inputMissPerMillion: 1, outputPerMillion: 3 }, // 非整数
+            { aboveTokens: 100, outputPerMillion: 3 }, // 缺 miss
+            { aboveTokens: 100, inputMissPerMillion: 1, outputPerMillion: -1 }, // 负价
+            { aboveTokens: 1_000_000, inputMissPerMillion: 9, outputPerMillion: 9 }, // 阈值重复
+            'nope',
+          ],
+        },
+      },
+    })
+    expect(snapshot?.models.model?.lengthTiers).toEqual([
+      {
+        aboveTokens: 272000,
+        inputMissPerMillion: 1,
+        inputHitPerMillion: 0.05,
+        outputPerMillion: 3.75,
+        cacheWritePerMillion: 1.25,
+      },
+      { aboveTokens: 1_000_000, inputMissPerMillion: 2, outputPerMillion: 5 },
+    ])
+    expect(snapshot?.models.model?.base.inputMissPerMillion).toBe(0.5)
+  })
+
+  it('没有 lengthTiers 的旧快照照常读（向后兼容）', () => {
+    const snapshot = parseSnapshot(VALID)
+    expect(snapshot?.models['deepseek-v4.1-flash']?.lengthTiers).toBeUndefined()
+  })
 })
 
 describe('snapshotAdapterPricing', () => {
@@ -145,6 +188,23 @@ describe('snapshotAdapterPricing', () => {
 
   it('快照里没有的模型 → undefined（调用方回落 settings）', () => {
     expect(snapshotAdapterPricing('keketoken', 'gpt-6.1-sol', { snapshot })).toBeUndefined()
+  })
+
+  it('长度档透传给 AdapterPricing（与分时档位共存）', () => {
+    const withLength = parseSnapshot({
+      ...VALID,
+      models: {
+        'gpt-6.1-sol': {
+          source: 'expr',
+          currency: 'USD',
+          base: { inputMissPerMillion: 0.5, inputHitPerMillion: 0.025, outputPerMillion: 2.5 },
+          lengthTiers: [{ aboveTokens: 272000, inputMissPerMillion: 1, outputPerMillion: 3.75 }],
+        },
+      },
+    })
+    expect(
+      snapshotAdapterPricing('keketoken', 'gpt-6.1-sol', { snapshot: withLength })?.lengthTiers,
+    ).toEqual([{ aboveTokens: 272000, inputMissPerMillion: 1, outputPerMillion: 3.75 }])
   })
 
   it('没有快照 → undefined（不抛，不猜）', () => {

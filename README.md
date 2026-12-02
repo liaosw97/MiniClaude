@@ -231,6 +231,7 @@ bun run pricing:verify   # 用最近 100 条真实账单回放核对（只读、
 - 有快照时，`adapterConfig.pricing` 只是**兜底**；只有两边价**真的不同**（>0.1%，即超出账单标定噪声）时才提示一次。要强制用静态价：`"pricingSource": "config"`。
 - 快照超过 7 天未刷新会提示（**不失效**：宁可显示旧价，也不静默变成 0）。
 - 两处都没有价 → 成本显示 0 **并提示**，不会只留一个 0 让你猜。
+- 网关按 **prompt 长度**分档时（`billing_expr` 的 `len` 分支，如 `gpt-6.1-sol` 的 272k 两段），用 `pricing.lengthTiers` 表达超长档：`base` 是 `len <= aboveTokens` 的常规价，`promptTokens > aboveTokens` 时改用该档的四档单价。不配档位（或长度未知）= 全部按 base 计，与旧行为一致。
 - Anthropic 协议 Provider 走内置价目表，不需要配 `pricing`。
 
 ---

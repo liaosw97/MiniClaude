@@ -30,7 +30,7 @@
 
   "// ━━━━━━━━━━━ 多 Provider 热切换 ━━━━━━━━━━━": "",
   "// providers env 说明": "切换时先清理上次注入的 key 再补缺注入新的 → provider 级 env 真正生效。注意：这些 key 不要出现在顶层 env。",
-  "// 成本估算（仅 OpenAI 兼容 provider 需要）": "价格优先来自网关接口快照：先跑 bun run pricing:sync（再用 bun run pricing:verify 回放核对）。settings 里的 adapterConfig.pricing 只是没有快照时的兜底，只有两边价真的不同（>0.1%）时才提示；要强制用静态价就设 adapterConfig.pricingSource = config。两处都没有价时成本显示 0 并提示。Anthropic 协议 provider 走内置价目表，不需要配。",
+  "// 成本估算（仅 OpenAI 兼容 provider 需要）": "价格优先来自网关接口快照：先跑 bun run pricing:sync（再用 bun run pricing:verify 回放核对）。settings 里的 adapterConfig.pricing 只是没有快照时的兜底，只有两边价真的不同（>0.1%）时才提示；要强制用静态价就设 adapterConfig.pricingSource = config。两处都没有价时成本显示 0 并提示。网关按 prompt 长度分档（billing_expr 的 len 分支，如 gpt-6.1-sol 的 272k 两段）时，用 pricing.lengthTiers（[{ aboveTokens, inputMissPerMillion, inputHitPerMillion?, outputPerMillion, cacheWritePerMillion? }]）表达超长档；base 是 len <= aboveTokens 的常规价，不配则全部按 base 计。Anthropic 协议 provider 走内置价目表，不需要配。",
   "providers": {
     "deepseek": {
       "env": {

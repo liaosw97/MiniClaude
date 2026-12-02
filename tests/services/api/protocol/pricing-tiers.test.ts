@@ -10,6 +10,8 @@ import {
   minutesOfDay,
   parseHhMm,
   resolvePricingMultiplier,
+  resolvePricingRates,
+  selectLengthTier,
 } from 'src/services/api/protocol/pricing-tiers'
 import type { AdapterPricing } from 'src/services/api/protocol/types'
 
@@ -130,5 +132,102 @@ describe('resolvePricingMultiplier（真实网关配置）', () => {
       ],
     }
     expect(resolvePricingMultiplier(pricing, atUtc('2026-11-23T10:30:00Z'))).toBe(2)
+  })
+})
+
+/** 与 `gpt-6.1-sol` 的真实配置价同形（`len <= 272000` 为常规价） */
+const GPT_PRICING: AdapterPricing = {
+  currency: 'USD',
+  inputMissPerMillion: 0.5,
+  inputHitPerMillion: 0.025,
+  outputPerMillion: 2.5,
+  cacheWritePerMillion: 0.625,
+  lengthTiers: [
+    {
+      aboveTokens: 272000,
+      inputMissPerMillion: 1,
+      inputHitPerMillion: 0.05,
+      outputPerMillion: 3.75,
+      cacheWritePerMillion: 1.25,
+    },
+  ],
+}
+
+describe('selectLengthTier（len 分档）', () => {
+  it('没有长度档 → undefined（行为与加档位前一致）', () => {
+    expect(selectLengthTier({}, 500_000)).toBeUndefined()
+  })
+
+  it('边界：272000 落 base（`len <= N` 成立），272001 才落档位', () => {
+    expect(selectLengthTier(GPT_PRICING, 272000)).toBeUndefined()
+    expect(selectLengthTier(GPT_PRICING, 272001)?.aboveTokens).toBe(272000)
+  })
+
+  it('长度未知（undefined / 0 / NaN）→ base：宁可少一档，不拿假长度选贵档', () => {
+    expect(selectLengthTier(GPT_PRICING, undefined)).toBeUndefined()
+    expect(selectLengthTier(GPT_PRICING, 0)).toBeUndefined()
+    expect(selectLengthTier(GPT_PRICING, Number.NaN)).toBeUndefined()
+  })
+
+  it('多档时取"跨越的最后一个阈值"，与数组顺序无关', () => {
+    const pricing: AdapterPricing = {
+      inputMissPerMillion: 1,
+      outputPerMillion: 1,
+      lengthTiers: [
+        { aboveTokens: 1_000_000, inputMissPerMillion: 4, outputPerMillion: 8 },
+        { aboveTokens: 272_000, inputMissPerMillion: 2, outputPerMillion: 4 },
+      ],
+    }
+    expect(selectLengthTier(pricing, 300_000)?.inputMissPerMillion).toBe(2)
+    expect(selectLengthTier(pricing, 1_000_001)?.inputMissPerMillion).toBe(4)
+  })
+})
+
+describe('resolvePricingRates（长度档 × 分时倍率是两个正交维度）', () => {
+  it('≤ 272k 用 base，四档缺省值补全（hit 缺省 = miss、write 缺省 = 0）', () => {
+    expect(resolvePricingRates({ inputMissPerMillion: 0.5, outputPerMillion: 2 }, 1000)).toEqual({
+      inputMissPerMillion: 0.5,
+      inputHitPerMillion: 0.5,
+      outputPerMillion: 2,
+      cacheWritePerMillion: 0,
+    })
+  })
+
+  it('> 272k 用长度档四档价（不是统一倍数：输出只 ×1.5）', () => {
+    const rates = resolvePricingRates(GPT_PRICING, 272_001)
+    expect(rates).toMatchObject({ aboveTokens: 272000 })
+    expect(rates.inputMissPerMillion).toBeCloseTo(1, 9)
+    expect(rates.outputPerMillion).toBeCloseTo(3.75, 9)
+    expect(rates.inputHitPerMillion).toBeCloseTo(0.05, 9)
+    expect(rates.cacheWritePerMillion).toBeCloseTo(1.25, 9)
+  })
+
+  it('长度档缺 hit/write → 按**本档**口径补全（hit = 本档 miss、write = 0），不回落 base', () => {
+    // P-A 回归：这里曾回落到 base 的 hit（0.025），于是 miss 用了档位价、hit 用了 base 价，
+    // 与 types.ts#PricingLengthTier 的声明和 modelCost.ts#lengthTierKey 的等价判定都不一致。
+    const rates = resolvePricingRates(
+      {
+        ...GPT_PRICING,
+        lengthTiers: [{ aboveTokens: 272000, inputMissPerMillion: 1, outputPerMillion: 5 }],
+      },
+      272_001,
+    )
+    expect(rates.inputMissPerMillion).toBe(1)
+    expect(rates.inputHitPerMillion).toBe(1)
+    expect(rates.outputPerMillion).toBe(5)
+    expect(rates.cacheWritePerMillion).toBe(0)
+  })
+
+  it('长度档与分时倍率互不影响：倍率由 resolvePricingMultiplier 单独给', () => {
+    const pricing: AdapterPricing = {
+      ...GPT_PRICING,
+      timezone: 'Asia/Shanghai',
+      tiers: [{ from: '09:00', to: '12:00', multiplier: 2 }],
+    }
+    // 北京 10:30 = peak
+    expect(resolvePricingMultiplier(pricing, atUtc('2026-11-23T02:30:00Z'))).toBe(2)
+    // 长度档的选取不受时刻影响，时刻倍率也不受长度影响
+    expect(resolvePricingRates(pricing, 100_000).aboveTokens).toBeUndefined()
+    expect(resolvePricingRates(pricing, 500_000).aboveTokens).toBe(272000)
   })
 })

@@ -1,13 +1,15 @@
 # OpenAI 兼容路线的前缀缓存优化 + 原生缺陷修补方案
 
-> 日期：2026-11-01（最近修订：2026-11-28）
-> 当前阶段：P0 请求摘要、会话级前缀比较、usage 观测、离线分析器已实现并有回归用例；媒体超限 strip-retry 与 PTL 恢复已补 queryLoop 端到端用例（§6.1/§6.4）；**账单核对（A1/E3）已闭环**（2026-11-23）；**非流式实测（A2）已闭环**（2026-11-28）。剩缓存命中规则本身（网关侧缓存/路由日志）未验证。P1/P2/P3 须另行评审
+> 日期：2026-11-01（最近修订：2026-11-29）
+> 当前阶段：P0 请求摘要、会话级前缀比较、usage 观测、离线分析器已实现并有回归用例；媒体超限 strip-retry 与 PTL 恢复已补 queryLoop 端到端用例（§6.1/§6.4）；**账单核对（A1/E3）已闭环**（2026-11-23）；**非流式实测（A2）已闭环**（2026-11-28）；**P-A `len` 长度分档已落地并通过全量验证**（2026-11-29）。剩缓存命中规则本身（网关侧缓存/路由日志）未验证。P-B/P-C 须另行评审
 > 范围：OpenAI-compatible adapter 观测、离线日志分析、缓存实验记录及相关测试
 
 **修订记录**
 
 | 日期 | 变更 |
 |---|---|
+| 2026-11-29 | **P-A `len` 长度分档验完**（**代码 + 验证均完成**）：`bun run typecheck` 0 错误，`bun run vitest run` 2357 passed / 3 skipped。验证过程抓到一个真实缺陷并修掉：`resolvePricingRates` 在长度档生效时把缺省的 hit/write **回落到 base**，导致「miss 用档位价、hit 用 base 价」，与 `types.ts#PricingLengthTier` 的声明和 `modelCost.ts#lengthTierKey` 的等价判定互相打架；现改为缺省值一律跟**生效的那一档**走（hit = 本档 miss、write = 0），并补 `pricing-tiers.test.ts` 单元回归。详见「验证结果」小节 |
+| 2026-11-29 | **P-A `len` 长度分档落地**（**代码完成、验证待跑**）：`AdapterPricing.lengthTiers`（`aboveTokens` + 四档单价），`parseBillingExpr` 识别 `len <= N ? A : B`（只认常规价在前的方向），`parseSnapshot`/`narrowPricing` 校验，`getModelCosts` 用 `promptTokensOf` 的 prompt 总量选档；分时与长度两维正交。`pricing:verify` 改用账单自己的 `prompt_tokens` 选档，所以档位判错直接变 `mismatch`。回归：`billing-expr` / `pricing-tiers` / `registry-pricing` / `pricing-snapshot` / `modelCost.pricing` / `gateway-pricing`（边界 272000 与 272001 + 去掉档位即 mismatch）。§7.1 新增「长度档」小节 |
 | 2026-11-28 | **待办章节重整**：新增「后续待办与优先级」作为唯一待办清单（状态速览 / 需要拍板 D1-D2 / 建议顺序 P-A `len` 分档 · P-B 压缩 A/B · P-C stub 落点清理 / 可选 / 明确不做）。同时把 §11 的「不做」行修正为只列 pruner（reactive compact 已删、provider 错误分类已实现）|
 | 2026-11-28 | **非流式路径实测闭环（A2）**：新增 `bun run probe:nonstreaming`，走真实 adapter + trace 发一条极短非流式请求，E0 `requestHash` 与 E1 `wireHash` **64 位全等**；同时测到非流式 usage 只有 `prompt_tokens_details.cached_tokens`（无 `prompt_cache_miss/write_tokens`）→ 流式/非流式字段形状不同（§4.9.3）。样本 `tests/fixtures/nonstreaming/`，离线回归 `tests/scripts/probe-nonstreaming.test.ts`（8 例）|
 | 2026-11-28 | **`reactiveCompact` 整条删除**：`REACTIVE_COMPACT` 从不在 `fullExperimentalFeatures` 里，`query.ts`/`compact.ts` 的 `reactiveCompact?.x` 是恒 false 的假门控。删除后 PTL 只剩“无门控扣留 + 一次 `tryCompactForOverflow`”，状态机 reason 改名 `overflow_compact_retry`（§6.1）。同时新增 queryLoop 端到端用例（PTL 与媒体恢复逐分支，`tests/query/queryLoop.recovery.test.ts`），填掉 §6.4 的遗留缺口 |
@@ -439,7 +441,7 @@ trace 文件在 turn 38/39 附近存在 request/response 配对缺口，并有 2
     - `gpt-6.1-sol[1m]`（`tiered_expr`，unit 0.49996，`len ≤ 272000` 档）：miss **$0.50/M**、hit **$0.025/M**、out **$2.50/M**、cache write **$0.625/M**
     - `claude-sonnet-5-5[1m]`（`ratio`，unit 1.0；该模型**不在 `/api/pricing`**，只在 `ratio_config`）：miss **$0.70/M**、hit **$0.035/M**、out **$3.50/M**、cache write **$0.875/M**（`create_cache_ratio` 为空，按网关自己在 tiered 路径上的 `cc = 1.25 × p` 惯例补）
     - 两个 provider 还补了不带 `[1m]` 的别名键，防止成本计算那侧去后缀后查不到；离线验证（本机装配适配器，不联网）确认 `openai` 侧 `getPricing` 能读到，`claude` 侧读不到（见下条）
-    - 已知限制：`len > 272000` 档是 `p*4 + c*15 + cr*0.2 + cc*5`（价翻倍），`AdapterPricing` 只有时间分档 → 超长请求会**低估一倍**；token 自己的分组读不到（`/api/token`、`/api/user/self`、`/api/log/self` 用 API 令牌一律 `401 未登录`），只能由用户提供
+    - ~~已知限制：`len > 272000` 档是 `p*4 + c*15 + cr*0.2 + cc*5`（价翻倍），`AdapterPricing` 只有时间分档 → 超长请求会**低估一倍**~~ **已修（2026-11-29，P-A）**：`AdapterPricing` 新增 `lengthTiers`，按 `promptTokens > aboveTokens` 选档；上面那组配置补一条档位即可（见 §7.1「长度档」），表达式解析已能识别 `len <= N ? A : B`。仍缺的是 token 自己的分组：读不到（`/api/token`、`/api/user/self`、`/api/log/self` 用 API 令牌一律 `401 未登录`），只能由用户提供
     - `providers.claude` 仍是 `type: "anthropic"` → 走共享 `AnthropicAdapter`（无 `getPricing`），这段价目**当前惰性**；要生效需改 `type` 为 `openai-compatible`，或手写 `pricing-cache/claude.json` 快照（**决定：就这样放着**，2026-11-28 用户决定；等换中转站或改 type 时再处理）
 
 **结论与边界**：现有多轮数据支持“目标网关曾报告与请求前缀变化相关的缓存 usage 模式”，但末段修改结果并非跨轮稳定；不能据此确定网关内部缓存 key、路由、TTL 或因果规则。`credit` 与 hit/miss 的相关性不等于金额定义或账单对账；费率复算也不等于真实成本确认。要确认计费收益，必须逐请求核对网关费用明细；要解释单轮差异，需对应 Request ID 的网关路由/缓存日志。当前不再重复发送长请求；没有账单或服务端日志时，不继续推测。P1/P2/P3 仍保持未启动。
@@ -681,6 +683,35 @@ OpenAI 路径 adapter 原先不参与成本计算（`getModelCosts` 对非 Anthr
   ```
 
   写错即告警并丢弃（非法 `HH:MM`、`from === to` 空窗口、`multiplier <= 0`、非法时区）——绝不静默按错价算。
+
+- **长度档（`lengthTiers`，2026-11-29 新增，P-A）**：网关 `billing_expr` 的另一个正交维度 —— `len <= 272000 ? 常规价 : 超长价`（`gpt-6.1-sol`）。**方向与分时档位相反**：`base` 是**条件成立**的分支（`len <= N`，常规价），`lengthTiers[].aboveTokens = N`，只在 `promptTokens > N` 时覆盖 base。这样只写基础价的旧配置行为逐位不变，也不会因为缺档位突然改价。
+
+  ```json
+  "pricing": {
+    "currency": "USD",
+    "inputMissPerMillion": 0.5,
+    "inputHitPerMillion": 0.025,
+    "outputPerMillion": 2.5,
+    "cacheWritePerMillion": 0.625,
+    "lengthTiers": [
+      { "aboveTokens": 272000, "inputMissPerMillion": 1, "inputHitPerMillion": 0.05, "outputPerMillion": 3.75, "cacheWritePerMillion": 1.25 }
+    ]
+  }
+  ```
+
+  （这就是 `gpt-6.1-sol` 在 `settings` 里那组价的完整写法；`unit` 标定出的 0.49996 与 0.5 的差就在 `pricing` 的 1e-3 遮蔽容差内，不影响这里的定价。）
+
+  | 设计点 | 取舍 |
+  |---|---|
+  | 档位存**四档单价**而不是 `multiplier` | `len` 两段的分支系数**不是统一倍数**（`gpt`：miss×2、hit×2、out×1.5、write×2），用倍率表达会把输出价算错 |
+  | 档位缺省字段 | 跟**生效的那一档**走：缺 `inputHitPerMillion` → 按**本档** `inputMissPerMillion` 计，缺 `cacheWritePerMillion` → 0。**不回落 base**（否则 miss 用档位价、hit 用 base 价，与 `isSamePricing` 的等价判定打架；2026-11-29 修正）|
+  | 边界 | 严格大于：272000 落 base、272001 才落档位。`len < N` 归一化为 `aboveTokens = N-1` |
+  | prompt 长度 | = `usageBuckets.ts#promptTokensOf`（miss + hit + 去重后的 creation），与计价同口径，历史镜像记录不会双算 |
+  | 与分时档位 | 正交：先按长度选出四档单价，再乘分时倍率（`pricing-tiers.ts#resolvePricingRates` / `#resolvePricingMultiplier`）|
+  | 长度未知 | 回落 base（不拿假长度选贵档）|
+  | 多档 / 写错 | 多档取「跨越的最后一个阈值」，与数组顺序无关；`aboveTokens` 非整数/负数、缺必填价、阈值重复 → 逐项丢弃并告警 |
+  | 解析 | 只认 `len <= N` / `len < N` 两种方向；`len > N`（常规价落在偏贵一侧）、三档以上、`len` 与 `hour()` 混写 → `unsupported`，不猜 |
+  | 回放 | `pricing:verify` 用**账单自己的** `prompt_tokens` 选档，所以档位判错会直接变成 `mismatch` |
 - **价目来源（2026-11-23 新增，接口取价）**：优先级是**网关价格快照 → `settings.pricing` → 无价（成本 0）**。快照由 `bun run pricing:sync` 生成，模拟见 `docs/2026-11-23-gateway-pricing-design.md`：
 
   ```
@@ -693,7 +724,7 @@ OpenAI 路径 adapter 原先不参与成本计算（`getModelCosts` 对非 Anthr
   | `group_ratio` | `ratio_config.group_ratio`，组名取自账单 `use_group`（本令牌 `deepseek` = 0.25）|
   | `unit` | **从账单学**：`(quota / raw_cost) ÷ group_ratio`，按 `billing_mode` 取中位；实测 `tiered_expr` = 0.5、经典倍率 = 1.0 |
 
-  `unit` 是转售方在 `tiered_expr` 路径上叠加的折扣计价（官方 API 没有，接口也不给），所以不写死；快照里记录 `unit` 与样本数，偏离时由 `pricing:verify` 发现而不是静默改价。运行时**不做网络调用**（`getModelCosts` 是同步热路径）。快照按 **settings 里的 provider 名**查（`resolveActiveProviderName()`）——不能拿 `adapter.providerName`，那是常量 `'OpenAI Compatible'`，会与文件名永远不匹配。已知缺口：`gpt-6.1-sol` 分组映射不到 + `len` 分档未实现，两者均不进快照；`unit` 缺样本时按 mode 取实测默认（`ratio` 1.0），**不跨 mode 借**（会稳定差 2 倍）。
+  `unit` 是转售方在 `tiered_expr` 路径上叠加的折扣计价（官方 API 没有，接口也不给），所以不写死；快照里记录 `unit` 与样本数，偏离时由 `pricing:verify` 发现而不是静默改价。运行时**不做网络调用**（`getModelCosts` 是同步热路径）。快照按 **settings 里的 provider 名**查（`resolveActiveProviderName()`）——不能拿 `adapter.providerName`，那是常量 `'OpenAI Compatible'`，会与文件名永远不匹配。已知缺口：`gpt-6.1-sol` 分组映射不到（`enable_groups` 是 `["2","16"]`，对不到组名）→ 不进快照，走 `settings.pricing` 兜底；`unit` 缺样本时按 mode 取实测默认（`ratio` 1.0），**不跨 mode 借**（会稳定差 2 倍）。`len` 分档已支持（2026-11-29，见下「长度档」），`enable_groups` 仍读不到。
 
 - **校验失败即丢弃并告警**：缺少必填项、负数、非数字 → 整块 `pricing` 被忽略并 `console.warn`；未知键/非法 `currency` 只丢该键。避免"配置写错 → 静默按 0 计价"。
 - **计价口径**：OpenAI 路径的 unified usage 已把 `prompt_tokens` 拆成 miss（`inputTokens`）+ hit（`cacheReadTokens`）+ creation，因此 `calculateUSDCost` 直接用：`miss×inputMiss + hit×inputHit + creation×cacheWrite + output×output`。流式（`message_delta`）与非流式（fallback）两条路径都会记账。
@@ -816,6 +847,7 @@ P0 观测器、adapter 接线、分析器和定向测试已实现。后续缓存
 - `src/services/trace/traceStore.ts`：追加前的残行保护（`#needsLeadingNewline`）、`#repairTraceFile` / `#salvageTraceRecords`，CLI 入口 `trace repair`。
 - `tests/align-cache-obs-trace.test.ts`、`tests/services/trace/traceStore.append-repair.test.ts`。
 - `adapterConfig.pricing`（`src/services/api/protocol/openai-adapter.ts#getPricing`、`registry.ts#narrowPricing`）→ `src/utils/modelCost.ts#pricingToModelCosts` → `cost-tracker` 成本与币种符号；测试 `tests/services/api/protocol/registry-pricing.test.ts`、`tests/utils/modelCost.pricing.test.ts`。
+- 长度档（P-A，2026-11-29）：`src/services/api/protocol/types.ts#PricingLengthTier` → `billing-expr.ts#parseBillingExpr`（`dimension: 'len'`）→ `gateway-pricing.ts#buildModel`（`base` + `lengthTiers`）→ `pricing-snapshot.ts#parseSnapshot` / `registry.ts#narrowPricing`（校验）→ `pricing-tiers.ts#selectLengthTier`、`pricing-tiers.ts#resolvePricingRates`（求值，与分时倍率正交）→ `modelCost.ts#getModelCosts`（prompt 长度取 `src/utils/usageBuckets.ts#promptTokensOf`）；回放侧在 `scripts/gateway-pricing-verify.ts`（用账单自己的 `prompt_tokens` 选档）。
 - 价目快照（接口取价）：`scripts/gateway-pricing.ts`（`bun run pricing:sync`）→ `~/.claude/pricing-cache/<provider>.json` → `src/services/api/protocol/pricing-snapshot.ts#snapshotAdapterPricing` → `getModelCosts` 优先取；表达式解析在 `src/services/api/protocol/billing-expr.ts#parseBillingExpr`，分时倍率求值在 `src/services/api/protocol/pricing-tiers.ts#resolvePricingMultiplier`。
 - 本文档是缓存观测、实验结果和后续待办的唯一维护位置；不再维护独立的 P0 缓存实验文档。
 
@@ -958,6 +990,9 @@ export async function withFeatures<T>(names: readonly string[], fn: () => T | Pr
 | 分档表达式解析 | `src/services/api/protocol/billing-expr.ts#parseBillingExpr` |
 | 价目快照生成 | `scripts/gateway-pricing.ts#buildModel`、`scripts/gateway-pricing.ts#learnUnits` |
 | 分时倍率求值 | `src/services/api/protocol/pricing-tiers.ts#resolvePricingMultiplier` |
+| 长度档（`len`）求值 | `src/services/api/protocol/pricing-tiers.ts#selectLengthTier`、`src/services/api/protocol/pricing-tiers.ts#resolvePricingRates` |
+| 长度档类型 | `src/services/api/protocol/types.ts#PricingLengthTier` |
+| prompt 长度（选档口径）| `src/utils/usageBuckets.ts#promptTokensOf` |
 | provider 错误语义分类 | `src/services/api/protocol/error-classify.ts#classifyProviderError` |
 | 上游错误码读取 | `src/services/api/errors.ts#getProviderErrorCode` |
 | 网关逐请求账单（E3）| `scripts/gateway-billing.ts#summarizeBills`、`scripts/gateway-billing.ts#decodeBillRecord` |
@@ -981,6 +1016,7 @@ export async function withFeatures<T>(names: readonly string[], fn: () => T | Pr
 | A4 文档锚点不漂移 | ✅ |
 | A5 价格表 / 账单对账 | ✅ 2026-11-23 |
 | A6 PTL 与媒体恢复的 queryLoop 端到端 | ✅ 2026-11-28 |
+| P-A `len` 长度分档（成本不再低估一倍）| ✅ 完成（2026-11-29）：代码 + `typecheck` + 全量 `vitest`（2357 passed / 3 skipped）|
 | 缓存因果（命中判定层 / TTL / 跨实例）| ⏸ 暂停（需网关侧缓存与路由日志）|
 
 ### 需要拍板（阻塞后续实现）
@@ -996,7 +1032,7 @@ D1 的现状由 `tests/query/queryLoop.recovery.test.ts` 的「auto-compact 关�
 
 | 优先级 | 事项 | 为什么现在做 | 做法 / 落点 | 验收 | 量级 |
 |---|---|---|---|---|---|
-| **P-A** | `len` 长度分档 | 唯一会**静默算错钱**的缺口：`gpt-6.1-sol` 超 272k 档实际价翻倍（`p*4 + c*15 + cr*0.2 + cc*5`），现在按半价算，低估一倍 | `src/services/api/protocol/types.ts#AdapterPricing` 加长度档（缺省行为不变，向后兼容）；`src/services/api/protocol/billing-expr.ts#parseBillingExpr` 解析 `len` 分支；求值时用 miss+hit 当 prompt 长度 | 离线 fixture 覆盖两档 + 边界 272000 / 272001 + 与时间档正交 | ~半天 |
+| ~~**P-A**~~ | ~~`len` 长度分档~~ | ✅ **完成（2026-11-29）**：代码 + 验证（`typecheck` 0 错误、全量 2357 passed）；验证时修掉`resolvePricingRates` 的缺省回落缺陷（见「验证结果」）| `src/services/api/protocol/types.ts#PricingLengthTier` / `src/services/api/protocol/billing-expr.ts#parseBillingExpr` / `src/services/api/protocol/pricing-tiers.ts#resolvePricingRates` | 边界 272000 / 272001 + 与时间档正交 + 缺省值跟本档 + 去掉档位即 `mismatch` | 已完成 |
 | **P-B** | 压缩策略离线 A/B | 不预设任何缓存语义，只比端到端账单，**不被「缓存先不做」挡住**；回答「保留尾部到底省不省」——正是当初不敢做前缀优化的同一问题的另一面 | 同一段会话跑「整段摘要」vs「保留尾部摘要」，比 `total_cost_usd` 与网关 `quota` | 两种策略各 ≥3 段样本；记录 quota 差与客户端估算差（容差 0.5%，下限 1 quota）| 1–2 天 |
 | **P-C** | stub 落点清理 | `src/` 下 40+ 处 `null as unknown as` 是「能编译但静默 no-op」；纯 UI/提示类可删入口 | 先出分级清单：删入口 / 必须实现 / 单独立项（`HISTORY_SNIP` + `SnipTool` 400–700 行）| 每个落点要么有实现、要么入口消失；typecheck + 全量测试绿 | 分批，按清单 |
 
@@ -1012,11 +1048,51 @@ D1 的现状由 `tests/query/queryLoop.recovery.test.ts` 的「auto-compact 关�
 - `CONTEXT_COLLAPSE`、`CACHED_MICROCOMPACT`（§3.3 已判定）
 - 节假日/日历计价层（接口无日历字段，§7.1 已决定）
 
+### 验证结果（2026-11-29）
+
+P-A 的验证命令已**全部跑过且通过**：
+
+```bash
+bun run typecheck          # 0 错误
+bun run vitest run         # 2357 passed / 3 skipped（235/236 文件，1 skipped）
+bun run vitest run tests/services/api/protocol tests/utils/modelCost.pricing.test.ts \
+  tests/scripts/gateway-pricing.test.ts tests/scripts/gateway-pricing-verify.test.ts tests/docs
+                            # 228 passed / 228（定向回归）
+```
+
+**验证时抓到一个真实缺陷（已修）**：定向回归里 `tests/utils/modelCost.pricing.test.ts` 的「长度档按 usage 的 prompt 总量判档」红了 ——
+`resolvePricingRates`（`src/services/api/protocol/pricing-tiers.ts`）在长度档生效后，把缺省的 `inputHitPerMillion` / `cacheWritePerMillion` **回落到 base**：
+
+| 维度 | 修复前 | 修复后 |
+|---|---|---|
+| 档位缺 `inputHitPerMillion` | 用 **base** 的 hit（如 0.025）→ miss 1 + hit 0.025 混着算 | 用**本档** miss（10:1 ⇒ hit = 1）|
+| 档位缺 `cacheWritePerMillion` | 用 **base** 的 write（0.625）| 用 **0**（不虚增）|
+
+这与三处既有契约都矛盾：`types.ts#PricingLengthTier` 的局部声明、`modelCost.ts#lengthTierKey`／提示文案的 `tier.inputHitPerMillion ?? tier.inputMissPerMillion` 与 `?? 0`、以及同一函数 base 分支的 `?? miss` 行为。后果不只是「显示少一点」：`pricingToModelCosts` 和 `isSamePricing` 会用两套口径算同一份价，而 `isSamePricing` 正是**遮蔽告警**（配置价 vs 快照价）的依据。
+
+修法与回归：`resolvePricingRates` 的缺省值一律跟**生效的那一档**走（base 生效 → base 的缺省；档位生效 → 本档的缺省），base 路径行为逐位不变；新增 `tests/services/api/protocol/pricing-tiers.test.ts` 的「长度档缺 hit/write → 按本档口径补全，不回落 base」。本机
+`settings.json` 里 `gpt-6.1-sol` 的档位四档价齐全，**实际成本数字不变**（修复只影响「档位只写了一部分价」这种配置）。
+
+障碍是 pi 的 `bash` 工具解析不到 shell，跟本仓库无关。实测结论与处置：
+
+| 事实 | 证据 |
+|---|---|
+| `shellPath` 已写进 `~/.pi/agent/settings.json` = `D:\ProSoftWare\Git\bin\bash.exe`，**文件存在** | `ls D:/ProSoftWare/Git/bin` → `bash.exe` / `git.exe` / `sh.exe` |
+| 但 `bash` 工具只报 `C:\Program Files\Git\bin\bash.exe` 与 `(x86)` 两个候选 | 工具错误原文（未包含已配置的 `shellPath`）|
+| 原因：`shellPath` **只在 pi 启动时读一次**，本机是在配置写入**之前**启动的 | `docs/windows.md` 的解析顺序（1. `shellPath` 2. Program Files 3. PATH）|
+| 本会话退路：`powershell` 工具可执行同量命令 | 上述三条验证命令均由 `powershell` 跑出 |
+| **2026-11-29 项目级 `.pi/agent/pi-permissions.jsonc` 里 `powershell` 定为 `ask`（不是 allow）** | 该扩展只对 `bash` 做**命令级**通配匹配；其他工具仅按名字匹配，所以 `powershell` 只能整类放行或逐条询问，无法写「只放行 bun/vitest」。实测：`deny` 立即生效（同一条 `Write-Output` 被拦），证明项目层规则确实被读取；`allow` 会静默放行全部命令，故不采用。**安全命令的自动放行只存在于 bash 侧**（`bun run*` / `bun test*` / `bunx*` / `ls*` / `rg*` / `git status*` 等 allow；`rm`/`mv`/`commit`/`push` 仍 ask；`rm -rf` 等 deny）|
+
+**下一步（需人操作）**：重启 pi 后 `bash` 工具即按 `shellPath` 命中，可以用 bash 复跑上面三条命令核对。若重启后仍不行，退路是管理员 PowerShell 建目录联接 `New-Item -ItemType Junction -Path "C:\Program Files\Git" -Target "D:\ProSoftWare\Git"`（命中顺序第 2 条）。
+
+> 结论边界：本次三条命令是**真实执行并检查了退出码与失败用例清单**（不是“看起来绿”）：`vitest` 中途有一次 225 例中 1 例真实失败，定位并修复后才转绿。
+
 ### 已完成条目（保留可追溯）
 
 1. **E3 证据（2026-11-23）**：逐请求账单从 `GET /api/log/token` 取得并复核，A1 闭环。仍缺的只是**网关侧缓存/路由日志**（命中判定发生在哪一层、TTL、跨实例共享），已归入「明确不做」。
 2. **媒体恢复端到端（2026-11-28）**：`tests/query/queryLoop.recovery.test.ts` 驱动真实 queryLoop（注入 `deps`，判定函数全用真件），覆盖扣留→剥离→重试成功、剥离后再次被拒、本轮无媒体、恢复前取消；PTL 同文件覆盖压缩有/无进展、抛错、二次 413、auto-compact 关闭、blocking-limit 预判。
 3. **provider 错误样本（2026-11-23）**：7 个真实样本（`tests/fixtures/provider-errors/`）驱动 `error-classify.ts` 与超长措辞归一化（403 模型权限、图片能力拒绝、真实超长三条边界）。
 4. **非流式实测（2026-11-28）**：`bun run probe:nonstreaming`，E0 `requestHash` 与 E1 `wireHash` 64 位全等、`source=non-stream`；样本 `tests/fixtures/nonstreaming/`，回归 `tests/scripts/probe-nonstreaming.test.ts`（8 例）。
+5. **P-A `len` 长度分档（2026-11-29，代码 + 验证均完成）**：`gpt-6.1-sol` 超 272k 档的「静默低估一倍」修掉了。改动落在 `types.ts#PricingLengthTier`（`aboveTokens` + 四档单价，**不是**统一倍率——实测 miss×2 / out×1.5）、`billing-expr.ts#parseBillingExpr`（只认 `len <= N` / `len < N`，反向与多档显式 `unsupported`）、`registry.ts#narrowPricing` 与 `pricing-snapshot.ts#parseSnapshot`（坏档位逐项丢弃并告警）、`pricing-tiers.ts#resolvePricingRates`（长度档与分时倍率正交）、`modelCost.ts#getModelCosts`（prompt 长度取 `usageBuckets.ts#promptTokensOf`，与计价同口径）、`gateway-pricing-verify.ts`（用账单自己的 `prompt_tokens` 选档）。回归：`tests/services/api/protocol/{billing-expr,pricing-tiers,registry-pricing,pricing-snapshot}.test.ts`、`tests/utils/modelCost.pricing.test.ts`、`tests/scripts/gateway-pricing.test.ts`（272000 → 常规档 / 272001 → 超长档；把 `lengthTiers` 去掉立刻变 `mismatch`）。注意：这两条回放样本（`tests/fixtures/gateway-pricing/gpt-6.1-sol__len_tier.json`）是**按表达式手工推出**的账单（上游 502/503，拿不到真实账单），验的是链路而不是网关口径。用户侧还需在 `providers.<name>.models.<id>.pricing` 里补 `lengthTiers` 才真正生效。**验证**（2026-11-29）：`typecheck` 0 错误、全量 `vitest` 2357 passed / 3 skipped、定向 228 passed；验证中修掉了 `resolvePricingRates` 在档位生效时把缺省 hit/write 回落到 base 的缺陷（详见「验证结果」）。
 
 没有网关侧缓存/路由日志时，不追加真实长请求，也不启动前缀改写或成本自动决策。

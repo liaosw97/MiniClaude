@@ -3,7 +3,7 @@ import type { AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS } from 
 import { logEvent } from 'src/services/analytics/index.js'
 import { setHasUnknownModelCost } from '../bootstrap/state.js'
 import { isFastModeEnabled } from './fastMode.js'
-import { normalizeUsageBuckets } from './usageBuckets.js'
+import { normalizeUsageBuckets, promptTokensOf } from './usageBuckets.js'
 import {
   CLAUDE_3_5_HAIKU_CONFIG,
   CLAUDE_3_5_V2_SONNET_CONFIG,
@@ -24,7 +24,7 @@ import {
   type ModelShortName,
 } from './model/model.js'
 import { getCurrentAdapter, resolveActiveProviderName } from 'src/services/api/protocol/registry.js'
-import { resolvePricingMultiplier } from 'src/services/api/protocol/pricing-tiers.js'
+import { resolvePricingMultiplier, resolvePricingRates } from 'src/services/api/protocol/pricing-tiers.js'
 import { snapshotAdapterPricing, loadSnapshot, SNAPSHOT_STALE_DAYS } from 'src/services/api/protocol/pricing-snapshot.js'
 import type { AdapterPricing } from 'src/services/api/protocol/types.js'
 
@@ -162,17 +162,21 @@ const ZERO_MODEL_COSTS: ModelCosts = {
  * - inputHitPerMillion 缺省 → 按 inputMissPerMillion（保守，不默认命中免费）
  * - cacheWritePerMillion 缺省 → 0（无写入费率数据时不虚增成本）
  * - multiplier：分时段（峰谷）档位倍数，缺省 1。见 `pricing-tiers.ts`。
+ * - promptTokens：本次请求的 prompt 总长，用来选**长度档**（`lengthTiers`）。缺省 → 只用基础价，
+ *   与没有长度档时的行为逐位一致（向后兼容）。见 `pricing-tiers.ts#selectLengthTier`。
+ * - 两个维度正交：先按长度选价，再乘分时倍率。
  */
 export function pricingToModelCosts(
   pricing: AdapterPricing,
   multiplier = 1,
+  promptTokens?: number,
 ): ModelCosts {
+  const rates = resolvePricingRates(pricing, promptTokens)
   return {
-    inputTokens: pricing.inputMissPerMillion * multiplier,
-    outputTokens: pricing.outputPerMillion * multiplier,
-    promptCacheReadTokens:
-      (pricing.inputHitPerMillion ?? pricing.inputMissPerMillion) * multiplier,
-    promptCacheWriteTokens: (pricing.cacheWritePerMillion ?? 0) * multiplier,
+    inputTokens: rates.inputMissPerMillion * multiplier,
+    outputTokens: rates.outputPerMillion * multiplier,
+    promptCacheReadTokens: rates.inputHitPerMillion * multiplier,
+    promptCacheWriteTokens: rates.cacheWritePerMillion * multiplier,
     webSearchRequests: 0,
   }
 }
@@ -242,7 +246,14 @@ function warnShadowedConfig(
 
 function formatRates(pricing: AdapterPricing): string {
   const hit = pricing.inputHitPerMillion ?? pricing.inputMissPerMillion
-  return `miss $${pricing.inputMissPerMillion} / hit $${hit} / out $${pricing.outputPerMillion}`
+  const base = `miss $${pricing.inputMissPerMillion} / hit $${hit} / out $${pricing.outputPerMillion}`
+  const length = (pricing.lengthTiers ?? [])
+    .map(
+      tier =>
+        ` >${tier.aboveTokens}: miss $${tier.inputMissPerMillion} / hit $${tier.inputHitPerMillion ?? tier.inputMissPerMillion} / out $${tier.outputPerMillion}`,
+    )
+    .join('')
+  return base + length
 }
 
 /**
@@ -266,6 +277,13 @@ function tierKey(tier: NonNullable<AdapterPricing['tiers']>[number]): string {
   return `${tier.from}-${tier.to}×${tier.multiplier}@${tier.timezone ?? ''}`
 }
 
+/** 长度档同样要参与「两份价是否等价」的比较：档位不同就是真的错价。 */
+function lengthTierKey(tier: NonNullable<AdapterPricing['lengthTiers']>[number]): string {
+  const hit = tier.inputHitPerMillion ?? tier.inputMissPerMillion
+  const write = tier.cacheWritePerMillion ?? 0
+  return `${tier.aboveTokens}:${tier.inputMissPerMillion}/${hit}/${tier.outputPerMillion}/${write}`
+}
+
 /**
  * 两份价目是否等价（容差内）。计价口径必须与 `pricingToModelCosts` 一致：
  * hit 缺省 = miss、cacheWrite 缺省 = 0；币种/档位/时区也算在内（档位错一样是错价）。
@@ -283,7 +301,10 @@ export function isSamePricing(a: AdapterPricing, b: AdapterPricing): boolean {
   if ((a.timezone ?? '') !== (b.timezone ?? '')) return false
   const ta = (a.tiers ?? []).map(tierKey).sort()
   const tb = (b.tiers ?? []).map(tierKey).sort()
-  return ta.length === tb.length && ta.every((key, index) => key === tb[index])
+  if (ta.length !== tb.length || !ta.every((key, index) => key === tb[index])) return false
+  const la = (a.lengthTiers ?? []).map(lengthTierKey).sort()
+  const lb = (b.lengthTiers ?? []).map(lengthTierKey).sort()
+  return la.length === lb.length && la.every((key, index) => key === lb[index])
 }
 
 /** 快照过期 → 提示一次（不失效：宁可显示旧价，也不因为过期就静默变成 0 成本） */
@@ -339,8 +360,13 @@ export function getModelCosts(model: string, usage: Usage): ModelCosts {
     }
     const pricing = fromSnapshot ?? configured
     if (pricing) {
-      // 分时段档位按**当前时刻**取倍数（峰谷窗口来自快照/settings，见 §4.10）
-      return pricingToModelCosts(pricing, resolvePricingMultiplier(pricing))
+      // 两个正交维度：先按 prompt 长度选四档单价，再乘分时（峰谷）倍率。
+      // prompt 长度取去重后的 prompt 侧总量（miss + hit + creation），网关的 `len` 也是这个口径。
+      return pricingToModelCosts(
+        pricing,
+        resolvePricingMultiplier(pricing),
+        promptTokensOf(usage),
+      )
     }
     if (adapter.protocolType !== 'anthropic') {
       // 非 anthropic 且两处都没价：0 成本 + 提示（不让「显示 0」静默成一个谜）

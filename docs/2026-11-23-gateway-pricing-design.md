@@ -45,7 +45,7 @@ USD/百万 token = 系数 × group_ratio × unit(billing_mode) × 2      // 2 = 
 | 缺口 | 影响 | 当前处理 |
 |---|---|---|
 | `gpt-6.1-sol` 的 `enable_groups` 是 `["2","16"]`，映射不到 `group_ratio` 里的组名（`gpt_pro` / `gpt_稳定`） | 分组倍率差 1.4 倍 | **已定**（2026-11-28）：用户确认该 token 用 `gpt_pro` = 0.25；接口侧读不到 token 自己的分组（`/api/token`、`/api/user/self`、`/api/log/self` 用 API 令牌一律 `401 未登录`），所以这条只能由用户提供 |
-| `gpt-6.1-sol` 的 expr 按 `len` 分档（272k 两段） | 需要按请求 prompt 总长选档，现有 `AdapterPricing` 只有时间维度 | 解析器仍 `unsupported`；配置里只写 `len ≤ 272000` 那档（`p*2 + c*10 + cr*0.1 + cc*2.5`）→ **超过 272k 的请求低估一倍**，已知并接受 |
+| `gpt-6.1-sol` 的 expr 按 `len` 分档（272k 两段） | 需要按请求 prompt 总长选档 | **已支持**（2026-11-29，P-A）：`AdapterPricing.lengthTiers`（`aboveTokens` + 四档单价，**不是**倍率——两段系数 miss×2 / out×1.5 不统一）；解析器识别 `len <= N` / `len < N`，反向写（`len > N`）或三档以上仍显式 `unsupported`；`pricing:verify` 用账单自己的 `prompt_tokens` 选档，档位判错即 `mismatch`。剩余前提：用户侧要在 `models.gpt-6.1-sol.pricing` 里补一条 `lengthTiers` 才真正生效 |
 | 两个无账单 provider 的价目（`gpt-6.1-sol` / `claude-sonnet-5-5`） | 没有账单可标定，只能按接口系数算推导价 | **已按配置落实**（2026-11-28）：写进 `providers.<name>.models.<id>.pricing`（含不带 `[1m]` 的别名键）；`claude-sonnet-5-5` 根本不在 `/api/pricing`，只用 `ratio_config`（`1 / 5 / 0.05`），`create_cache_ratio` 为空 → 缓存写按网关自己的 `cc = 1.25 × p` 惯例补 **0.875**。放配置而非代码的理由：换中转站后这组常量整体作废 |
 | `providers.claude` 是 `type: "anthropic"` | anthropic 路径共用同一个 `AnthropicAdapter`，它不实现 `getPricing`，成本走内置 `MODEL_COSTS`（`claude-sonnet-5-5` 不在表里）| **配置惰性，决定就这样放着**（2026-11-28 用户决定）：`models.claude-sonnet-5-5[1m].pricing` 已写入但读不到；该 provider 目前上游 502/503，没有真实请求可显示成本。要启用时两条路——改 `type` 为 `openai-compatible`，或手写 `pricing-cache/claude.json` 快照 |
 | `/api/log/token` 固定最近 100 条、忽略翻页 | 久未使用的模型可能学不到 `unit` | 借用同 `billing_mode` 的 `unit`，快照里标 `derived: true` |
@@ -69,6 +69,7 @@ USD/百万 token = 系数 × group_ratio × unit(billing_mode) × 2      // 2 = 
 | 2026-11-23 | 价目来源做成**开关 + 遮蔽告警**，不只做「静默快照优先」 | 「改了 settings 不生效也没提示」是最难排的坑；告警文案直接给出逃生口 `pricingSource: "config"` |
 | 2026-11-23 | 遮蔽判定用**相对容差 1e-3**，不用精确相等；并同时比较币种/档位/时区 | 实测同一组价：配置 `0.25/0.005/1.0` vs 快照 `0.249998/0.005/0.999993`（相对差 8e-6）。来源是 `unit` 学自 `quota/raw_cost` **中位数**而 `quota` 是**取整值**，加 6 位存储舍入；fp64 精度 2.2e-16 与之相差 10 个数量级，**不是浮点误差**。1e-3 比噪声高 ~120 倍、又远低于任何需在意的改价 |
 | 2026-11-23 | 快照过期只提示、不失效 | 过期价仍比 0 成本有用；静默降为 0 会让「成本显示为 0」那个原始 bug 复现 |
+| 2026-11-29 | 长度档存**四档单价**，并采用「base = `len <= N` 常规价」的方向 | 网关这两段系数不是统一倍数（miss×2 / hit×2 / out×1.5 / write×2），用 `multiplier` 表达会算错输出价；base 取常规价则只写基础价的旧配置行为逐位不变（与分时档位「base = 窗口外价」方向相反，已写进 `types.ts#PricingLengthTier` 注释）|
 
 ## 4. 运行时数据流
 
@@ -128,7 +129,7 @@ getModelCosts(model, usage) ──▶ 读快照（同步、内存缓存） ─�
 | 文件 | 作用 |
 |---|---|
 | `src/services/api/protocol/pricing-snapshot.ts#snapshotAdapterPricing` | 运行时读快照并转成 `AdapterPricing`；`#parseSnapshot` 逐字段校验，坏条目丢弃 |
-| `src/services/api/protocol/billing-expr.ts#parseBillingExpr` | 解析 `billing_expr`：两分支系数 + 分时窗口 + 倍率；不支持的形态显式报错 |
+| `src/services/api/protocol/billing-expr.ts#parseBillingExpr` | 解析 `billing_expr`：两分支系数 + 分时窗口 + 倍率（`dimension: 'hour'`），或 `len <= N` 两段的常规/超长系数（`dimension: 'len'`，2026-11-29）；不支持的形态显式报错 |
 | `scripts/gateway-pricing.ts#buildModel` | 单模型取价：expr 双分支 / 经典倍率；`#learnUnits` 从账单学 `unit` |
 | `src/utils/modelCost.ts#getModelCosts` | 价目顺序：快照 → `settings.pricing` → 0；快照按 **settings 的 provider 名**查（`resolveActiveProviderName()`，不用 `adapter.providerName`）|
 | `src/services/api/protocol/openai-adapter.ts#getPricingSource` | **P4** 来源开关：`adapterConfig.pricingSource` → `'snapshot' \| 'config'`；registry 收窄，非法值告警回默认 |
@@ -178,7 +179,7 @@ provider=keketoken　快照 2026-11-23T03:34:48.606Z　账单 100 条
 
 唯一一条 `undecodable` 是网关早期没写 `price` 字段的老记录，不是价目错。
 
-**未做**：日历层、`len` 分档、快照 TTL 检查（快照带 `fetchedAt`，但运行时不做新鲜度判断）。
+**未做**：日历层、快照 TTL 检查（快照带 `fetchedAt`，但运行时不做新鲜度判断）。`len` 分档已于 2026-11-29 实现（P9），不再属于「未做」。
 
 ## 8. 待办
 
@@ -192,3 +193,4 @@ provider=keketoken　快照 2026-11-23T03:34:48.606Z　账单 100 条
 - [x] P6 provider 改名后不写死默认名（本机 `keketoken` → `deepseek`）：重新标定快照（sync 回放 100 ok / 0 mismatch，verify 100 ok）、删掉失配的 `keketoken.json`、默认 provider 按 `settings.activeProvider` 解析。实测真实请求 `total_cost_usd` 与快照价回算逐位相同（0.00938949878）
 - [x] P7 确认 `.gitignore` 的 `docs/*` **继续忽略**（2026-11-28 用户决定）：`docs/openai-provider-guide.md`、`docs/openai-provider-template.md` 的改动只保留在本机，**不 `git add -f`**，也不给这两个文件开例外；需要让它们进版本库时由用户显式要求。本文档与 `docs/2026-11-01-cache-prefix-optimization-plan.md` 是 tracked 的白名单文件，改动正常提交
 - [x] P8 两个无账单 provider 写配置价目（2026-11-28）：`gpt-6.1-sol[1m]` = 0.50 / 0.025 / 2.50 / 0.625（`gpt_pro` 0.25、unit 0.49996、`len ≤ 272000` 档），`claude-sonnet-5-5[1m]` = 0.70 / 0.035 / 3.50 / 0.875（`claude` 0.35、unit 1.0）。离线验证：`openai` 侧 `getPricing` 读到、`claude` 侧读不到（anthropic 路径），详见 §2.1。未发任何模型请求、未改代码。`providers.claude` 的价目按用户决定**保持惰性**（不处理），等换中转站或改 `type` 时再说
+- [x] P9 `len` 长度分档（2026-11-29，计划文档 P-A，**代码完成、验证已通过 2026-12-02**）：`AdapterPricing.lengthTiers`（`aboveTokens` + 四档单价）、`parseBillingExpr` 识别 `len <= N ? A : B`、`parseSnapshot`/`narrowPricing` 校验、`resolvePricingRates` 与分时倍率正交、`getModelCosts` 用 `promptTokensOf` 选档、`pricing:verify` 用账单 `prompt_tokens` 选档。**剩余**：`providers.<name>.models.gpt-6.1-sol[1m].pricing` 要补一条 `lengthTiers`（`aboveTokens: 272000`、miss 1 / hit 0.05 / out 3.75 / write 1.25）才真正生效——那是用户配置，不是代码

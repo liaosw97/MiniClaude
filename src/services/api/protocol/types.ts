@@ -36,6 +36,37 @@ export interface PricingTier {
   timezone?: string
 }
 
+/**
+ * 按 **prompt 长度** 分档的价目（网关 `billing_expr` 的 `len` 分支）。
+ *
+ * 实测目标网关（`gpt-6.1-sol`）：
+ *   len <= 272000 ? tier("0_272k", p * 2 + c * 10 + cr * 0.1 + cc * 2.5)
+ *                 : tier("272k_plus", p * 4 + c * 15 + cr * 0.2 + cc * 5)
+ *
+ * 方向约定（**与分时档位相反**，务必看清）：
+ * - `base`（`AdapterPricing` 上的四个单价）= **条件成立**的分支（`len <= N`），即常规价；
+ * - 本档 `aboveTokens = N`，只在 `promptTokens > N` 时覆盖 base。
+ *
+ * 为什么这样约定：常规价就是用户手里已有的那组数，只写基础价的旧配置行为完全不变；
+ * 缺省字段沿用它也不会突然改价。分时档位则是「基础价 = 窗口外价」，两者维度不同、
+ * 语义方向也不同，各自在类型注释里写明。
+ *
+ * 四档单价各自独立（不是统一倍数）：上面这组系数里 miss×2、out×1.5、hit×2、write×2，
+ * 用 multiplier 表达会算错输出价。
+ */
+export interface PricingLengthTier {
+  /** `promptTokens > aboveTokens` 时本档生效（含边界比较，见 `selectLengthTier`） */
+  aboveTokens: number
+  /** 未命中缓存的输入单价；必填（缺省就退回 base，等于档位白配） */
+  inputMissPerMillion: number
+  /** 命中缓存的输入；缺省按本档 inputMissPerMillion 计（与 base 同口径） */
+  inputHitPerMillion?: number
+  /** 输出；必填 */
+  outputPerMillion: number
+  /** 缓存写入；缺省 0（不虚增），与 base 同口径 */
+  cacheWritePerMillion?: number
+}
+
 export interface AdapterPricing {
   /** 计价币种（ISO 代码或 CNY/USD 等；仅影响成本显示符号，默认 USD） */
   currency?: string
@@ -58,6 +89,12 @@ export interface AdapterPricing {
    * 跨时段计费时必须显式写，否则按本机时区解释（会算错）。
    */
   timezone?: string
+  /**
+   * 按 prompt 长度分档（`len <= N` 的另一分支）。与 `tiers` 是**两个正交维度**：
+   * 先按长度选出四档单价，再乘分时倍率。缺省（无此字段）行为与本字段出现前完全一致。
+   * 求值函数 `pricing-tiers.ts#selectLengthTier`，prompt 长度取 `usageBuckets.ts#promptTokensOf`。
+   */
+  lengthTiers?: PricingLengthTier[]
 }
 
 /**

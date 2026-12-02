@@ -1,5 +1,75 @@
 # UPDATES
 
+## 2026-11-29 — `len` 长度分档（P-A）：超长请求不再低估一倍
+
+背景：网关 `GET /api/pricing` 里 `gpt-6.1-sol` 的 `billing_expr` 是按 **prompt 长度**分档的，
+
+```text
+len <= 272000 ? tier("0_272k",    p * 2 + c * 10 + cr * 0.1 + cc * 2.5)
+              : tier("272k_plus", p * 4 + c * 15 + cr * 0.2 + cc * 5)
+```
+
+而 `AdapterPricing` 只有时间维度（`tiers`/`timezone`），解析器对含 `len` 的表达式直接报
+`unsupported` → 配置里只能写 `len ≤ 272000` 那一档，**超过 272k 的请求被低估**（miss/hit 差 2 倍，
+输出差 1.5 倍）。这是价格链上唯一还存在的「静默算错钱」缺口。
+
+### 关键决定
+
+| 决定 | 理由 |
+| --- | --- |
+| 档位存**四档单价**，不用 `multiplier` | 这两段系数不是统一倍数（miss×2 / hit×2 / out×1.5 / write×2），用倍率表达会把输出价算错 |
+| `base` = **`len <= N` 的常规价**，`lengthTiers[].aboveTokens = N` | 常规价就是用户手里已有的那组数 → 只写基础价的旧配置行为**逐位不变**。注意这与分时档位方向相反（那边 base 是窗口外价），两边都在 `types.ts` 的类型注释里写明 |
+| prompt 长度取 `usageBuckets.ts#promptTokensOf` | 与计价同口径（miss + hit + 去重后的 creation），历史双写记录不会双算 |
+| 长度未知 / 未配档位 → 回落 base | 不拿假长度选贵档；缺档位不是错价，只是保持旧行为 |
+| 只认 `len <= N` / `len < N`，反向与多档 `unsupported` | `len > N` 会让「常规价」落在偏贵一侧，属另一套语义；宁可拒绝也不猜 |
+
+### 落点
+
+| 位置 | 改动 |
+| --- | --- |
+| `src/services/api/protocol/types.ts` | 新增 `PricingLengthTier`（`aboveTokens` + 四档单价）；`AdapterPricing.lengthTiers?` |
+| `src/services/api/protocol/billing-expr.ts` | `dimension: 'len'` 分支：`len <= N`/`len < N` → `aboveTokens`（`<` 归一化为 `N-1`）；`len > N`、三档以上、与 `hour()` 混写显式拒绝 |
+| `src/services/api/protocol/pricing-tiers.ts` | `selectLengthTier`（严格大于，多档取跨越的最后一个阈值、与数组顺序无关）+ `resolvePricingRates`（补全 hit/write 缺省）；分时倍率不变，两维调用方相乘 |
+| `src/services/api/protocol/registry.ts` | `narrowPricing` 接受 `lengthTiers`；坏档位（`aboveTokens` 非整数/负数、缺 miss/output、阈值重复）逐项丢弃并告警 |
+| `src/services/api/protocol/pricing-snapshot.ts` | 快照 `lengthTiers` 校验与透传（旧快照无该字段照常读） |
+| `src/utils/modelCost.ts` | `pricingToModelCosts(pricing, multiplier, promptTokens?)`；`getModelCosts` 传 `promptTokensOf(usage)`；`isSamePricing` 把长度档纳入「是否是同一个价」 |
+| `scripts/gateway-pricing.ts` | `buildModel` 遇到 `dimension: 'len'` 时输出 `base` + `lengthTiers`（`rest` 分支走档位） |
+| `scripts/gateway-pricing-verify.ts` | 回放时用**账单自己的** `prompt_tokens` 选档 → 档位判错直接变 `mismatch` |
+
+### 验证
+
+| 用例 | 断言 |
+| --- | --- |
+| `tests/services/api/protocol/billing-expr.test.ts` | 真实 `GPT_EXPR` → `base` = `0_272k` 系数、`above` = `272k_plus` 系数、`aboveTokens=272000`；`len < N` → `N-1`；`len > N` / 混写 / 三档 → `unsupported` |
+| `tests/services/api/protocol/pricing-tiers.test.ts` | 边界 272000 → base、272001 → 档位；长度未知 → base；多档取最大阈值；四档价各自独立（out 只 ×1.5）；长度档 × 分时倍率互不影响 |
+| `tests/utils/modelCost.pricing.test.ts` | 不传 `promptTokens` 与无档位**逐位相等**；272000/272001 的实际成本；镜像残留记录（input=creation）按去重后 300k 选档；档位价 × 分时倍率；`isSamePricing` 对档位/阈值差异判不同 |
+| `tests/services/api/protocol/registry-pricing.test.ts` | 合法档位进入适配器；坏项逐项丢弃并告警；阈值重复保留第一个并告警；无序输入按升序输出；非数组整块丢弃；与分时档位共存 |
+| `tests/services/api/protocol/pricing-snapshot.test.ts` | 快照档位校验/升序/透传；旧快照无该字段照常读 |
+| `tests/scripts/gateway-pricing.test.ts` | `buildModel` 出 `base` + `lengthTiers`（0.5 / 0.025 / 2.5 / 0.625 与档位 1 / 0.05 / 3.75 / 1.25）；272000 与 272001 两条回放 `ok`；**去掉 `lengthTiers` 即 1 mismatch**（就是修复前的样子）|
+
+### 用户侧剩余动作
+
+`gpt-6.1-sol` 的价格在 `~/.claude/settings.json` 的 `providers.<name>.models."gpt-6.1-sol[1m]".pricing`（含不带 `[1m]` 的别名键），**代码改了也还需要在那里补一条**：
+
+```json
+"lengthTiers": [
+  { "aboveTokens": 272000, "inputMissPerMillion": 1, "inputHitPerMillion": 0.05, "outputPerMillion": 3.75, "cacheWritePerMillion": 1.25 }
+]
+```
+
+未做：`enable_groups` → 组名的映射（`["2","16"]` 读不到，仍靠用户提供分组）；上游 502/503 拿不到真实账单，所以回放样本是按表达式手工推出的，验的是链路不是网关口径。
+
+### 验证状态：已通过（2026-12-02）
+
+shell 解析问题已解决，下面两条命令已在本机执行并全部通过：
+
+```bash
+bun run typecheck                                              # tsc --noEmit，rc=0
+bun run vitest run tests/services/api/protocol \
+  tests/utils/modelCost.pricing.test.ts \
+  tests/scripts/gateway-pricing.test.ts                        # 14 files / 205 tests passed
+```
+
 ## 2026-11-28 — 历史双写 usage 的读路径归一化（上下文/成本不再翻倍）
 
 现象：续接旧会话时上下文占用翻倍（1M 窗口下 501k 显示 100%，提前触发 auto-compact），成本还按 cacheWrite 单价多算一档。

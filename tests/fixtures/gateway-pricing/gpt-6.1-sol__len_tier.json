@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "source": "derived",
+  "note": "不是采集来的账单：gpt-6.1-sol 上游 502/503 拿不到真实记录。表达式原样来自 GET /api/pricing（见计划文档 §4.10 / §7.1 / 附录 B）；分组倍率 0.25（gpt_pro，用户确认）、unit 0.5（tiered_expr 实测中位，0.49996 的标定噪声在 1e-3 内）；quota = round(raw_cost × 0.25 × 0.5)，raw_cost = (prompt−cache)×input + cache×cache + completion×completion。用途：pricing:sync → buildModel → 快照 → verifyBills 这条链路的离线回归，验的是链路而不是网关口径。",
+  "data": {
+    "model": "gpt-6.1-sol",
+    "groupRatio": 0.25,
+    "units": { "tiered_expr": { "unit": 0.5, "samples": 12 } },
+    "pricing": {
+      "model_name": "gpt-6.1-sol",
+      "billing_mode": "tiered_expr",
+      "billing_expr": "len <= 272000 ? tier(\"0_272k\", p * 2 + c * 10 + cr * 0.1 + cc * 2.5) : tier(\"272k_plus\", p * 4 + c * 15 + cr * 0.2 + cc * 5)"
+    },
+    "bills": [
+      {
+        "id": 1,
+        "model_name": "gpt-6.1-sol",
+        "created_at": 1764000000,
+        "prompt_tokens": 272000,
+        "completion_tokens": 1000,
+        "quota": 69250,
+        "other": {
+          "input_price": 2,
+          "cache_price": 0.1,
+          "completion_price": 10,
+          "cache_tokens": 0,
+          "raw_cost": 554000,
+          "matched_tier": "0_272k"
+        }
+      },
+      {
+        "id": 2,
+        "model_name": "gpt-6.1-sol",
+        "created_at": 1764000000,
+        "prompt_tokens": 272001,
+        "completion_tokens": 1000,
+        "quota": 137876,
+        "other": {
+          "input_price": 4,
+          "cache_price": 0.2,
+          "completion_price": 15,
+          "cache_tokens": 0,
+          "raw_cost": 1103004,
+          "matched_tier": "272k_plus"
+        }
+      }
+    ]
+  }
+}

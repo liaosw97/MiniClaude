@@ -29,7 +29,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import type { PricingTier } from '../src/services/api/protocol/types'
+import type { PricingLengthTier, PricingTier } from '../src/services/api/protocol/types'
 import type {
   PricingSnapshot,
   SnapshotModel,
@@ -257,6 +257,18 @@ export function buildModel(params: {
             multiplier: parsed.multiplier!,
           }))
         : undefined
+    // 长度档（`len <= N` 的另一分支）：与时间档位可以同时存在，各存各的。
+    const lengthTiers: PricingLengthTier[] | undefined =
+      parsed.dimension === 'len' && parsed.above && parsed.aboveTokens !== undefined
+        ? [{ aboveTokens: parsed.aboveTokens, ...priceFromCoefs(parsed.above, scale) }]
+        : undefined
+    const shape = tiers
+      ? `分时 ${tiers.map(t => `${t.from}-${t.to}×${t.multiplier}`).join(' / ')}`
+      : lengthTiers
+        ? lengthTiers
+            .map(t => `长度档 >${t.aboveTokens}: miss $${t.inputMissPerMillion}/M`)
+            .join(' / ')
+        : '单一价'
     return {
       ok: true,
       model,
@@ -266,6 +278,7 @@ export function buildModel(params: {
         ...(parsed.timezone ? { timezone: parsed.timezone } : {}),
         base: priceFromCoefs(parsed.base, scale),
         ...(tiers ? { tiers } : {}),
+        ...(lengthTiers ? { lengthTiers } : {}),
         calibration: {
           billingMode,
           unit: unit.unit,
@@ -274,8 +287,7 @@ export function buildModel(params: {
         },
       },
       note:
-        (tiers ? `分时 ${tiers.map(t => `${t.from}-${t.to}×${t.multiplier}`).join(' / ')}` : '单一价') +
-        `；unit=${unit.unit.toFixed(4)}（${unit.samples} 条样本）`,
+        shape + `；unit=${unit.unit.toFixed(4)}（${unit.samples} 条样本）`,
     }
   }
 
