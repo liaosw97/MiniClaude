@@ -560,7 +560,7 @@ export const SettingsSchema = lazySchema(() =>
             .max(86400)
             .optional()
             .describe(
-              'global fallback prompt cache TTL in seconds for non-firstParty providers (per-provider adapterConfig.promptCacheTtlSeconds wins; default 1800; hide the expiry line by turning off display.showPromptCache)',
+              'prompt cache TTL in seconds; overrides the derived value (firstParty derives 5m/1h, gateways default 1800). Range 60-86400; hide the expiry line by turning off display.showPromptCache',
             ),
         })
         .optional()
